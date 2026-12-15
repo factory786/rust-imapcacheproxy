@@ -11,7 +11,7 @@ use crate::storage::{
 };
 use crate::upstream::RemoteMessageMetadata;
 
-use super::entities::message;
+use super::entities::{message, pending_operation};
 use super::{db_error, now_epoch, Database};
 
 impl Database {
@@ -138,6 +138,115 @@ impl Database {
         model
             .map(|model| message_from_model(model, mailbox))
             .transpose()
+    }
+
+    /// List local UIDs for a mailbox generation.
+    pub async fn list_message_uids(&self, mailbox: &Mailbox, uidvalidity: u32) -> Result<Vec<u32>> {
+        let mailbox_id = i64::try_from(mailbox.id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "mailbox id {} does not fit in the database",
+                mailbox.id.get()
+            ))
+        })?;
+        let rows = message::Entity::find()
+            .filter(message::Column::MailboxId.eq(mailbox_id))
+            .filter(message::Column::Uidvalidity.eq(i64::from(uidvalidity)))
+            .all(self.connection())
+            .await
+            .map_err(db_error)?;
+        let mut uids = rows
+            .into_iter()
+            .map(|row| {
+                u32::try_from(row.uid)
+                    .map_err(|_| Error::Database(format!("invalid UID in message {}", row.id)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        uids.sort_unstable();
+        Ok(uids)
+    }
+
+    /// Return the highest local UID for a mailbox generation.
+    pub async fn max_message_uid(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+    ) -> Result<Option<u32>> {
+        Ok(self
+            .list_message_uids(mailbox, uidvalidity)
+            .await?
+            .into_iter()
+            .max())
+    }
+
+    /// Replace flags for a known message.
+    pub async fn update_message_flags(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+        uid: u32,
+        flags: &Flags,
+    ) -> Result<bool> {
+        let mailbox_id = i64::try_from(mailbox.id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "mailbox id {} does not fit in the database",
+                mailbox.id.get()
+            ))
+        })?;
+        let existing = message::Entity::find()
+            .filter(message::Column::MailboxId.eq(mailbox_id))
+            .filter(message::Column::Uidvalidity.eq(i64::from(uidvalidity)))
+            .filter(message::Column::Uid.eq(i64::from(uid)))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+        let Some(existing) = existing else {
+            return Ok(false);
+        };
+        let flags = serde_json::to_string(flags)
+            .map_err(|error| Error::Database(format!("serialize flags: {error}")))?;
+        let now = now_epoch();
+        let mut active: message::ActiveModel = existing.into();
+        active.flags = Set(flags);
+        active.last_sync_at = Set(Some(now));
+        active.updated_at = Set(now);
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(true)
+    }
+
+    /// Delete a message removed upstream.
+    pub async fn delete_message_by_uid(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+        uid: u32,
+    ) -> Result<Option<Message>> {
+        let mailbox_id = i64::try_from(mailbox.id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "mailbox id {} does not fit in the database",
+                mailbox.id.get()
+            ))
+        })?;
+        let existing = message::Entity::find()
+            .filter(message::Column::MailboxId.eq(mailbox_id))
+            .filter(message::Column::Uidvalidity.eq(i64::from(uidvalidity)))
+            .filter(message::Column::Uid.eq(i64::from(uid)))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        let message = message_from_model(existing.clone(), mailbox)?;
+        pending_operation::Entity::delete_many()
+            .filter(pending_operation::Column::MessageId.eq(existing.id))
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        message::Entity::delete_by_id(existing.id)
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        Ok(Some(message))
     }
 
     /// Load one message by its local identifier.

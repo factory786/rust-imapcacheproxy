@@ -12,6 +12,7 @@ mod messages;
 pub mod migrations;
 mod operations;
 mod recovery;
+mod sync_state;
 mod usage;
 
 use std::path::Path;
@@ -22,6 +23,7 @@ use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
 pub use operations::PendingBodyDownload;
+pub use sync_state::MailboxSyncCursor;
 
 const SQLITE_MAX_CONNECTIONS: u32 = 5;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;

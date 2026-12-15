@@ -996,7 +996,7 @@ Synchronize each newly configured account independently.
 - `cargo test`: 120 unit tests and 4 protocol integration tests pass.
 - Commit: af9ddfb.
 
-### G35 — Implement incremental mailbox synchronization ⬜
+### G35 — Implement incremental mailbox synchronization ✅
 
 Detect:
 - New messages.
@@ -1007,6 +1007,24 @@ Detect:
 **Acceptance criteria:**
 - Only necessary information is transferred during normal incremental synchronization.
 - Repeated synchronization does not create duplicate records.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::search_uids_since` transfers only UIDs above the stored
+  cursor; `fetch_flags_changed_since` uses CONDSTORE when available and
+  `fetch_flags` is the non-CONDSTORE fallback.
+- `src/database/sync_state.rs` persists `last_uid_checked` and
+  `highest_modseq` per mailbox, with local maximum UID used as the cursor
+  fallback for existing caches.
+- UIDVALIDITY changes delete the previous message generation and cursor in
+  `upsert_mailbox`, then resynchronize from scratch.
+- Upstream deletions remove local rows and cached content after comparing
+  upstream UIDs with local UIDs.
+- Repeated synchronization reuses message identity, so no duplicate records
+  are created.
+- Tests cover new-message-only transfer, flag changes, deletion, repeated
+  synchronization, and UIDVALIDITY invalidation.
+- `cargo test`: 123 unit tests and 4 protocol integration tests pass.
+- Commit: 64acb84.
 
 ### G36 — Implement QRESYNC/CONDSTORE synchronization ⬜
 
