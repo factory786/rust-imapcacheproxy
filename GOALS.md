@@ -1624,7 +1624,7 @@ Allow clients to list and select locally synchronized mailboxes without upstream
 - `server::tests::client_can_list_select_search_and_fetch_cached_messages` and
   `offline_cache_miss_is_distinct_from_missing_message` exercise browsing with
   a configured but unreachable upstream host.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G59 — Implement offline header retrieval ✅
 
@@ -1644,7 +1644,7 @@ Serve locally stored message headers.
   `BODY[HEADER]` for a cached message and verifies the exact subject.
 - Test: `server::tests::offline_large_and_mime_sections_are_served` also fetches
   positive and negative header-field selections.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G60 — Implement offline full-message retrieval ✅
 
@@ -1660,7 +1660,7 @@ Serve complete cached messages without upstream connectivity.
   IMAP literals without text conversion.
 - `offline_large_and_mime_sections_are_served` serves a 100 KB message and a
   multipart `BODY[1]` section.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G61 — Implement offline cache-miss handling ✅
 
@@ -1677,7 +1677,7 @@ Handle requests for content that is not locally available.
   `BODY[] NIL` and `RFC822 NIL`.
 - A UID that does not exist returns no FETCH record; the command still ends
   with OK. The server never fabricates content for an uncached message.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G62 — Implement degraded connectivity behaviour ✅
 
@@ -1696,7 +1696,7 @@ Ensure local operations do not unnecessarily wait for slow upstream responses.
 - The local listener is independent of synchronization tasks, so a failed
   upstream connection cannot terminate it. Failure isolation is covered by
   `account_failures_are_isolated`.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G63 — Implement automatic online recovery ✅
 
@@ -1727,7 +1727,7 @@ Resume synchronization after connectivity returns.
   `synchronization disabled ...` followed by
   `no upstream credentials configured; running in cache-only mode`, then
   served the local listener.
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G64 — Verify offline read workflow with real clients ✅
 
@@ -1762,7 +1762,7 @@ Test offline access through Gnus, Mutt, and at least one additional IMAP client.
 ---
 
 # 10. Search and indexing
-- Commit: 6dc2405.
+- Commit: 25d85e5.
 
 ### G65 — Select local search implementation ⬜
 
