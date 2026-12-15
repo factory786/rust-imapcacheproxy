@@ -133,7 +133,7 @@ Before committing the final state:
 2. Update `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md` and `README.md` if the change altered
    behavior, interfaces, dependencies, formats, or usage.
 3. Do not leave documentation claiming more than the implementation delivers.
-4. If require then add , insert , or delete new milestone(s)
+4. If require then add , insert , or delete new milestone(s) in `IMPLEMENTATION_PLAN.md`
 
 If the commit hash is not yet known, make the implementation commit first, then
 record its hash in `GOALS.md` and either amend the branch commit (if not yet
