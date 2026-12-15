@@ -586,6 +586,10 @@ mod tests {
             vec![101, 102]
         );
 
+        let cursor = database.load_mailbox_cursor(mailbox.id).await.unwrap();
+        assert_eq!(cursor.last_uid_checked, Some(102));
+        assert_eq!(cursor.highest_modseq, Some(7));
+
         let repeated = sync_one(&database, &store, &account, &second_server).await;
         assert_eq!(repeated.messages, 0);
         assert_eq!(
@@ -594,6 +598,52 @@ mod tests {
                 .await
                 .unwrap(),
             vec![101, 102]
+        );
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fallback_sync_without_condstore_reconciles_flags() {
+        let first_server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1".to_string(),
+            mailboxes: vec![TestMailbox::new("INBOX", "\\HasNoChildren", 1, 102, None)],
+            uids: vec![101],
+            flags: "\\Seen".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let second_server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1".to_string(),
+            mailboxes: vec![TestMailbox::new("INBOX", "\\HasNoChildren", 1, 102, None)],
+            uids: vec![101],
+            flags: "\\Seen \\Flagged".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        sync_one(&database, &store, &account, &first_server).await;
+        let second = sync_one(&database, &store, &account, &second_server).await;
+        assert!(second.flags_updated >= 1);
+
+        let mailbox = inbox(&database, &account).await;
+        let message = database
+            .find_message_in_mailbox(&mailbox, mailbox.uidvalidity.unwrap(), 101)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(message.flags.flagged);
+        assert_eq!(
+            database
+                .load_mailbox_cursor(mailbox.id)
+                .await
+                .unwrap()
+                .highest_modseq,
+            None
         );
 
         database.close().await.unwrap();
