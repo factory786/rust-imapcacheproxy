@@ -883,6 +883,8 @@ Do not reorganize unrelated modules as part of a focused feature unless necessar
 
 All development work must follow `WORKFLOW.md`.
 
+`WORKFLOW.md` defines two modes: **Interactive Mode** (the default) and **Bulk Goal Stack Mode**. Invoking Bulk Goal Stack Mode grants the merge authorization described there for validated, non-security-sensitive goal branches.
+
 In particular:
 
 - Feature work must use the documented branch strategy.
@@ -892,7 +894,7 @@ In particular:
 - Do not commit generated or temporary files unless required.
 - Use meaningful commit messages.
 - Reference relevant goal IDs.
-- Do not merge or delete branches without the required authorization.
+- Do not merge or delete branches without the authorization defined in `WORKFLOW.md`.
 
 Security-sensitive changes require the additional review described in §8.
 
@@ -972,15 +974,16 @@ Every coding agent MUST read and follow `WORKFLOW.md` before performing developm
 
 It governs:
 
-1. Recording feature requests in documentation.
-2. Selecting incomplete goals.
-3. Creating branches from `agent/master`.
-4. Implementing focused changes.
-5. Running validation.
-6. Updating goal status and documentation.
-7. Committing and pushing.
-8. Merging or handing off work.
-9. Handling exceptions.
+1. Selecting Interactive Mode or Bulk Goal Stack Mode.
+2. Recording feature requests in documentation.
+3. Selecting incomplete goals.
+4. Creating branches from `agent/master`.
+5. Implementing focused changes.
+6. Running validation.
+7. Updating goal status and documentation.
+8. Committing and pushing.
+9. Merging or handing off work.
+10. Handling exceptions.
 
 Do not independently invent an alternative development workflow.
 

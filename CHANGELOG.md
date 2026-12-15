@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `imap-next` 0.3.4 as the IMAP protocol foundation (Milestone 1).
 - Selected TOML as the configuration file format.
 - Reconciled document filenames and refreshed `GOALS.md` status evidence.
+- `WORKFLOW.md` now defines Interactive Mode and Bulk Goal Stack Mode.
 
 ## [0.0.1] - 2025-07-02
 
