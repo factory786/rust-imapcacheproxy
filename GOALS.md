@@ -420,10 +420,12 @@ Represent messages independently of IMAP server types.
 - Message identity remains stable across application restarts.
 - Metadata and actual message content are separate.
 
-**Implementation evidence (2026-12-15):**
-- `Message`, `MessageId`, `Envelope`, and `Flags` in `src/mailbox/model.rs`.
-- Metadata and content are separate fields (`headers`, `content`, `storage_reference`).
-- Persistence is not implemented yet.
+**Implementation evidence (2026-12-15, Milestone 2):**
+- `Message`, `MessageId`, `Envelope`, `Flags`, `MimePart`, and `MimeStructure` in `src/mailbox/model.rs`.
+- `Message.mime` holds an optional validated MIME tree; metadata and content remain separate (`headers`, `content`, `storage_reference`).
+- `MimeStructure` validates section identifiers, rejects duplicate sections, and enforces parent/child section relationships.
+- Tests: `mime_part_rejects_invalid_sections_and_media_tokens`, `mime_structure_finds_nested_parts`, `mime_structure_rejects_duplicate_sections`, `mime_structure_rejects_child_outside_parent`, `mime_structure_requires_empty_root_section`.
+- MIME parsing and persistence remain pending.
 
 ### G16 — Implement UID and UIDVALIDITY identity management 🟡
 
@@ -1319,7 +1321,7 @@ Test:
 - Sequence number calculation.
 
 **Implementation evidence (2026-12-15):**
-- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, and account/TLS/auth-reference validation.
+- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, account/TLS/auth-reference validation, and MIME section/structure validation.
 - UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
 
 ### G88 — Implement storage and database tests ⬜
