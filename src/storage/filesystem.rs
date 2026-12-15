@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::error::{Error, Result};
 use crate::mailbox::MessageId;
 
-use super::{MessageStore, StorageReference};
+use super::{MessageStore, StorageReference, StoredContentStatus};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -80,6 +80,21 @@ impl MessageStore for FilesystemMessageStore {
             Err(error) => Err(storage_error("remove message", &path, error)),
         }
     }
+
+    fn content_status(&self, reference: &StorageReference) -> Result<StoredContentStatus> {
+        let path = self.path_for(reference);
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Ok(StoredContentStatus::Complete),
+            Ok(_) => Err(Error::Storage(format!(
+                "inspect message {}: not a regular file",
+                path.display()
+            ))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(StoredContentStatus::Missing)
+            }
+            Err(error) => Err(storage_error("inspect message", &path, error)),
+        }
+    }
 }
 
 fn storage_error(action: &str, path: &Path, error: io::Error) -> Error {
@@ -89,6 +104,8 @@ fn storage_error(action: &str, path: &Path, error: io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mailbox::MessageSection;
+    use crate::storage::StoredContent;
 
     struct TestDir(PathBuf);
 
@@ -165,5 +182,77 @@ mod tests {
         store.remove(&reference).unwrap();
         assert_eq!(store.load(&reference).unwrap(), None);
         store.remove(&reference).unwrap();
+    }
+
+    #[test]
+    fn read_section_full_returns_stored_content() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content = b"Subject: test\r\n\r\nbody".to_vec();
+        let reference = store.store(MessageId::new(3), &content).unwrap();
+
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::Full)
+                .unwrap(),
+            StoredContent::Available(content)
+        );
+    }
+
+    #[test]
+    fn read_section_reports_unsupported_sections() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(4), b"body").unwrap();
+
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::Headers)
+                .unwrap(),
+            StoredContent::Unsupported(MessageSection::Headers)
+        );
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::Body)
+                .unwrap(),
+            StoredContent::Unsupported(MessageSection::Body)
+        );
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::mime_part("1").unwrap())
+                .unwrap(),
+            StoredContent::Unsupported(MessageSection::MimePart("1".to_string()))
+        );
+    }
+
+    #[test]
+    fn read_section_missing_full_returns_not_cached() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = StorageReference::new("missing.eml").unwrap();
+
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::Full)
+                .unwrap(),
+            StoredContent::NotCached
+        );
+    }
+
+    #[test]
+    fn content_status_reports_complete_and_missing() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(5), b"body").unwrap();
+
+        assert_eq!(
+            store.content_status(&reference).unwrap(),
+            StoredContentStatus::Complete
+        );
+        store.remove(&reference).unwrap();
+        assert_eq!(
+            store.content_status(&reference).unwrap(),
+            StoredContentStatus::Missing
+        );
     }
 }

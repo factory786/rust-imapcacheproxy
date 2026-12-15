@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 2 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 0 | 2 | 7 | 0 |
+| 4. Database and message storage | 1 | 2 | 6 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 0 | 0 | 10 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **2** | **14** | **78** | **2** |
+| **Total** | **3** | **14** | **77** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -549,7 +549,8 @@ Implement persistent storage of raw messages.
 **Implementation evidence (2026-12-15):**
 - `MessageStore` trait in `src/storage/mod.rs`.
 - `FilesystemMessageStore` in `src/storage/filesystem.rs` implements store, load, and remove with path-safe `StorageReference`.
-- Tests: `store_and_load_preserve_binary_content`, `load_missing_content_returns_none`, `storing_again_replaces_content`, `remove_is_idempotent`, `open_creates_storage_and_temp_directories`.
+- Tests: `store_and_load_preserve_binary_content`, `load_missing_content_returns_none`, `storing_again_replaces_content`, `remove_is_idempotent`, `open_creates_storage_and_temp_directories`, `read_section_full_returns_stored_content`, `read_section_reports_unsupported_sections`, `read_section_missing_full_returns_not_cached`, `content_status_reports_complete_and_missing`.
+- `content_status` reports `Complete`/`Missing` from filesystem metadata; header, body, and MIME-part extraction are not implemented yet.
 - Streaming reads and database linkage are not implemented yet.
 
 ### G23 — Implement atomic message publication 🟡
@@ -624,7 +625,7 @@ Support configurable retention policies.
 
 ---
 
-### G95 — Define message section and content-status storage interface ⬜
+### G95 — Define message section and content-status storage interface ✅
 
 Define the storage boundary for retrieving message content by section.
 
@@ -641,6 +642,14 @@ Define the storage boundary for retrieving message content by section.
 - The interface is project-owned and unit-tested.
 - Unsupported sections return an explicit result, not fabricated content.
 - The filesystem store implements full-message retrieval and content status.
+
+**Implementation evidence (2026-12-15, Milestone 2):**
+- `StoredContent` and `StoredContentStatus` in `src/storage/mod.rs`.
+- `MessageStore::read_section` returns `Available`, `NotCached`, or `Unsupported(section)`; `content_status` reports `Complete` or `Missing`.
+- `FilesystemMessageStore` implements `content_status` with filesystem metadata and inherits the default section behavior.
+- `Error::Unsupported` added for explicit unsupported operations.
+- Tests: `read_section_full_returns_stored_content`, `read_section_reports_unsupported_sections`, `read_section_missing_full_returns_not_cached`, `content_status_reports_complete_and_missing`, `unsupported_error_reports_context`.
+- Header, body, and MIME-part extraction remain unsupported until MIME parsing is implemented.
 
 ---
 

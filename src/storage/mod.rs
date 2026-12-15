@@ -3,7 +3,7 @@ mod filesystem;
 pub use filesystem::FilesystemMessageStore;
 
 use crate::error::{Error, Result};
-use crate::mailbox::MessageId;
+use crate::mailbox::{MessageId, MessageSection};
 
 /// Opaque, path-safe reference to stored message content.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,7 +36,25 @@ impl StorageReference {
     }
 }
 
-/// Persistent storage for complete RFC 5322 messages.
+/// Result of reading a stored message section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredContent {
+    /// Content is stored and available.
+    Available(Vec<u8>),
+    /// The reference is known but content is not stored.
+    NotCached,
+    /// The storage implementation cannot serve this section.
+    Unsupported(MessageSection),
+}
+
+/// Whether complete message content is present for a reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredContentStatus {
+    Complete,
+    Missing,
+}
+
+/// Persistent storage for RFC 5322 messages.
 pub trait MessageStore: Send + Sync {
     /// Atomically publish message content and return its reference.
     ///
@@ -44,11 +62,37 @@ pub trait MessageStore: Send + Sync {
     /// content.
     fn store(&self, id: MessageId, content: &[u8]) -> Result<StorageReference>;
 
-    /// Load content, or `None` when the reference is not present.
+    /// Load complete content, or `None` when the reference is not present.
     fn load(&self, reference: &StorageReference) -> Result<Option<Vec<u8>>>;
 
     /// Remove content. Removing absent content is not an error.
     fn remove(&self, reference: &StorageReference) -> Result<()>;
+
+    /// Read a requested section.
+    ///
+    /// Implementations may return `Unsupported` for sections they cannot
+    /// serve. They must not fabricate content.
+    fn read_section(
+        &self,
+        reference: &StorageReference,
+        section: &MessageSection,
+    ) -> Result<StoredContent> {
+        match section {
+            MessageSection::Full => match self.load(reference)? {
+                Some(bytes) => Ok(StoredContent::Available(bytes)),
+                None => Ok(StoredContent::NotCached),
+            },
+            _ => Ok(StoredContent::Unsupported(section.clone())),
+        }
+    }
+
+    /// Report whether complete content is present.
+    fn content_status(&self, reference: &StorageReference) -> Result<StoredContentStatus> {
+        match self.load(reference)? {
+            Some(_) => Ok(StoredContentStatus::Complete),
+            None => Ok(StoredContentStatus::Missing),
+        }
+    }
 }
 
 #[cfg(test)]
