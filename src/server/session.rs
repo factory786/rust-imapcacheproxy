@@ -549,13 +549,21 @@ impl Session {
                 &format!("BODYSTRUCTURE {}", format_bodystructure(message)),
             );
         } else if upper == "RFC822" {
-            self.push_content(response, "RFC822", message, &MessageSection::Full, None)?;
+            self.push_content(
+                response,
+                "RFC822",
+                message,
+                &MessageSection::Full,
+                None,
+                None,
+            )?;
         } else if upper == "RFC822.HEADER" {
             self.push_content(
                 response,
                 "RFC822.HEADER",
                 message,
                 &MessageSection::Headers,
+                None,
                 None,
             )?;
         } else if upper == "RFC822.TEXT" {
@@ -565,12 +573,20 @@ impl Session {
                 message,
                 &MessageSection::Body,
                 None,
+                None,
             )?;
         } else if upper.starts_with("BODY[") || upper.starts_with("BODY.PEEK[") {
-            let Some((label, section, partial)) = parse_body_item(item) else {
+            let Some((label, section, partial, header_fields)) = parse_body_item(item) else {
                 return Ok(false);
             };
-            self.push_content(response, &label, message, &section, partial)?;
+            self.push_content(
+                response,
+                &label,
+                message,
+                &section,
+                partial,
+                header_fields.as_ref(),
+            )?;
         } else {
             return Ok(false);
         }
@@ -584,9 +600,14 @@ impl Session {
         message: &Message,
         section: &MessageSection,
         partial: Option<(usize, usize)>,
+        header_fields: Option<&HeaderFields>,
     ) -> Result<()> {
         match self.backend.read_section(message, section)? {
             StoredContent::Available(mut bytes) => {
+                if let (MessageSection::Headers, Some((fields, invert))) = (section, header_fields)
+                {
+                    bytes = filter_headers(&bytes, fields, *invert);
+                }
                 let label = if let Some((start, length)) = partial {
                     bytes = bytes
                         .into_iter()
@@ -880,7 +901,24 @@ fn header_contains(headers: &str, name: &str, value: &str) -> bool {
     })
 }
 
-type ParsedBodyItem = (String, MessageSection, Option<(usize, usize)>);
+type HeaderFields = (Vec<String>, bool);
+type ParsedBodyItem = (
+    String,
+    MessageSection,
+    Option<(usize, usize)>,
+    Option<HeaderFields>,
+);
+
+fn parse_header_fields(section: &str) -> Option<Vec<String>> {
+    let start = section.find('(')?;
+    let end = section.rfind(')')?;
+    let fields = section[start + 1..end]
+        .split_whitespace()
+        .map(|field| field.trim().to_ascii_uppercase())
+        .filter(|field| !field.is_empty())
+        .collect::<Vec<_>>();
+    (!fields.is_empty()).then_some(fields)
+}
 
 fn parse_body_item(item: &str) -> Option<ParsedBodyItem> {
     let upper = item.to_ascii_uppercase();
@@ -902,20 +940,67 @@ fn parse_body_item(item: &str) -> Option<ParsedBodyItem> {
         let (start, length) = inner.split_once('.')?;
         Some((start.parse().ok()?, length.parse().ok()?))
     };
-    let section = match section_text.to_ascii_uppercase().as_str() {
-        "" => MessageSection::Full,
-        "HEADER" => MessageSection::Headers,
-        "TEXT" => MessageSection::Body,
-        other
-            if other
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == '.') =>
-        {
-            MessageSection::MimePart(other.to_string())
-        }
-        _ => return None,
+    let section_upper = section_text.to_ascii_uppercase();
+    let (section, header_fields) = if section_upper.is_empty() {
+        (MessageSection::Full, None)
+    } else if section_upper == "HEADER" {
+        (MessageSection::Headers, None)
+    } else if section_upper == "TEXT" {
+        (MessageSection::Body, None)
+    } else if section_upper.starts_with("HEADER.FIELDS.NOT") {
+        (
+            MessageSection::Headers,
+            Some((parse_header_fields(section_text)?, true)),
+        )
+    } else if section_upper.starts_with("HEADER.FIELDS") {
+        (
+            MessageSection::Headers,
+            Some((parse_header_fields(section_text)?, false)),
+        )
+    } else if section_upper
+        .chars()
+        .all(|character| character.is_ascii_digit() || character == '.')
+    {
+        (MessageSection::MimePart(section_upper), None)
+    } else {
+        return None;
     };
-    Some((format!("BODY[{section_text}]"), section, partial))
+    Some((
+        format!("BODY[{section_text}]"),
+        section,
+        partial,
+        header_fields,
+    ))
+}
+
+fn filter_headers(headers: &[u8], fields: &[String], invert: bool) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut last_selected = false;
+    for raw_line in headers.split(|byte| *byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.is_empty() {
+            break;
+        }
+        if line
+            .first()
+            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+        {
+            if last_selected {
+                output.extend_from_slice(line);
+                output.extend_from_slice(b"\r\n");
+            }
+            continue;
+        }
+        let name = line.split(|byte| *byte == b':').next().unwrap_or(line);
+        let name = String::from_utf8_lossy(name).trim().to_ascii_uppercase();
+        last_selected = fields.iter().any(|field| field == &name) != invert;
+        if last_selected {
+            output.extend_from_slice(line);
+            output.extend_from_slice(b"\r\n");
+        }
+    }
+    output.extend_from_slice(b"\r\n");
+    output
 }
 
 #[cfg(test)]
@@ -934,11 +1019,39 @@ mod tests {
     fn body_items_parse_sections_and_partials() {
         assert_eq!(
             parse_body_item("BODY.PEEK[HEADER]"),
-            Some(("BODY[HEADER]".to_string(), MessageSection::Headers, None))
+            Some((
+                "BODY[HEADER]".to_string(),
+                MessageSection::Headers,
+                None,
+                None
+            ))
         );
         assert_eq!(
             parse_body_item("BODY[]<0.10>"),
-            Some(("BODY[]".to_string(), MessageSection::Full, Some((0, 10))))
+            Some((
+                "BODY[]".to_string(),
+                MessageSection::Full,
+                Some((0, 10)),
+                None
+            ))
+        );
+        assert_eq!(
+            parse_body_item("BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)]"),
+            Some((
+                "BODY[HEADER.FIELDS (SUBJECT FROM)]".to_string(),
+                MessageSection::Headers,
+                None,
+                Some((vec!["SUBJECT".to_string(), "FROM".to_string()], false))
+            ))
+        );
+        assert_eq!(
+            parse_body_item("BODY[HEADER.FIELDS.NOT (DATE)]"),
+            Some((
+                "BODY[HEADER.FIELDS.NOT (DATE)]".to_string(),
+                MessageSection::Headers,
+                None,
+                Some((vec!["DATE".to_string()], true))
+            ))
         );
     }
 

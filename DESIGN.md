@@ -524,6 +524,12 @@ The scheduler must avoid running duplicate synchronization jobs for the same mai
 
 The scheduler must schedule each account independently. Per-account backoff, status, and failure isolation are required so that one unreachable account does not delay or block the others.
 
+The runtime implementation is `src/sync/runtime.rs::run_scheduler`. It drains the
+priority queue from `src/upstream/scheduler.rs`, completes every job even when it
+fails, and retries on the next polling interval instead of spinning. `main.rs`
+registers accounts only when their credential environment variable is present;
+without credentials the local listener continues in cache-only mode.
+
 ---
 
 ## 2.7 Search and Indexing Engine

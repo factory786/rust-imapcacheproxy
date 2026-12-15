@@ -3,6 +3,10 @@
 //! The engine owns upstream synchronization and must not depend on client
 //! sessions. The concrete engine is implemented in Milestone 5.
 
+pub mod runtime;
+
+pub use runtime::{epoch_seconds, run_scheduler};
+
 use std::sync::Arc;
 
 use crate::error::Result;

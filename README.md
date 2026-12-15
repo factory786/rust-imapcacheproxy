@@ -17,9 +17,11 @@ The repository now provides configuration, project-owned domain models,
 persistent metadata and message storage, upstream synchronization and caching,
 and a front-facing IMAP server. A local client can authenticate, list and select
 account-scoped mailboxes, search local metadata, fetch cached headers and
-message content, use UID operations, and request IDLE notifications. Runtime
-scheduling of upstream synchronization, lazy server-side content retrieval, and
-offline modifications remain incomplete.
+message content, use UID operations, request IDLE notifications, and retrieve
+selected header fields. A runtime scheduler drives periodic upstream
+synchronization when credentials are available; without credentials the
+listener runs in cache-only mode. Lazy server-side content retrieval and offline
+modifications remain incomplete.
 
 | Capability | Status |
 |---|---|
@@ -34,8 +36,8 @@ offline modifications remain incomplete.
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
-| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, UID FETCH/SEARCH, IDLE; lazy cache-miss retrieval and local TLS pending) |
-| Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching; runtime scheduler wiring pending) |
+| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, IDLE; verified with Mutt, Alpine, and Gnus; lazy cache-miss retrieval and local TLS pending) |
+| Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | 🟡 Partial (IMAP SEARCH over local metadata and cached body content; no separate index) |
 | Offline modification queue | ⬜ Not implemented |
 
@@ -103,6 +105,13 @@ cargo run -- --accounts-file accounts.toml
 
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
 address with username `alice` and the configured local password.
+
+External-client compatibility is covered by an ignored integration test that
+runs Mutt, Alpine, and GNU Emacs Gnus against a temporary local server:
+
+```sh
+cargo test --test real_clients -- --ignored --nocapture
+```
 
 The CLI flags below configure one upstream account. To configure multiple
 accounts, pass a TOML file with an `[[accounts]]` array via `--accounts-file`.
@@ -177,8 +186,10 @@ Each account has independent host, port, username, credential reference, TLS
 settings, connection limit, backoff, local-user mapping, and sync-policy
 overrides. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
 Configuration, persistence, namespace routing, local authentication, and
-failure-isolated synchronization are implemented. Runtime scheduler wiring and
-persisted per-account status transitions remain pending.
+failure-isolated synchronization are implemented. The runtime scheduler starts
+one independent synchronization loop for accounts whose credential environment
+variable is present; otherwise the listener stays in cache-only mode. Persisted
+per-account status transitions remain pending.
 
 ## Security notes
 
