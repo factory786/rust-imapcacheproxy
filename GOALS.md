@@ -1250,7 +1250,7 @@ Synchronize mailbox and message metadata proactively.
 - The concurrency synchronization test verifies local mailbox listings and
   message summaries with `content.is_complete() == false`.
 - `cargo test`: 142 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 2458744.
 
 ### G44 — Implement proactive header synchronization ⬜
 
