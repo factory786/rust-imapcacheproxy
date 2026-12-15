@@ -2,6 +2,8 @@ mod filesystem;
 
 pub use filesystem::FilesystemMessageStore;
 
+use std::io::Read;
+
 use crate::error::{Error, Result};
 use crate::mailbox::{MessageId, MessageSection};
 
@@ -64,6 +66,10 @@ pub trait MessageStore: Send + Sync {
 
     /// Load complete content, or `None` when the reference is not present.
     fn load(&self, reference: &StorageReference) -> Result<Option<Vec<u8>>>;
+
+    /// Open complete content as a streaming reader, or `None` when the
+    /// reference is not present.
+    fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>>;
 
     /// Remove content. Removing absent content is not an error.
     fn remove(&self, reference: &StorageReference) -> Result<()>;

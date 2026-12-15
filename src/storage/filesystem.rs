@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -69,6 +69,15 @@ impl MessageStore for FilesystemMessageStore {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(storage_error("load message", &path, error)),
+        }
+    }
+
+    fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>> {
+        let path = self.path_for(reference);
+        match File::open(&path) {
+            Ok(file) => Ok(Some(Box::new(io::BufReader::new(file)))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error("open message", &path, error)),
         }
     }
 
@@ -182,6 +191,48 @@ mod tests {
         store.remove(&reference).unwrap();
         assert_eq!(store.load(&reference).unwrap(), None);
         store.remove(&reference).unwrap();
+    }
+
+    #[test]
+    fn open_streams_large_message_in_chunks() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content: Vec<u8> = (0..1_048_576).map(|index| (index % 251) as u8).collect();
+        let reference = store.store(MessageId::new(8), &content).unwrap();
+
+        let mut reader = store.open(&reference).unwrap().unwrap();
+        let mut buffer = [0u8; 8192];
+        let mut total = 0usize;
+        loop {
+            let read = reader.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            total += read;
+        }
+        assert_eq!(total, content.len());
+    }
+
+    #[test]
+    fn open_missing_content_returns_none() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = StorageReference::new("missing.eml").unwrap();
+        assert!(store.open(&reference).unwrap().is_none());
+    }
+
+    #[test]
+    fn stored_message_survives_store_reopen() {
+        let dir = TestDir::new();
+        let content = b"Subject: restart\r\n\r\nbody".to_vec();
+        let reference = {
+            let store = store(&dir);
+            store.store(MessageId::new(9), &content).unwrap()
+        };
+
+        let reopened = store(&dir);
+        assert_eq!(reopened.load(&reference).unwrap(), Some(content));
+        assert!(reopened.open(&reference).unwrap().is_some());
     }
 
     #[test]
