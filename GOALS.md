@@ -371,6 +371,8 @@ Build a minimal proof of concept using the selected server.
   connects over TCP, authenticates, lists `work/INBOX`, selects it, searches,
   and fetches cached headers and partial full content.
 - Reproducible with `cargo test server::tests`.
+- Commit: 7c81e5b.
+
 
 ### G9 — Isolate IMAP server integration behind an adapter ✅
 
@@ -387,6 +389,8 @@ Implement an adapter between the selected IMAP server and the project-owned mail
   these project-owned types, not on database entities or server-specific types.
 - Mailbox lookup uses `crate::mailbox::namespace` and account-scoped names.
 - Replacing the session layer does not change storage or synchronization code.
+- Commit: 7c81e5b.
+
 
 ### G10 — Implement local client authentication ✅
 
@@ -415,6 +419,8 @@ Implement authentication for local IMAP clients.
 - Failed LOGIN returns `NO [AUTHENTICATIONFAILED]`; passwords are never logged.
 - Tests: `authentication_failure_and_read_only_select_are_reported` and the
   static-authenticator unit tests.
+- Commit: 7c81e5b.
+
 
 ### G11 — Implement local IMAP listener ✅
 
@@ -439,6 +445,8 @@ Expose the front-facing IMAP server using configurable bind address and port.
   independent selection state, and safe logout of one client.
 - Default remains `127.0.0.1:1143`; external binding still requires
   `--allow-external-listener`.
+- Commit: 7c81e5b.
+
 
 ### G12 — Validate server protocol behaviour 🟡
 
@@ -468,6 +476,8 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 - Limitation: incoming command literals are not accepted yet. The command
   reader is line-based and rejects `{n}` arguments; outgoing literals are
   supported. This is why G12 remains partial.
+- Commit: 7c81e5b.
+
 
 ---
 
@@ -1452,6 +1462,8 @@ Support LIST and related mailbox discovery operations.
 - Names are account-scoped (`work/INBOX`); attributes and the `/` delimiter are
   emitted. `*` and `%` wildcard matching is implemented.
 - Test: `client_can_list_select_search_and_fetch_cached_messages`.
+- Commit: 7c81e5b.
+
 
 ### G51 — Implement SELECT and EXAMINE ✅
 
@@ -1468,6 +1480,8 @@ Support selecting mailboxes.
 - Read-only state is reported as `[READ-ONLY]` for EXAMINE and `[READ-WRITE]`
   for SELECT.
 - Test: `authentication_failure_and_read_only_select_are_reported`.
+- Commit: 7c81e5b.
+
 
 ### G52 — Implement STATUS ✅
 
@@ -1482,6 +1496,8 @@ Provide mailbox status from local metadata.
   local database; no upstream connection is used.
 - Unsupported status items return `BAD [UNSUPPORTED]`.
 - Test: `client_can_list_select_search_and_fetch_cached_messages`.
+- Commit: 7c81e5b.
+
 
 ### G53 — Implement SEARCH ✅
 
@@ -1500,6 +1516,8 @@ Support IMAP searches using local metadata and available content.
   completeness for uncached messages. Unsupported keys return BAD.
 - Tests: `client_can_list_select_search_and_fetch_cached_messages` and the
   search-parser unit tests.
+- Commit: 7c81e5b.
+
 
 ### G54 — Implement FETCH 🟡
 
@@ -1530,6 +1548,8 @@ Support retrieval of:
   cache miss. G46 provides `get_or_fetch_message_content`; wiring it into the
   server requires an authenticated per-account upstream provider.
 - Tests: `client_can_list_select_search_and_fetch_cached_messages`.
+- Commit: 7c81e5b.
+
 
 ### G55 — Implement UID operations ✅
 
@@ -1545,6 +1565,8 @@ Support required UID-based commands.
   sorted UIDs and are never persisted.
 - UIDVALIDITY is returned by SELECT/EXAMINE/STATUS and scopes message identity.
 - Tests: `client_can_list_select_search_and_fetch_cached_messages`.
+- Commit: 7c81e5b.
+
 
 ### G56 — Implement IDLE and unsolicited responses ✅
 
@@ -1563,6 +1585,8 @@ Notify connected clients about local mailbox changes.
   `multiple_clients_have_independent_sessions`.
 - Limitation: notifications are poll-based rather than pushed directly from the
   synchronization engine.
+- Commit: 7c81e5b.
+
 
 ### G57 — Implement IMAP capability management ✅
 
@@ -1577,6 +1601,8 @@ Advertise only supported local IMAP capabilities.
 - Unsupported commands and FETCH/STATUS/SEARCH items return
   `BAD [UNSUPPORTED]`; upstream extensions are not exposed.
 - Test: `client_can_list_select_search_and_fetch_cached_messages`.
+- Commit: 7c81e5b.
+
 
 ---
 
