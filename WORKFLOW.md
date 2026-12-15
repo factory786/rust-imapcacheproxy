@@ -133,6 +133,7 @@ Before committing the final state:
 2. Update `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md` and `README.md` if the change altered
    behavior, interfaces, dependencies, formats, or usage.
 3. Do not leave documentation claiming more than the implementation delivers.
+4. If require then add , insert , or delete new milestone(s)
 
 If the commit hash is not yet known, make the implementation commit first, then
 record its hash in `GOALS.md` and either amend the branch commit (if not yet
@@ -363,3 +364,16 @@ At the end of the run, report:
 - [ ] Branch merged into `agent/master` and pushed.
 - [ ] Post-merge build and tests verified.
 - [ ] Run report written.
+
+
+## MILESTONE MODE
+Study current state and then pick next milestone and
+ask all questions from user with recommended answer
+after collecting all answers from user
+then start implementing all goals for this milestone using
+*BULK GOAL STACK MODE* to complete this milestone
+
+
+
+## BULK MILESTONE STACK MODE
+Implement all milestones using *MILESTONE MODE*
