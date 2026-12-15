@@ -1126,7 +1126,7 @@ Schedule:
 - `cargo test`: 133 unit tests and 4 protocol integration tests pass.
 - Commit: 099a4c9.
 
-### G40 — Implement reconnect and retry strategy ⬜
+### G40 — Implement reconnect and retry strategy ✅
 
 **Defaults:**
 - Initial retry: 30 seconds.
@@ -1138,6 +1138,18 @@ Schedule:
 - Transient failures are retried.
 - Authentication failures are reported separately.
 - Synchronization resumes when connectivity returns.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `src/upstream/retry.rs` defines the 30-second initial delay, 15-minute cap,
+  exponential backoff, and 30-second connection timeout defaults.
+- `retry_operation` retries network failures with capped exponential backoff
+  and can wrap connection plus synchronization attempts.
+- Authentication and protocol failures are terminal and returned without
+  retrying.
+- Tests cover backoff growth and capping, transient recovery, authentication
+  short-circuiting, and attempt limits.
+- `cargo test`: 139 unit tests and 4 protocol integration tests pass.
+- Commit: 0a3e1a5.
 
 ### G41 — Implement synchronization checkpoint persistence ⬜
 
