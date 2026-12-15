@@ -1,10 +1,10 @@
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, Set};
 use sea_orm_migration::SchemaManager;
 
-use super::entities::{account, mailbox, message, pending_operation, sync_state};
+use super::entities::{account, app_metadata, mailbox, message, pending_operation, sync_state};
 use super::{Database, DatabaseConfig};
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -259,5 +259,39 @@ async fn core_records_survive_reopen() {
         .unwrap()
         .is_some());
 
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_app_metadata_timestamps_are_migrated() {
+    let dir = TestDir::new();
+    let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
+    let database = Database::connect(&config).await.unwrap();
+    database
+        .connection()
+        .execute_unprepared(
+            "CREATE TABLE app_metadata (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                value TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO app_metadata (key, value, created_at, updated_at)
+            VALUES ('storage.usage.total_bytes', '7', '2026-12-15 17:59:11', '2026-12-15 17:59:11');",
+        )
+        .await
+        .unwrap();
+
+    database.run_migrations().await.unwrap();
+
+    let row = app_metadata::Entity::find()
+        .one(database.connection())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.value, "7");
+    assert!(row.created_at > 0);
+    assert!(row.updated_at > 0);
     database.close().await.unwrap();
 }

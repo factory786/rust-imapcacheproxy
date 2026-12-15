@@ -622,8 +622,10 @@ Persist:
 - Unique constraints cover account local names, mailbox names per account, message identity `(mailbox_id, uidvalidity, uid)`, and one sync-state row per mailbox.
 - `src/database/entities/` defines SeaORM entities for every table.
 - Tests: `core_schema_tables_exist`, `foreign_keys_are_enforced`, `unique_account_name_is_enforced`, `unique_message_identity_is_enforced`, `core_records_survive_reopen`.
+- Migration `m20261215_000003_fix_app_metadata_timestamps` repairs legacy SQLite `app_metadata` tables whose timestamp columns were created as TEXT, preserving rows and converting timestamps to INTEGER.
+- Test `legacy_app_metadata_timestamps_are_migrated` reproduces the legacy schema and verifies the repair.
 - Message content-state persistence is added by G23; remaining repository operations are pending G97.
-- Commit: `daf0369` (merge of G21 core schema).
+- Commit: `daf0369` (merge of G21 core schema); legacy timestamp repair merged separately.
 
 ### G22 — Implement filesystem message storage ✅
 
@@ -1468,7 +1470,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 94 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 95 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡
