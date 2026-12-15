@@ -26,7 +26,7 @@ impl FilesystemMessageStore {
         let temp_dir = root.join("tmp");
         fs::create_dir_all(&temp_dir)
             .map_err(|error| storage_error("create storage directory", &temp_dir, error))?;
-        cleanup_temp_dir(&temp_dir)?;
+        let _ = cleanup_temp_dir(&temp_dir)?;
         Ok(Self { root, temp_dir })
     }
 
@@ -91,6 +91,31 @@ impl MessageStore for FilesystemMessageStore {
         Ok(self
             .open_file(reference)?
             .map(|file| Box::new(io::BufReader::new(file)) as Box<dyn Read + Send>))
+    }
+
+    fn list_references(&self) -> Result<Vec<StorageReference>> {
+        let entries = fs::read_dir(&self.root)
+            .map_err(|error| storage_error("list message storage", &self.root, error))?;
+        let mut references = Vec::new();
+        for entry in entries {
+            let entry = entry
+                .map_err(|error| storage_error("read message storage entry", &self.root, error))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| storage_error("inspect message storage entry", &path, error))?;
+            if file_type.is_file() {
+                if let Ok(reference) = StorageReference::new(entry.file_name().to_string_lossy()) {
+                    references.push(reference);
+                }
+            }
+        }
+        references.sort();
+        Ok(references)
+    }
+
+    fn cleanup_temporary_files(&self) -> Result<usize> {
+        cleanup_temp_dir(&self.temp_dir)
     }
 
     fn read_range(
@@ -252,9 +277,10 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn cleanup_temp_dir(temp_dir: &Path) -> Result<()> {
+fn cleanup_temp_dir(temp_dir: &Path) -> Result<usize> {
     let entries = fs::read_dir(temp_dir)
         .map_err(|error| storage_error("read temporary directory", temp_dir, error))?;
+    let mut removed = 0;
     for entry in entries {
         let entry =
             entry.map_err(|error| storage_error("read temporary entry", temp_dir, error))?;
@@ -265,9 +291,10 @@ fn cleanup_temp_dir(temp_dir: &Path) -> Result<()> {
         if file_type.is_file() {
             fs::remove_file(&path)
                 .map_err(|error| storage_error("remove stale temporary file", &path, error))?;
+            removed += 1;
         }
     }
-    Ok(())
+    Ok(removed)
 }
 
 fn storage_error(action: &str, path: &Path, error: io::Error) -> Error {
