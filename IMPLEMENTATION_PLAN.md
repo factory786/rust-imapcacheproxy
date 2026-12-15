@@ -1320,8 +1320,9 @@ Constraints:       Domain models remain project-owned and are mapped at the
                    busy_timeout = 5s, and five connections. Database credentials
                    are supplied through environment references, not inline
                    TOML passwords.
-Known limitations: Only SQLite is enabled. Domain schema and repositories are
-                   pending G21/G97. Database directory permissions remain G83.
+Known limitations: Only SQLite is enabled. Core schema is implemented (G21);
+                   repository operations remain pending G23/G97. Database
+                   directory permissions remain G83.
 Date:              2026-12-15
 ```
 

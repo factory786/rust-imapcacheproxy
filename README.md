@@ -30,7 +30,7 @@ with an upstream server.
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
 | Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
 | IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
-| Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, migrations, startup health check; domain schema pending) |
+| Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check; repositories pending) |
 | Front-facing IMAP server | ⬜ Not implemented |
 | Upstream connectivity and synchronization | ⬜ Not implemented |
 | Search and indexing | ⬜ Not implemented |

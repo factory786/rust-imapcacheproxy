@@ -3,6 +3,7 @@
 //! SeaORM is used so the schema and repository layer can target SQLite first
 //! and add PostgreSQL or MySQL drivers without redesigning the domain model.
 
+pub mod entities;
 pub mod migrations;
 
 use std::path::Path;
@@ -211,6 +212,9 @@ pub fn restrict_sqlite_file_permissions(path: &Path) -> Result<()> {
 pub fn restrict_sqlite_file_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {

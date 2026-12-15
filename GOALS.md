@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 3 | 1 | 5 | 0 |
+| 4. Database and message storage | 4 | 1 | 4 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **6** | **13** | **76** | **2** |
+| **Total** | **7** | **13** | **75** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -588,9 +588,9 @@ Evaluate and select a suitable embedded database.
 - `src/main.rs` opens the database, applies migrations, runs a health check, and closes the pool during startup.
 - Tests: `sqlite_database_opens_and_migrates`, `migrations_are_idempotent`, `migrated_database_survives_reopen`, `sqlite_database_file_is_private`, `config_rejects_invalid_pool_settings`, `from_url_defers_postgres_and_mysql`.
 - PostgreSQL and MySQL URLs are recognized but deferred; domain schema is pending G21, and directory permissions remain G83.
-- Commit: pending merge.
+- Commit: `faa369a` (merge of G20 database integration).
 
-### G21 — Implement database schema and migrations ⬜
+### G21 — Implement database schema and migrations ✅
 
 Persist:
 - Accounts.
@@ -604,6 +604,15 @@ Persist:
 - Schema is versioned.
 - Migrations can be applied safely.
 - Existing data survives upgrades.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- Migration `m20261215_000002_create_core_schema` creates `accounts`, `mailboxes`, `messages`, `sync_state`, and `pending_operations`.
+- Foreign keys cascade from accounts to mailboxes/messages/sync state/pending operations; pending-operation message references use `SET NULL`.
+- Unique constraints cover account local names, mailbox names per account, message identity `(mailbox_id, uidvalidity, uid)`, and one sync-state row per mailbox.
+- `src/database/entities/` defines SeaORM entities for every table.
+- Tests: `core_schema_tables_exist`, `foreign_keys_are_enforced`, `unique_account_name_is_enforced`, `unique_message_identity_is_enforced`, `core_records_survive_reopen`.
+- Repository operations are not implemented yet; G23 and G97 add targeted persistence methods.
+- Commit: pending merge.
 
 ### G22 — Implement filesystem message storage ✅
 
@@ -1404,7 +1413,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 61 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 66 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡
