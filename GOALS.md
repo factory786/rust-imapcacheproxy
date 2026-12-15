@@ -828,7 +828,7 @@ Evaluate existing Rust IMAP client libraries.
 - `cargo check` passes with the selected dependencies.
 - Known limitation: `async-imap` buffers message literals; oversized messages
   are rejected by the client instead of being streamed.
-- Commit: pending.
+- Commit: f3d4450.
 
 ### G29 — Implement upstream connection management ✅
 
@@ -856,7 +856,7 @@ Implement:
   rejection of an untrusted self-signed certificate, STARTTLS upgrade, timeout
   reporting, and plaintext rejection.
 - `cargo test`: 103 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 9850608.
 
 ### G30 — Implement upstream authentication ✅
 
@@ -879,7 +879,7 @@ Support the authentication mechanisms required by selected providers.
 - Tests verify successful login, authentication failure, environment-key
   normalization, and that error text does not contain the supplied password.
 - `cargo test`: 108 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 9a1c561.
 
 ### G31 — Implement upstream capability discovery ✅
 
@@ -897,7 +897,7 @@ Discover and record upstream capabilities.
 - Tests verify both a fully capable server and a server advertising only
   IMAP4rev1.
 - `cargo test`: 110 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 9a0002d.
 
 ### G32 — Implement upstream mailbox discovery ✅
 
@@ -1339,7 +1339,7 @@ Fetch missing content on demand when online.
 - Remaining work: client-facing streaming of large attachment sections and
   persistence of individually fetched sections.
 - `cargo test`: 148 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 219eeb2.
 
 ### G48 — Implement duplicate-download prevention ✅
 
@@ -1358,7 +1358,7 @@ Coordinate concurrent requests for the same uncached content.
 - A concurrent two-session test confirms both callers receive identical
   content with exactly one upstream body fetch.
 - `cargo test`: 148 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 219eeb2.
 
 ### G49 — Implement configurable caching policies ✅
 
@@ -1384,7 +1384,7 @@ Support:
   per-mailbox override only needs to supply a mailbox-specific policy.
 - Tests cover every policy variant and the default.
 - `cargo test`: 148 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 219eeb2.
 
 ---
 
