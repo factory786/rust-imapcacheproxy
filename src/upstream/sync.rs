@@ -108,6 +108,25 @@ fn connection_config(account: &Account) -> UpstreamConnectionConfig {
     }
 }
 
+/// Wait for IDLE and synchronize when the upstream reports a change.
+///
+/// A timeout leaves the session reusable for periodic polling. Errors from
+/// IDLE are returned so the caller can reconnect or fall back to polling.
+pub async fn sync_account_on_idle(
+    source: ImapUpstream,
+    context: &AccountSyncContext<'_>,
+    account: &Account,
+    idle_timeout: std::time::Duration,
+) -> Result<(ImapUpstream, super::IdleOutcome, Option<AccountSyncReport>)> {
+    let (mut source, outcome) = source.idle_wait(idle_timeout).await?;
+    let report = if outcome == super::IdleOutcome::Changed {
+        Some(sync_account(&mut source, context, account).await?)
+    } else {
+        None
+    };
+    Ok((source, outcome, report))
+}
+
 /// Synchronize one authenticated account.
 ///
 /// Accounts own independent sources and can run concurrently; the database
@@ -748,5 +767,77 @@ mod tests {
             .is_some());
 
         database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_change_triggers_synchronization() {
+        let server = spawn_tls(TestServerOptions {
+            idle_events: vec!["* 1 EXISTS".to_string()],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let context = AccountSyncContext::new(&database, &store);
+        let source = connect(&server).await;
+
+        let (mut source, outcome, report) = sync_account_on_idle(
+            source,
+            &context,
+            &account,
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, crate::upstream::IdleOutcome::Changed);
+        assert_eq!(report.unwrap().messages, 1);
+        assert!(source.capabilities().await.unwrap().idle);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_leaves_session_usable_for_polling() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let context = AccountSyncContext::new(&database, &store);
+        let source = connect(&server).await;
+
+        let (mut source, outcome, report) = sync_account_on_idle(
+            source,
+            &context,
+            &account,
+            std::time::Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, crate::upstream::IdleOutcome::Timeout);
+        assert!(report.is_none());
+
+        let report = sync_account(&mut source, &context, &account).await.unwrap();
+        assert_eq!(report.messages, 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_connection_failure_is_reported() {
+        let server = spawn_tls(TestServerOptions {
+            close_on_idle: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let source = connect(&server).await;
+
+        let error = source
+            .idle_wait(std::time::Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Network(_)));
     }
 }

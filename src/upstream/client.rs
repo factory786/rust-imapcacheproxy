@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
     Address, BodyStructure, ContentEncoding, Envelope as ImapEnvelope, SectionPath,
 };
@@ -68,6 +69,31 @@ impl ImapUpstream {
     pub fn with_max_message_size(mut self, max_message_size: u64) -> Self {
         self.max_message_size = max_message_size;
         self
+    }
+
+    /// Wait for an upstream change using IDLE.
+    ///
+    /// The caller must first confirm that IDLE is advertised. The session is
+    /// returned so the caller can resynchronize on the same connection.
+    pub async fn idle_wait(self, timeout: Duration) -> Result<(Self, super::IdleOutcome)> {
+        let max_message_size = self.max_message_size;
+        let mut handle = self.session.idle();
+        handle.init().await.map_err(map_imap_error)?;
+        let (wait, _stop) = handle.wait_with_timeout(timeout);
+        let outcome = match wait.await {
+            Ok(IdleResponse::NewData(_)) => super::IdleOutcome::Changed,
+            Ok(IdleResponse::Timeout) => super::IdleOutcome::Timeout,
+            Ok(IdleResponse::ManualInterrupt) => super::IdleOutcome::ManualInterrupt,
+            Err(error) => return Err(map_imap_error(error)),
+        };
+        let session = handle.done().await.map_err(map_imap_error)?;
+        Ok((
+            Self {
+                session,
+                max_message_size,
+            },
+            outcome,
+        ))
     }
 
     /// Discover the server's advertised capabilities.

@@ -24,8 +24,8 @@ pub use credentials::{environment_key, CredentialProvider, EnvironmentCredential
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{fetch_and_store_message, FetchReport};
 pub use sync::{
-    sync_account, sync_configured_accounts, AccountSyncContext, AccountSyncOutcome,
-    AccountSyncReport, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
+    sync_account, sync_account_on_idle, sync_configured_accounts, AccountSyncContext,
+    AccountSyncOutcome, AccountSyncReport, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
 };
 pub use tls::TlsConnectorFactory;
 
@@ -38,6 +38,14 @@ pub struct UpstreamCapabilities {
     pub move_support: bool,
     pub uidplus: bool,
     pub starttls: bool,
+}
+
+/// Result of waiting for an upstream IDLE change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleOutcome {
+    Changed,
+    Timeout,
+    ManualInterrupt,
 }
 
 /// UID state reported when a mailbox is selected.
