@@ -1069,7 +1069,7 @@ Provide fallback synchronization using UID-based operations.
   forcing a full mailbox reconciliation.
 - Tests cover each acceptance criterion, including a no-CONDSTORE server.
 - `cargo test`: 124 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: see feature/G37-uid-fallback.
 
 ### G38 — Implement IDLE-based change detection ⬜
 
