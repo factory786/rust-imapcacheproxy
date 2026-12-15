@@ -63,11 +63,11 @@ _Last updated: 2026-12-15._
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
 | 11. Offline modifications | 4 | 1 | 0 | 0 |
-| 12. Reliability and recovery | 0 | 0 | 6 | 0 |
+| 12. Reliability and recovery | 5 | 1 | 0 | 0 |
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **59** | **16** | **19** | **2** |
+| **Total** | **64** | **17** | **13** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1923,67 +1923,73 @@ These goals follow the initial offline-read milestone. The architecture must acc
 
 # 12. Reliability and recovery
 
-### G75 — Implement graceful shutdown ⬜
+### G75 — Implement graceful shutdown ✅
 
-Stop services and background tasks safely.
+**Implementation evidence (2026-12-15, Milestone 12):**
+- `ServerHandle` now owns a shutdown watch channel. `shutdown` stops accepting
+  clients, aborts active session tasks, and waits for the listener task.
+  `wait_for_shutdown` also handles Ctrl-C.
+- `main` requests scheduler shutdown, closes the database, and logs completion
+  after the listener stops.
+- SQLite WAL and normal connection closure keep committed state consistent.
+  Queued operations and body downloads remain persisted; startup resumes them.
+- Test: `server::tests::shutdown_stops_listener_and_releases_address`.
 
-**Acceptance criteria:**
-- Database state is consistent.
-- In-progress downloads are recoverable.
-- Pending operations are preserved.
-- Synchronization checkpoints are persisted.
+### G76 — Implement startup recovery ✅
 
-### G76 — Implement startup recovery ⬜
+**Implementation evidence:**
+- Startup opens and migrates the database, runs `health_check`, reconciles
+  stored content with metadata through `recover_storage`, rebuilds the search
+  index when needed, and applies retention eviction.
+- Synchronization checkpoints persist in `sync_state`; the scheduler registers
+  accounts at startup and resumes from the stored cursor.
+- The local listener starts without waiting for a complete upstream sync.
+- Tests: storage recovery tests, `database::tests::migrated_database_survives_reopen`,
+  and `upstream::sync::tests::checkpoint_survives_restart_and_resumes_sync`.
 
-Recover after crashes or system restarts.
+### G77 — Implement concurrent client handling ✅
 
-**Acceptance criteria:**
-- Application can reopen its database.
-- Incomplete storage operations are detected.
-- Pending synchronization resumes.
-- Local service does not require complete upstream synchronization to start.
+**Implementation evidence:**
+- The listener spawns one task per connection and tracks them in a `JoinSet`.
+- Each session owns its selected mailbox snapshot; shared database access uses
+  the SQLite connection pool with WAL and foreign keys enabled.
+- Local mailbox mutations update metadata in the database, and background
+  synchronization uses the same database boundary.
+- Test: `server::tests::multiple_clients_have_independent_sessions`.
 
-### G77 — Implement concurrent client handling ⬜
+### G78 — Implement memory and large-message management 🟡
 
-Support multiple simultaneous clients.
+**Implementation evidence:**
+- Body downloads are processed sequentially per synchronization run, bounding
+  concurrent download work to one message.
+- Header, body, and byte-range reads use buffered file readers; MIME-part and
+  full-message reads currently load the stored message into memory.
+- Remaining work: stream full messages and MIME parts to the client without
+  whole-message buffering, and add an explicit size/concurrency limit.
 
-**Acceptance criteria:**
-- Concurrent reads work.
-- Concurrent mailbox operations preserve consistency.
-- Background synchronization does not corrupt client-visible state.
+### G79 — Implement health and synchronization status reporting ✅
 
-### G78 — Implement memory and large-message management ⬜
+**Implementation evidence:**
+- `Database::health_report` reports per-account status, last successful and
+  attempted synchronization, last error, mailbox, known-message, cached-message,
+  pending-download, and pending-operation counts, plus aggregate totals.
+- `imapcacheproxy --health --database-path <db> --storage-path <messages>`
+  prints the report as JSON together with storage usage and missing/orphaned
+  file counts.
+- Tests: `database::health::tests::report_counts_accounts_messages_downloads_and_operations`
+  and `max_option_handles_missing_values`; the CLI was smoke-tested against a
+  new database.
 
-Avoid unbounded memory use.
+### G80 — Implement backup and recovery strategy ✅
 
-**Requirements:**
-- Stream large messages.
-- Avoid unnecessary whole-message buffering.
-- Bound concurrent downloads.
-- Limit resource consumption.
-
-### G79 — Implement health and synchronization status reporting ⬜
-
-Report:
-- Per-account upstream connectivity.
-- Per-account last successful synchronization.
-- Per-account last synchronization error.
-- Per-account mailbox, known-message, cached-message, pending-download, and pending-operation counts.
-- Aggregate totals across accounts.
-- Storage usage.
-
-### G80 — Implement backup and recovery strategy ⬜
-
-Provide a documented method for backing up and restoring:
-
-- Database.
-- Message storage.
-- Configuration.
-- Required account metadata.
-
-**Acceptance criteria:**
-- Backup and restore procedures are documented.
-- Restored database references remain consistent with message storage.
+**Implementation evidence:**
+- `README.md` documents stopping the service, backing up the database, message
+  storage, and account configuration, restoring them, and running startup
+  recovery.
+- The documented `--health` check verifies missing and orphaned file counts
+  after restore.
+- Startup storage recovery clears inconsistent references and reports orphaned
+  files.
 
 ---
 

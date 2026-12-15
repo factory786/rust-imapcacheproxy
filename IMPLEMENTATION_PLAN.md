@@ -1218,6 +1218,10 @@ failures, and detects flag conflicts against stored base flags. Copy and move
 use provisional local destination UIDs until the next upstream synchronization.
 Conflict detection beyond flag changes remains partial.
 
+**Reliability status (2026-12-15):** Listener shutdown, startup recovery,
+concurrent sessions, health reporting, and backup documentation are implemented.
+Full-message streaming and explicit memory limits remain partial.
+
 ## Milestone 11 — SMTP and Outbox
 
 - Implement local message submission.

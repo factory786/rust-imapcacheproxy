@@ -10,7 +10,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::{Error, Result};
 
@@ -40,12 +41,40 @@ impl ServerConfig {
 pub struct ServerHandle {
     pub local_addr: SocketAddr,
     task: Option<JoinHandle<()>>,
+    shutdown: watch::Sender<bool>,
 }
 
 impl ServerHandle {
     pub fn abort(&self) {
         if let Some(task) = &self.task {
             task.abort();
+        }
+    }
+
+    /// Stop accepting clients and wait for the listener task to exit.
+    pub async fn shutdown(mut self) -> Result<()> {
+        let _ = self.shutdown.send(true);
+        let Some(task) = self.task.take() else {
+            return Ok(());
+        };
+        task.await
+            .map_err(|error| Error::Network(format!("IMAP server task failed: {error}")))
+    }
+
+    /// Wait for the listener to fail or for Ctrl-C, then shut down.
+    pub async fn wait_for_shutdown(mut self) -> Result<()> {
+        let Some(mut task) = self.task.take() else {
+            return Ok(());
+        };
+        tokio::select! {
+            result = &mut task => result
+                .map_err(|error| Error::Network(format!("IMAP server task failed: {error}"))),
+            _ = tokio::signal::ctrl_c() => {
+                log::info!("shutdown signal received");
+                let _ = self.shutdown.send(true);
+                task.await
+                    .map_err(|error| Error::Network(format!("IMAP server task failed: {error}")))
+            }
         }
     }
 
@@ -60,6 +89,7 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
         if let Some(task) = &self.task {
             task.abort();
         }
@@ -79,29 +109,43 @@ pub async fn bind(
     let local_addr = listener
         .local_addr()
         .map_err(|error| Error::Network(format!("listener address: {error}")))?;
+    let (shutdown, mut receiver) = watch::channel(false);
     let task = tokio::spawn(async move {
+        let mut clients = JoinSet::new();
         loop {
-            match listener.accept().await {
-                Ok((stream, peer)) => {
-                    let backend = Arc::clone(&backend);
-                    let auth = Arc::clone(&auth);
-                    tokio::spawn(async move {
-                        if let Err(error) = session::handle_connection(stream, backend, auth).await
-                        {
-                            log::debug!("local IMAP client {peer} disconnected: {error}");
-                        }
-                    });
+            tokio::select! {
+                changed = receiver.changed() => {
+                    if changed.is_err() || *receiver.borrow() {
+                        break;
+                    }
                 }
-                Err(error) => {
-                    log::warn!("local IMAP accept failed: {error}");
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, peer)) => {
+                        let backend = Arc::clone(&backend);
+                        let auth = Arc::clone(&auth);
+                        clients.spawn(async move {
+                            if let Err(error) =
+                                session::handle_connection(stream, backend, auth).await
+                            {
+                                log::debug!("local IMAP client {peer} disconnected: {error}");
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        log::warn!("local IMAP accept failed: {error}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                },
             }
         }
+        clients.abort_all();
+        while clients.join_next().await.is_some() {}
+        log::info!("local IMAP listener stopped");
     });
     Ok(ServerHandle {
         local_addr,
         task: Some(task),
+        shutdown,
     })
 }
 
@@ -509,6 +553,15 @@ mod tests {
             .collect::<Vec<_>>();
         queued.sort();
         assert_eq!(queued, vec!["copy", "expunge", "move"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_listener_and_releases_address() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let addr = server.local_addr;
+        server.shutdown().await.unwrap();
+        assert!(TcpStream::connect(addr).await.is_err());
     }
 
     #[tokio::test]
