@@ -165,6 +165,28 @@ impl Database {
         Ok(uids)
     }
 
+    /// List all messages for a mailbox generation, ordered by UID.
+    pub async fn list_messages(&self, mailbox: &Mailbox, uidvalidity: u32) -> Result<Vec<Message>> {
+        let mailbox_id = i64::try_from(mailbox.id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "mailbox id {} does not fit in the database",
+                mailbox.id.get()
+            ))
+        })?;
+        let rows = message::Entity::find()
+            .filter(message::Column::MailboxId.eq(mailbox_id))
+            .filter(message::Column::Uidvalidity.eq(i64::from(uidvalidity)))
+            .all(self.connection())
+            .await
+            .map_err(db_error)?;
+        let mut messages = rows
+            .into_iter()
+            .map(|row| message_from_model(row, mailbox))
+            .collect::<Result<Vec<_>>>()?;
+        messages.sort_by_key(|message| message.identity.uid());
+        Ok(messages)
+    }
+
     /// Return the highest local UID for a mailbox generation.
     pub async fn max_message_uid(
         &self,

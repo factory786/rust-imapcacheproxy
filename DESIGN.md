@@ -81,18 +81,14 @@ The diagram represents logical components, not mandatory operating-system proces
 
 **Responsibility:** Provide the IMAP protocol interface to local email clients.
 
-The project should reuse an existing Rust IMAP server implementation rather than implement the complete IMAP server protocol from scratch.
-
 Milestone 1 evaluation (recorded in `IMPLEMENTATION_PLAN.md` §3.5) found no
 suitable embeddable Rust IMAP server with a pluggable mailbox backend and a
-license compatible with this project. The selected protocol foundation is
-`imap-codec` + `imap-types` + `imap-next`. The codec owns IMAP wire parsing and
-serialization; the project owns session handling, command dispatch, and the
-mailbox backend adapter.
+license compatible with this project. The project therefore owns the
+front-facing session layer. `imap-codec` remains a development dependency for
+protocol smoke tests, while production command parsing and response encoding
+live in `src/server/`.
 
-The selected server will act as the front-facing protocol layer.
-
-It will handle:
+It handles:
 
 - Client TCP connections.
 - IMAP authentication.
@@ -105,13 +101,19 @@ It will handle:
 - Client session state.
 - Supported IMAP extensions.
 
-The server must be integrated with the project's local mailbox backend.
+The server is integrated with the project's local mailbox backend through
+`src/server/backend.rs`. It does not require an independent remote mailbox to
+become the source of truth.
 
-It must not require its own independent remote mailbox to become the source of truth.
+Known limitations: incoming command literals are not accepted yet, local client
+TLS is not implemented, and cache misses are returned as NIL rather than
+triggering upstream lazy retrieval from the server session.
 
 ### 2.1.1 Backend Integration
 
-The selected server must expose an extensible mailbox or storage interface that can be adapted to the project's backend.
+`LocalBackend` adapts the metadata database and filesystem message store to the
+session layer. Protocol handlers use project-owned `ScopedMailbox` and
+`MailboxSnapshot` types rather than database entities.
 
 Conceptually, the server should request operations such as:
 

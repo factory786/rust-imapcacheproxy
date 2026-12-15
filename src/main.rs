@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -9,8 +10,11 @@ use imapcacheproxy::config::{
     UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
+use imapcacheproxy::mailbox::AccountId;
+use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, LocalBackend, ServerConfig};
 use imapcacheproxy::storage::{
-    evict_content, measure_storage, recover_storage, FilesystemMessageStore, RetentionPolicy,
+    evict_content, measure_storage, recover_storage, FilesystemMessageStore, MessageStore,
+    RetentionPolicy,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -249,17 +253,54 @@ async fn main() -> Result<()> {
         usage.growth_bytes
     );
 
-    println!(
-        "imapcacheproxy: configuration valid; metadata database and message storage are ready."
+    let database = Arc::new(database);
+    let store: Arc<dyn MessageStore> = Arc::new(store);
+    let backend = Arc::new(LocalBackend::new(Arc::clone(&database), Arc::clone(&store)));
+    let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
+        .ok()
+        .filter(|user| !user.trim().is_empty())
+        .or_else(|| {
+            config
+                .accounts
+                .iter()
+                .flat_map(|account| account.local_users.iter())
+                .next()
+                .cloned()
+        })
+        .unwrap_or_else(|| "local".to_string());
+    let allowed_ids = config
+        .accounts_for_local_user(&local_user)
+        .into_iter()
+        .filter_map(|configured| {
+            accounts
+                .iter()
+                .find(|stored| stored.local_name == configured.name)
+                .map(|stored| AccountId::new(stored.id as u64))
+        })
+        .collect::<Vec<_>>();
+    if allowed_ids.is_empty() {
+        anyhow::bail!("local user {local_user} is not allowed to access any configured account");
+    }
+    let auth = Arc::new(
+        EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
+            .context("local IMAP authentication configuration")?,
     );
-    println!(
-        "Runtime subsystems (front-facing IMAP server and synchronization engine) \
-         are not implemented yet."
-    );
+    let server = bind(
+        ServerConfig {
+            local_addr: config.local_addr,
+            allow_external_listener: config.allow_external_listener,
+        },
+        backend,
+        auth,
+    )
+    .await
+    .context("failed to start local IMAP listener")?;
 
-    database
-        .close()
-        .await
-        .context("failed to close metadata database")?;
+    println!(
+        "imapcacheproxy: local IMAP listener ready at {} (user: {})",
+        server.local_addr, local_user
+    );
+    log::info!("local IMAP listener: {}", server.local_addr);
+    server.wait().await?;
     Ok(())
 }
