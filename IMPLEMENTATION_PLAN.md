@@ -183,6 +183,9 @@ Do not begin implementing the complete application around an unverified server A
   pinned exactly and must be re-evaluated before a stable release.
 - `imap-next` 0.3.4 declares `imap-codec = "2.0.0-alpha.7"`; Cargo resolves the
   compatible alpha release. This must be rechecked on upgrade.
+- Only `imap-codec` is currently pinned in `Cargo.toml`, as a dev-dependency,
+  to verify the toolchain. `imap-types` arrives transitively; `imap-next` is
+  added with the session layer.
 - The project must implement the IMAP session layer, command handlers, mailbox
   adapter, capability management, and unsolicited-response delivery.
 - A protocol proof of concept (G8) is still required before the server is
@@ -1179,9 +1182,10 @@ Reason:            No embeddable Rust IMAP server with a pluggable mailbox
                    and IDLE flows.
 Constraints:       imap-codec and imap-types are 2.0 alpha releases and are
                    pinned exactly. imap-next 0.3.4 declares imap-codec
-                   2.0.0-alpha.7 and must be rechecked on upgrade. The project
-                   owns the session layer, command handlers, and backend
-                   adapter.
+                   2.0.0-alpha.7 and must be rechecked on upgrade. Only
+                   imap-codec is currently in Cargo.toml (dev-dependency);
+                   imap-next is added with the session layer. The project owns
+                   the session layer, command handlers, and backend adapter.
 Known limitations: A full protocol proof of concept (G8) is still pending.
 Date:              2026-12-15
 ```
