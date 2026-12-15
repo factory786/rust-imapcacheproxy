@@ -1024,7 +1024,7 @@ Detect:
 - Tests cover new-message-only transfer, flag changes, deletion, repeated
   synchronization, and UIDVALIDITY invalidation.
 - `cargo test`: 123 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 64acb84.
 
 ### G36 — Implement QRESYNC/CONDSTORE synchronization ⬜
 
