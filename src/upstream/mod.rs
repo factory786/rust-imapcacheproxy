@@ -9,6 +9,7 @@ pub mod connection;
 pub mod credentials;
 pub mod discovery;
 pub mod fetch;
+pub mod retry;
 pub mod scheduler;
 pub mod sync;
 pub mod tls;
@@ -24,6 +25,7 @@ pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{fetch_and_store_message, FetchReport};
+pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts, AccountSyncContext,
