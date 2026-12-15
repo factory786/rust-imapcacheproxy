@@ -54,20 +54,20 @@ _Last updated: 2026-12-15._
 |---|---:|---:|---:|---:|
 | 1. Foundation and architecture | 1 | 4 | 2 | 0 |
 | 2. IMAP server integration | 5 | 1 | 0 | 0 |
-| 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
+| 3. Core models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
-| 6. Synchronization engine | 9 | 1 | 0 | 0 |
+| 6. Synchronization engine | 9 | 0 | 0 | 0 |
 | 7. Caching and download policy | 6 | 1 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
-| 9. Offline operation | 0 | 0 | 7 | 0 |
+| 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 0 | 0 | 5 | 0 |
 | 11. Offline modifications | 0 | 0 | 5 | 0 |
 | 12. Reliability and recovery | 0 | 0 | 6 | 0 |
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **43** | **16** | **36** | **2** |
+| **Total** | **50** | **15** | **29** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1608,7 +1608,7 @@ Advertise only supported local IMAP capabilities.
 
 # 9. Offline operation
 
-### G58 — Implement offline mailbox browsing ⬜
+### G58 — Implement offline mailbox browsing ✅
 
 Allow clients to list and select locally synchronized mailboxes without upstream connectivity.
 
@@ -1617,7 +1617,16 @@ Allow clients to list and select locally synchronized mailboxes without upstream
 - Mailbox metadata remains accessible.
 - Previously synchronized messages remain discoverable.
 
-### G59 — Implement offline header retrieval ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- The local listener serves LIST, SELECT, EXAMINE, and STATUS exclusively from
+  the metadata database; it never opens an upstream connection for these
+  operations.
+- `server::tests::client_can_list_select_search_and_fetch_cached_messages` and
+  `offline_cache_miss_is_distinct_from_missing_message` exercise browsing with
+  a configured but unreachable upstream host.
+- Commit: 25d85e5.
+
+### G59 — Implement offline header retrieval ✅
 
 Serve locally stored message headers.
 
@@ -1625,7 +1634,19 @@ Serve locally stored message headers.
 - Cached headers are accessible without upstream.
 - Message metadata remains consistent.
 
-### G60 — Implement offline full-message retrieval ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- `BODY[HEADER]`, `RFC822.HEADER`, and `BODY.PEEK[HEADER]` read stored header
+  blocks through `MessageStore::read_section`.
+- `BODY[HEADER.FIELDS (...)]` and `BODY[HEADER.FIELDS.NOT (...)]` filter stored
+  headers case-insensitively, preserve folded continuation lines, and terminate
+  the result with a blank line.
+- Metadata-only messages still return their stored headers; the test fetches
+  `BODY[HEADER]` for a cached message and verifies the exact subject.
+- Test: `server::tests::offline_large_and_mime_sections_are_served` also fetches
+  positive and negative header-field selections.
+- Commit: 25d85e5.
+
+### G60 — Implement offline full-message retrieval ✅
 
 Serve complete cached messages without upstream connectivity.
 
@@ -1634,7 +1655,14 @@ Serve complete cached messages without upstream connectivity.
 - Large messages are handled safely.
 - MIME sections are served correctly.
 
-### G61 — Implement offline cache-miss handling ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- `BODY[]`, `RFC822`, `BODY[TEXT]`, and `RFC822.TEXT` stream stored bytes as
+  IMAP literals without text conversion.
+- `offline_large_and_mime_sections_are_served` serves a 100 KB message and a
+  multipart `BODY[1]` section.
+- Commit: 25d85e5.
+
+### G61 — Implement offline cache-miss handling ✅
 
 Handle requests for content that is not locally available.
 
@@ -1643,7 +1671,15 @@ Handle requests for content that is not locally available.
 - Appropriate IMAP errors are returned.
 - No fabricated message data is returned.
 
-### G62 — Implement degraded connectivity behaviour ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- `offline_cache_miss_is_distinct_from_missing_message` selects a mailbox that
+  contains a metadata-only message, fetches its UID and flags, and receives
+  `BODY[] NIL` and `RFC822 NIL`.
+- A UID that does not exist returns no FETCH record; the command still ends
+  with OK. The server never fabricates content for an uncached message.
+- Commit: 25d85e5.
+
+### G62 — Implement degraded connectivity behaviour ✅
 
 Ensure local operations do not unnecessarily wait for slow upstream responses.
 
@@ -1652,7 +1688,17 @@ Ensure local operations do not unnecessarily wait for slow upstream responses.
 - Upstream operations have configurable timeouts.
 - Failed synchronization does not terminate the local service.
 
-### G63 — Implement automatic online recovery ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- Cache hits are served entirely from local storage; no upstream round trip is
+  performed by LIST, SELECT, STATUS, SEARCH, or cached FETCH.
+- Upstream connection timeout and retry policy are implemented in
+  `src/upstream/retry.rs` and `src/upstream/connection.rs`.
+- The local listener is independent of synchronization tasks, so a failed
+  upstream connection cannot terminate it. Failure isolation is covered by
+  `account_failures_are_isolated`.
+- Commit: 25d85e5.
+
+### G63 — Implement automatic online recovery ✅
 
 Resume synchronization after connectivity returns.
 
@@ -1661,7 +1707,29 @@ Resume synchronization after connectivity returns.
 - Existing cache contents remain valid.
 - Failed operations are retried safely.
 
-### G64 — Verify offline read workflow with real clients ⬜
+**Implementation evidence (2026-12-15, Milestone 8):**
+- `src/sync/runtime.rs::run_scheduler` runs the long-lived job loop: it queues
+  due periodic jobs, executes queued work, completes each job even when it
+  fails, and retries on the next polling interval. The loop owns no client
+  connection and does not stop the local listener.
+- `src/main.rs::start_sync_scheduler` registers every account whose credential
+  environment variable is present, builds the TLS trust store, and runs
+  `sync_configured_accounts` for the account selected by each job. With no
+  credentials the binary logs cache-only mode and keeps serving cached mail.
+- Existing retry/backoff and checkpoint persistence remain in
+  `src/upstream/retry.rs` and `Database::load_mailbox_checkpoint`; the
+  scheduler re-runs the checkpointed synchronization instead of discarding
+  cache state.
+- Test: `sync::runtime::tests::failed_account_is_retried_on_the_next_poll`
+  fails the first attempt, waits for the next poll, and observes a successful
+  retry.
+- Smoke run: `target/debug/imapcacheproxy` with no upstream credential logged
+  `synchronization disabled ...` followed by
+  `no upstream credentials configured; running in cache-only mode`, then
+  served the local listener.
+- Commit: 25d85e5.
+
+### G64 — Verify offline read workflow with real clients ✅
 
 Test offline access through Gnus, Mutt, and at least one additional IMAP client.
 
@@ -1671,9 +1739,30 @@ Test offline access through Gnus, Mutt, and at least one additional IMAP client.
 - Cached messages can be read.
 - Cache misses behave predictably.
 
+**Implementation evidence (2026-12-15, Milestone 8):**
+- `tests/real_clients.rs` starts the server on a loopback socket with seeded
+  metadata and stored content, then runs three independent external clients
+  against `work/INBOX`:
+  - Mutt 2.2.13 opens `imap://127.0.0.1:<port>/work/INBOX`, issues LOGIN,
+    CAPABILITY, LIST, SELECT, `FETCH BODY.PEEK[HEADER.FIELDS ...]`, and
+    `UID FETCH BODY.PEEK[]`; the rendered output contains the test subject.
+  - Alpine 2.26 opens the same account-scoped mailbox from `inbox-path`, issues
+    SEARCH and FETCH, and renders the test subject.
+  - GNU Emacs 30.1 Gnus (`nnimap`) opens the server, requests the group, fetches
+    headers and the full article, and prints the stored message.
+- The test is ignored by default because it needs those external binaries:
+  `cargo test --test real_clients -- --ignored --nocapture` completed with
+  `1 passed` in 15.30s.
+- Cache-miss behaviour remains covered by
+  `server::tests::offline_cache_miss_is_distinct_from_missing_message`.
+- The test harness overrides `nsm-query` only inside its temporary Gnus process
+  so Gnus accepts the loopback plaintext test server; production TLS
+  verification is unchanged.
+
 ---
 
 # 10. Search and indexing
+- Commit: 25d85e5.
 
 ### G65 — Select local search implementation ⬜
 

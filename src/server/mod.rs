@@ -462,6 +462,159 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offline_cache_miss_is_distinct_from_missing_message() {
+        let env = setup().await;
+        let mailbox = env
+            .database
+            .list_mailboxes(env.account_id)
+            .await
+            .unwrap()
+            .remove(0);
+        let missing = env
+            .database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 104,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_398_400),
+                    size: 123,
+                    envelope: Some(Envelope {
+                        subject: Some("metadata only".to_string()),
+                        ..Envelope::default()
+                    }),
+                    headers: Some("Subject: metadata only\r\n\r\n".to_string()),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(missing.storage_reference.is_none());
+
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+        client.command("F1", "F1 LOGIN \"alice\" \"secret\"").await;
+        let select = client.command("F2", "F2 SELECT \"work/INBOX\"").await;
+        assert!(select.contains("* 3 EXISTS"));
+
+        let metadata = client.command("F3", "F3 UID FETCH 104 (UID FLAGS)").await;
+        assert!(metadata.contains("UID 104"));
+
+        let content = client
+            .command("F4", "F4 UID FETCH 104 (BODY[] RFC822)")
+            .await;
+        assert!(content.contains("BODY[] NIL"));
+        assert!(content.contains("RFC822 NIL"));
+
+        let missing_uid = client.command("F5", "F5 UID FETCH 999 (UID)").await;
+        assert!(missing_uid.contains("F5 OK"));
+        assert!(!missing_uid.contains("UID 999"));
+    }
+
+    #[tokio::test]
+    async fn offline_large_and_mime_sections_are_served() {
+        let env = setup().await;
+        let mailbox = env
+            .database
+            .list_mailboxes(env.account_id)
+            .await
+            .unwrap()
+            .remove(0);
+        let large_body = "x".repeat(100_000);
+        let large_content = format!("Subject: large\r\n\r\n{large_body}");
+        let large = env
+            .database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 105,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_398_400),
+                    size: large_content.len() as u64,
+                    envelope: Some(Envelope {
+                        subject: Some("large".to_string()),
+                        ..Envelope::default()
+                    }),
+                    headers: Some("Subject: large\r\n\r\n".to_string()),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        publish_message(
+            env.store.as_ref(),
+            env.database.as_ref(),
+            MessageId::new(large.id.get()),
+            large_content.as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let mime_content = "Subject: multipart\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\npart one\r\n--b--\r\n";
+        let mime = env
+            .database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 106,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_398_400),
+                    size: mime_content.len() as u64,
+                    envelope: Some(Envelope {
+                        subject: Some("multipart".to_string()),
+                        ..Envelope::default()
+                    }),
+                    headers: Some("Subject: multipart\r\n\r\n".to_string()),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        publish_message(
+            env.store.as_ref(),
+            env.database.as_ref(),
+            MessageId::new(mime.id.get()),
+            mime_content.as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+        client.command("G1", "G1 LOGIN \"alice\" \"secret\"").await;
+        client.command("G2", "G2 SELECT \"work/INBOX\"").await;
+
+        let full = client.command("G3", "G3 UID FETCH 105 (BODY[])").await;
+        assert!(full.contains(&format!("BODY[] {{{}}}", large_content.len())));
+        assert!(full.contains(&large_body));
+
+        let part = client.command("G4", "G4 UID FETCH 106 (BODY[1])").await;
+        assert!(part.contains("BODY[1] {"));
+        assert!(part.contains("part one"));
+
+        let fields = client
+            .command(
+                "G5",
+                "G5 UID FETCH 105 (BODY.PEEK[HEADER.FIELDS (SUBJECT)])",
+            )
+            .await;
+        assert!(fields.contains("BODY[HEADER.FIELDS (SUBJECT)] {"));
+        assert!(fields.contains("Subject: large"));
+        assert!(!fields.contains(&"x".repeat(100)));
+
+        let excluded = client
+            .command(
+                "G6",
+                "G6 UID FETCH 105 (BODY.PEEK[HEADER.FIELDS.NOT (SUBJECT)])",
+            )
+            .await;
+        assert!(excluded.contains("BODY[HEADER.FIELDS.NOT (SUBJECT)] {"));
+        assert!(!excluded.contains("Subject: large"));
+    }
+
+    #[tokio::test]
     async fn idle_reports_new_local_messages() {
         let env = setup().await;
         let server = start(&env).await;

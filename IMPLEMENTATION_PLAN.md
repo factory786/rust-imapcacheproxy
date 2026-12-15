@@ -1155,6 +1155,11 @@ cache-miss retrieval, and offline modifications.
 
 **Exit condition:** Existing clients can use locally available mail while upstream is unavailable.
 
+**Implementation status:** Met. Cached browsing, header retrieval (including
+`HEADER.FIELDS`), full-message and MIME retrieval, and predictable cache misses
+are implemented. `tests/real_clients.rs` verifies Mutt, Alpine, and GNU Emacs
+Gnus against the local listener.
+
 ## Milestone 9 — Background Synchronization
 
 - Implement scheduler.
@@ -1166,6 +1171,12 @@ cache-miss retrieval, and offline modifications.
 - Implement status reporting.
 
 **Exit condition:** The local mailbox stays synchronized independently of client activity.
+
+**Implementation status:** Partial. `src/sync/runtime.rs` runs the long-lived
+scheduler and `main.rs` starts it when upstream credentials are available.
+Periodic and initial synchronization use the existing checkpointed engine;
+IDLE-triggered scheduling, persisted per-account status transitions, and
+connection limits remain pending.
 
 ## Milestone 10 — Offline Modifications
 

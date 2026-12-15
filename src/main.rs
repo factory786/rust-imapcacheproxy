@@ -16,6 +16,12 @@ use imapcacheproxy::storage::{
     evict_content, measure_storage, recover_storage, FilesystemMessageStore, MessageStore,
     RetentionPolicy,
 };
+use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
+use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
+use imapcacheproxy::upstream::{
+    sync_configured_accounts, CredentialProvider, EnvironmentCredentialProvider,
+    TlsConnectorFactory,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SecurityModeArg {
@@ -159,6 +165,84 @@ impl Cli {
     }
 }
 
+async fn start_sync_scheduler(
+    database: Arc<Database>,
+    store: Arc<dyn MessageStore>,
+) -> Result<Option<tokio::task::JoinHandle<()>>> {
+    let accounts = database
+        .list_accounts()
+        .await
+        .context("failed to load accounts for synchronization")?;
+    let credentials = EnvironmentCredentialProvider;
+    let scheduler = SyncScheduler::new(SchedulerConfig::default());
+    let mut enabled = 0;
+    for account in &accounts {
+        if credentials.password(&account.auth).is_ok() {
+            scheduler.register_account(account.id, epoch_seconds());
+            enabled += 1;
+        } else {
+            log::info!(
+                "synchronization disabled for account {}: credential reference {} is not set",
+                account.name,
+                account.auth.as_str()
+            );
+        }
+    }
+    if enabled == 0 {
+        log::info!("no upstream credentials configured; running in cache-only mode");
+        return Ok(None);
+    }
+    let tls = match TlsConnectorFactory::from_system(None) {
+        Ok(tls) => tls,
+        Err(error) => {
+            log::warn!("synchronization disabled: {error}");
+            return Ok(None);
+        }
+    };
+    let scheduler = Arc::new(scheduler);
+    let (_shutdown, shutdown) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(run_scheduler(
+        scheduler,
+        move |job| {
+            let database = Arc::clone(&database);
+            let store = Arc::clone(&store);
+            let tls = tls.clone();
+            async move {
+                let account = database
+                    .list_accounts()
+                    .await?
+                    .into_iter()
+                    .find(|account| account.id == job.account)
+                    .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
+                let outcomes = sync_configured_accounts(
+                    database.as_ref(),
+                    store.as_ref(),
+                    &EnvironmentCredentialProvider,
+                    &tls,
+                    std::slice::from_ref(&account),
+                )
+                .await;
+                let report = outcomes
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("synchronization produced no outcome"))?
+                    .result?;
+                Ok::<SyncReport, anyhow::Error>(SyncReport {
+                    mailboxes_synced: report.mailboxes as u32,
+                    messages_discovered: report.messages as u32,
+                    messages_deleted: report.deleted as u32,
+                    content_downloads_scheduled: report.scheduled_downloads as u32,
+                    ..SyncReport::default()
+                })
+            }
+        },
+        shutdown,
+        Duration::from_secs(1),
+    ));
+    log::info!("synchronization scheduler started for {enabled} account(s)");
+    Ok(Some(handle))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -256,6 +340,7 @@ async fn main() -> Result<()> {
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let backend = Arc::new(LocalBackend::new(Arc::clone(&database), Arc::clone(&store)));
+    let _sync_scheduler = start_sync_scheduler(Arc::clone(&database), Arc::clone(&store)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
         .ok()
         .filter(|user| !user.trim().is_empty())
