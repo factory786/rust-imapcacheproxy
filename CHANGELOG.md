@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   messages.
 - Startup storage recovery reconciles database references with filesystem
   content, clears missing references, and reports orphaned files.
+- Storage usage reporting with complete/partial/unavailable counts, orphan
+  counts, total bytes, and persisted growth snapshots.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.

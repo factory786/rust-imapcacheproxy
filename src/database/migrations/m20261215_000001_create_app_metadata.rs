@@ -16,10 +16,14 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .create_table(
-                table_auto(AppMetadata::Table)
+                Table::create()
+                    .table(AppMetadata::Table)
+                    .if_not_exists()
                     .col(pk_auto(AppMetadata::Id))
                     .col(string_uniq(AppMetadata::Key))
                     .col(text(AppMetadata::Value))
+                    .col(big_integer(Alias::new("created_at")))
+                    .col(big_integer(Alias::new("updated_at")))
                     .to_owned(),
             )
             .await

@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 7 | 0 | 2 | 0 |
+| 4. Database and message storage | 8 | 0 | 1 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **10** | **12** | **73** | **2** |
+| **Total** | **11** | **12** | **72** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -709,9 +709,9 @@ Detect and recover from:
 - Startup removes stale temporary files, clears references to missing files, downgrades complete records without references, and promotes existing references to complete.
 - Orphaned files are counted and reported but not deleted; retention/eviction remains G27.
 - Tests: `recover_clears_missing_files_and_reports_orphans`, `recover_downgrades_complete_without_reference`, `recover_promotes_reference_with_existing_file`.
-- Commit: pending merge.
+- Commit: `e2a5861` (merge of G25 storage recovery).
 
-### G26 — Implement storage usage reporting ⬜
+### G26 — Implement storage usage reporting ✅
 
 Report:
 - Total message storage.
@@ -719,6 +719,14 @@ Report:
 - Number of partially cached messages.
 - Available and unavailable content.
 - Storage growth.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `src/storage/usage.rs` provides `measure_storage`, `StorageUsageReport`, and the `UsageSnapshotStore` boundary.
+- `src/database/usage.rs` persists the last total in `app_metadata` and reports growth against that snapshot.
+- Startup logs total bytes, complete/partial/unavailable counts, missing files, orphaned files, and growth.
+- Tests: `usage_counts_content_and_tracks_growth`, `usage_snapshot_survives_database_reopen`.
+- Growth is the delta from the previous startup snapshot, not a time-series history.
+- Commit: pending merge.
 
 ### G27 — Implement configurable retention and eviction ⬜
 
@@ -1439,7 +1447,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 76 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 78 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡
