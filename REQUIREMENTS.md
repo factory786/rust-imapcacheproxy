@@ -9,7 +9,7 @@
 
 Develop an IMAP caching proxy that makes remote IMAP mailboxes behave as though they are available locally on the user's computer.
 
-The proxy must provide a persistent local representation of remote mailboxes, messages, metadata, and synchronization state.
+The proxy must provide a persistent local representation of one or more remote IMAP accounts, their mailboxes, messages, metadata, and synchronization state.
 
 It must allow existing IMAP clients, including lightweight clients such as Emacs Gnus, Mutt, and Wanderlust, to access mail through a local IMAP endpoint.
 
@@ -17,7 +17,8 @@ The system must provide:
 
 - Fast access to previously synchronized messages.
 - Offline access to locally available mail.
-- Background synchronization with the upstream IMAP server.
+- Support for multiple independently configured upstream IMAP accounts.
+- Background synchronization with each upstream IMAP account.
 - Configurable caching and synchronization policies.
 - Graceful operation during slow, intermittent, or unavailable network connections.
 - A foundation for future offline email composition and sending.
@@ -91,10 +92,12 @@ The local interface must not assume that every client connection corresponds to 
 
 ### 2.2 Persistent Mailbox Database
 
-The database maintains the local representation of remote mailboxes.
+The database maintains the local representation of each configured remote IMAP account and its mailboxes.
 
 It must store:
 
+- Account identities and per-account settings.
+- Account-scoped mailbox and message identity.
 - Mailbox names and attributes.
 - Mailbox hierarchy and delimiters.
 - UIDVALIDITY and UIDNEXT.
@@ -120,6 +123,8 @@ The database must distinguish between:
 
 The database must survive process restarts and system reboots.
 
+The database must maintain account isolation. Data from one account must not be visible through another account's namespace.
+
 ### 2.3 Persistent Message Storage
 
 Actual message content must be stored locally.
@@ -140,15 +145,18 @@ Messages should be stored in a form that allows efficient retrieval without requ
 
 The system must avoid unnecessary duplication of message content.
 
+Message content must be associated with the account that owns the message. Storage references must not allow cross-account access.
+
 ### 2.4 Upstream Synchronization Engine
 
-The synchronization engine is responsible for maintaining consistency between the local mailbox and the upstream IMAP server.
+The synchronization engine is responsible for maintaining consistency between the local mailbox and each configured upstream IMAP account.
 
 It must operate independently of individual client requests.
 
 Responsibilities include:
 
-- Connecting and authenticating with the upstream server.
+- Connecting and authenticating with each upstream account independently.
+- Isolating per-account failures so one account cannot stop another.
 - Discovering mailboxes.
 - Detecting new messages.
 - Detecting deleted messages.
@@ -158,7 +166,7 @@ Responsibilities include:
 - Updating the local mailbox database.
 - Handling connection failures.
 - Resuming synchronization after connectivity returns.
-- Maintaining synchronization checkpoints.
+- Maintaining per-account synchronization checkpoints.
 
 The synchronization engine should use IMAP capabilities such as:
 
@@ -175,6 +183,8 @@ The synchronization engine should use IMAP capabilities such as:
 Use CONDSTORE and QRESYNC when supported by the upstream server. Provide compatible fallback synchronization strategies when they are unavailable.
 
 UID-based synchronization must be preferred over message sequence numbers.
+
+Each account has its own connection lifecycle, credentials, TLS settings, synchronization state, and error status. One account's authentication or network failure must not terminate the local service or stop synchronization of other accounts.
 
 ### 2.5 Local Search and Indexing Engine
 
@@ -293,6 +303,8 @@ The system must distinguish between an uncached message and a nonexistent messag
 
 The system must be configurable through a configuration file.
 
+The configuration must support one or more upstream IMAP accounts. Each account has its own connection, authentication, TLS, and synchronization settings.
+
 Configuration should support sensible defaults so that a new installation can work without extensive tuning.
 
 All important synchronization and caching policies must be configurable.
@@ -352,6 +364,43 @@ When a limit is configured, the system should use an eviction policy that priori
 
 The default must not impose an arbitrary storage limit.
 
+### 4.3 Multiple Upstream Accounts
+
+The system must support multiple upstream IMAP accounts concurrently.
+
+Requirements:
+
+1. Each account has a stable local name that is unique within the configuration.
+2. Each account has independent host, port, username, authentication reference, TLS settings, connection limits, and synchronization policy overrides.
+3. Account names must not contain the local mailbox hierarchy separator.
+4. Local clients must be able to distinguish mailboxes belonging to different accounts. The initial proposed namespace is `<account>/<remote-mailbox>`.
+5. Local authentication must map a client session to the set of accounts it may access.
+6. Mailbox and message identity must remain scoped to the account.
+7. Synchronization, status, and failures must be tracked per account.
+8. A failure in one account must not stop other accounts or the local listener.
+9. Configuration validation must reject duplicate account names and incomplete account definitions.
+10. Advanced per-mailbox policy overrides beyond the initial account-level settings remain deferred to G94.
+
+The configuration file should represent accounts as an array of tables. The following example is illustrative; the exact schema, including credential-reference syntax, is defined in `IMPLEMENTATION_PLAN.md`.
+
+```toml
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+port = 993
+username = "alice@work.example"
+auth = "work-credentials"
+tls = "implicit"
+
+[[accounts]]
+name = "personal"
+host = "imap.personal.example"
+port = 993
+username = "alice@personal.example"
+auth = "personal-credentials"
+tls = "implicit"
+```
+
 ## 5. Online, Offline and Degraded Operation
 
 The system must support three operating conditions.
@@ -362,7 +411,7 @@ When upstream connectivity is available:
 
 - Serve locally cached data.
 - Retrieve missing content when necessary.
-- Synchronize remote changes.
+- Synchronize remote changes for each account.
 - Update local metadata and message storage.
 - Maintain consistency with the upstream mailbox.
 
@@ -373,7 +422,7 @@ A cache hit should not require an upstream round trip.
 When upstream connectivity is unavailable:
 
 - Continue accepting local IMAP client connections.
-- Expose locally known mailboxes.
+- Expose locally known account-scoped mailboxes.
 - Return locally available message metadata.
 - Serve complete cached messages.
 - Support local searches over indexed content.
@@ -391,9 +440,9 @@ When upstream connectivity is slow or intermittent:
 - Prefer local cached responses.
 - Avoid blocking local clients unnecessarily on upstream operations.
 - Apply configurable upstream timeouts.
-- Retry failed synchronization operations.
+- Retry failed synchronization operations per account.
 - Avoid repeatedly downloading content already stored locally.
-- Maintain synchronization progress.
+- Maintain per-account synchronization progress.
 - Resume incomplete operations safely.
 
 ## 6. IMAP Protocol Requirements
@@ -435,6 +484,8 @@ The implementation must correctly handle:
 The implementation must not rely on line-based parsing alone because IMAP literals can contain arbitrary message data, including CRLF sequences.
 
 The proxy must correctly handle message bodies, partial FETCH requests, MIME sections, and binary-safe message content.
+
+Mailbox names exposed to local clients must be account-scoped so that mailboxes from different upstream accounts cannot collide. The initial proposed namespace is `<account>/<remote-mailbox>`. The local server must route LIST, STATUS, SELECT, EXAMINE, SEARCH, FETCH, STORE, COPY, MOVE, and EXPUNGE operations to the account identified by the namespace.
 
 The implementation must advertise only capabilities that it actually supports.
 
@@ -553,8 +604,11 @@ The system must:
 
 - Support secure upstream IMAP connections using TLS.
 - Verify upstream TLS certificates.
+- Maintain independent credentials and TLS settings for each upstream account.
 - Avoid logging passwords or authentication tokens.
 - Protect locally stored credentials.
+- Authorize local client access per account.
+- Prevent one account's credentials or data from being exposed through another account's namespace.
 - Restrict access to the local IMAP endpoint.
 - Avoid exposing the proxy to external network interfaces by default.
 - Protect local message storage through filesystem permissions.
@@ -572,6 +626,7 @@ The system must:
 - Avoid corrupting local storage after interrupted downloads.
 - Handle simultaneous client connections.
 - Handle upstream disconnections without terminating local service.
+- Isolate upstream failures per account so one account cannot stop other accounts or the local listener.
 - Avoid duplicate message downloads.
 - Avoid unbounded memory usage.
 - Support large messages and attachments.
@@ -585,16 +640,12 @@ The application should provide useful diagnostic information.
 
 At minimum, expose:
 
-- Upstream connection status.
-- Last successful synchronization time.
-- Last synchronization error.
-- Number of discovered mailboxes.
-- Number of known messages.
-- Number of locally cached complete messages.
-- Number of messages with metadata only.
-- Number of pending synchronization operations.
+- Per-account upstream connection status.
+- Per-account last successful synchronization time.
+- Per-account last synchronization error.
+- Per-account discovered mailbox, known message, cached message, metadata-only, and pending-operation counts.
 - Local storage usage.
-- Synchronization progress.
+- Synchronization progress per account.
 
 Logs should distinguish between protocol errors, storage errors, synchronization errors, and upstream connectivity errors.
 
@@ -604,17 +655,17 @@ Development should proceed incrementally.
 
 ### Phase 1 — Persistent Local Mailbox Foundation
 
-- Establish configuration handling.
+- Establish configuration handling for multiple accounts.
 - Establish persistent database and message storage.
-- Define mailbox and message models.
+- Define mailbox and message models for multiple accounts.
+- Define the account-scoped local mailbox namespace.
 - Implement local mailbox state.
 - Define clear boundaries between protocol, storage, and synchronization.
 
 ### Phase 2 — Upstream Discovery and Metadata Synchronization
 
-- Connect to upstream IMAP.
-- Authenticate securely.
-- Discover mailboxes.
+- Connect to and authenticate each configured upstream account independently.
+- Discover mailboxes for each account.
 - Synchronize mailbox metadata.
 - Synchronize UIDs, flags, and headers.
 - Persist synchronization state.
@@ -629,7 +680,7 @@ Development should proceed incrementally.
 
 ### Phase 4 — Local IMAP Interface
 
-- Serve local mailbox listings.
+- Serve account-scoped local mailbox listings.
 - Implement SELECT and EXAMINE.
 - Implement SEARCH and FETCH.
 - Implement UID semantics.
@@ -638,7 +689,8 @@ Development should proceed incrementally.
 
 ### Phase 5 — Background Synchronization
 
-- Implement periodic synchronization.
+- Implement periodic synchronization per account.
+- Isolate per-account failures.
 - Implement IDLE where supported.
 - Detect remote changes.
 - Implement reconnect and recovery.
@@ -688,12 +740,13 @@ Development should proceed incrementally.
 - Providing a webmail interface.
 - Requiring a particular desktop mail client.
 - Implementing distributed mailbox synchronization across multiple proxy instances.
+- Multiple upstream IMAP accounts are in scope; only distributed synchronization across multiple proxy instances is excluded.
 
 ## 16. Acceptance Criteria
 
 The initial usable implementation should satisfy the following:
 
-1. A user can configure an upstream IMAP account.
+1. A user can configure one or more upstream IMAP accounts independently.
 2. An existing IMAP client can connect to the local endpoint.
 3. Mailbox names and message metadata are available locally.
 4. Recent messages are downloaded automatically.
@@ -706,8 +759,10 @@ The initial usable implementation should satisfy the following:
 11. The application can distinguish cached, partially cached, and uncached messages.
 12. Configuration controls the synchronization and caching policy.
 13. Local storage does not silently discard downloaded messages under default settings.
-
-
+14. Two or more upstream accounts can be synchronized concurrently without mailbox or message identity collisions.
+15. A failure in one account does not stop other accounts or the local listener.
+16. Local clients can distinguish mailboxes belonging to different accounts.
+17. Per-account synchronization status and errors are observable.
 
 ---
 

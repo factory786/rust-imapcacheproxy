@@ -52,7 +52,7 @@ _Last updated: 2026-12-15._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 1 | 3 | 2 | 0 |
+| 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 1 | 2 | 6 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **4** | **14** | **76** | **2** |
+| **Total** | **4** | **14** | **77** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -140,7 +140,10 @@ normal` confirms `imap-codec` is not a production dependency.
 Still pending: persistence (Milestone 3), upstream client selection
 (Milestone 4), synchronization implementation (Milestone 5), and the
 front-facing server (Milestone 7). G13–G17, G4, and G22 remain 🟡 because
-their persistence or implementation criteria are not yet met.
+their persistence or implementation criteria are not yet met. Multi-account
+support (G97) also remains ⬜: the account model is account-scoped, but
+multi-account configuration, persistence, namespace routing, and per-account
+synchronization are not implemented.
 
 ---
 
@@ -167,7 +170,7 @@ Maintain the project's documentation as the authoritative source of requirements
 **Implementation evidence (2026-12-15):**
 - `README.md` created with overview, project status, build, usage, and documentation map.
 - Stale references reconciled: `REQUIREMENT.md` → `REQUIREMENTS.md` and `IMPLEMENTATION.md` → `IMPLEMENTATION_PLAN.md` in `GOALS.md`, `DESIGN.md`, `REQUIREMENTS.md`, and `IMPLEMENTATION_PLAN.md`.
-- Status summary table corrected to cover all 96 goals.
+- Status summary table corrected to cover all 97 goals.
 - `WORKFLOW.md` now defines Interactive Mode (default) and Bulk Goal Stack
   Mode, including goal selection, merge/sync, and stop conditions.
 
@@ -190,6 +193,7 @@ Create a modular Rust application with clear subsystem responsibilities.
 - `src/lib.rs` exposes `config`, `error`, `mailbox`, `storage`, `sync`, and `upstream` modules.
 - `src/config/`, `src/error.rs`, `src/mailbox/`, `src/storage/`, `src/sync/`, and `src/upstream/` define their documented responsibilities.
 - `sync` and `upstream` currently contain interfaces only; `imap_server`, `search`, `operation`, and `auth` are not implemented yet.
+- Multi-account namespace and failure-isolation requirements are recorded in `DESIGN.md` §2.1.3 and decision D5; namespace routing is not implemented yet.
 
 ### G3 — Separate client serving from upstream synchronization ⬜
 
@@ -244,7 +248,7 @@ Implement centralized configuration with sensible defaults.
 
 **Requirements:**
 - Local IMAP listener.
-- Upstream account settings.
+- Multiple upstream account settings and per-account overrides.
 - TLS configuration.
 - Database and storage paths.
 - Synchronization intervals.
@@ -257,6 +261,7 @@ Implement centralized configuration with sensible defaults.
 - Application starts with valid default configuration.
 - Configuration can override defaults.
 - Invalid settings produce clear errors.
+- Multiple accounts can be configured independently.
 - Secrets are not exposed in logs.
 
 ---
@@ -265,6 +270,33 @@ Implement centralized configuration with sensible defaults.
 - `Config`, `UpstreamConfig`, and `SecurityMode` in `src/config/settings.rs` with documented defaults.
 - `Config::validate` rejects non-loopback listeners unless explicitly allowed, empty hosts/usernames, zero ports, and empty paths.
 - CLI mapping in `src/main.rs`. A configuration file and the full documented setting set are not implemented yet.
+- Multiple-account configuration is required by G97 but is not implemented yet.
+
+### G97 — Support multiple upstream IMAP accounts ⬜
+
+Support multiple independently configured upstream IMAP accounts through one
+local IMAP endpoint.
+
+**Requirements:**
+- Configure one or more upstream accounts with stable local names.
+- Independent host, port, username, authentication reference, and TLS settings per account.
+- Account-scoped local mailbox namespace.
+- Per-account synchronization policy overrides and status.
+- Per-account connection limits and backoff.
+- Failure isolation between accounts.
+- Account-scoped mailbox and message identity.
+- Configuration validation rejects duplicate names and incomplete accounts.
+- Local authentication maps clients to allowed accounts.
+
+**Acceptance criteria:**
+- Two or more accounts can be configured and synchronized concurrently.
+- Mailboxes and messages from different accounts never collide.
+- Local clients can distinguish account mailboxes through the namespace.
+- One account's failure does not stop other accounts or the local listener.
+- Per-account status and errors are observable.
+- Tests cover configuration validation, identity scoping, and failure isolation.
+
+---
 
 # 2. IMAP server integration
 
@@ -393,10 +425,12 @@ Represent upstream accounts independently.
 - Authentication reference.
 - TLS configuration.
 - Account status.
+- Multiple accounts can coexist.
 
 **Acceptance criteria:**
 - Mailboxes can be associated with an account.
 - Internal identifiers are independent of upstream usernames.
+- Accounts are independently identifiable and can be namespaced for local clients.
 
 **Implementation evidence (2026-12-15, Milestone 2):**
 - `Account`, `AccountId`, `AuthReference`, `TlsConfig`/`TlsMode`, and `AccountStatus` in `src/mailbox/model.rs`.
@@ -404,6 +438,7 @@ Represent upstream accounts independently.
 - `TlsConfig::validate` rejects blank or whitespace server names and plaintext mode without `allow_plaintext`.
 - `Account::new`/`Account::validate` reject empty names, hosts, and usernames, zero ports, and invalid TLS settings.
 - Tests: `auth_reference_rejects_empty_or_control_values`, `tls_config_rejects_plaintext_without_opt_in`, `tls_config_rejects_blank_server_name`, `account_status_defaults_to_unknown`, `account_new_validates_connection_fields`.
+- The model supports multiple account instances; multi-account configuration and persistence remain pending (G97).
 - Persistence and runtime account-status transitions remain pending (Milestone 3).
 - Commit: `f6609bb` (merge of `feature/G13-account-model`).
 
@@ -766,7 +801,7 @@ Retrieve:
 
 ### G34 — Implement initial account synchronization ⬜
 
-Synchronize a newly configured account.
+Synchronize each newly configured account independently.
 
 **Requirements:**
 - Connect.
@@ -780,6 +815,7 @@ Synchronize a newly configured account.
 **Acceptance criteria:**
 - Local mailbox metadata accurately represents the upstream mailbox.
 - Synchronization progress is persisted.
+- One account's synchronization does not block another.
 
 ### G35 — Implement incremental mailbox synchronization ⬜
 
@@ -838,6 +874,7 @@ Schedule:
 **Acceptance criteria:**
 - Duplicate jobs are prevented.
 - Metadata synchronization has priority over bulk downloads.
+- Each account is scheduled independently.
 
 ### G40 — Implement reconnect and retry strategy ⬜
 
@@ -987,6 +1024,7 @@ Support LIST and related mailbox discovery operations.
 **Acceptance criteria:**
 - Mailboxes are served from local metadata.
 - Mailbox hierarchy and attributes are preserved.
+- Account-scoped mailbox names are preserved.
 
 ### G51 — Implement SELECT and EXAMINE ⬜
 
@@ -1282,14 +1320,11 @@ Avoid unbounded memory use.
 ### G79 — Implement health and synchronization status reporting ⬜
 
 Report:
-- Upstream connectivity.
-- Last successful synchronization.
-- Last synchronization error.
-- Mailbox counts.
-- Known message counts.
-- Cached complete message counts.
-- Pending download counts.
-- Pending operation counts.
+- Per-account upstream connectivity.
+- Per-account last successful synchronization.
+- Per-account last synchronization error.
+- Per-account mailbox, known-message, cached-message, pending-download, and pending-operation counts.
+- Aggregate totals across accounts.
 - Storage usage.
 
 ### G80 — Implement backup and recovery strategy ⬜
@@ -1413,9 +1448,9 @@ Test:
 
 Verify the complete workflow:
 
-1. Configure an upstream account.
+1. Configure two upstream accounts.
 2. Start the application.
-3. Synchronize mailboxes.
+3. Synchronize mailboxes for both accounts.
 4. Download headers.
 5. Download recent messages.
 6. Connect an IMAP client locally.
@@ -1425,11 +1460,13 @@ Verify the complete workflow:
 10. Continue reading cached messages.
 11. Restore upstream connectivity.
 12. Verify synchronization resumes.
+13. Verify both accounts remain independent and one account's failure does not stop the other.
 
 **Acceptance criteria:**
 - The complete workflow is reproducible.
 - Results are documented.
 - Critical operations have automated coverage.
+- Two accounts remain independent throughout the workflow.
 
 ---
 
@@ -1449,18 +1486,17 @@ Future goal.
 
 This goal must be implemented after the core IMAP caching functionality is stable.
 
-### G94 — Implement multi-account and advanced mailbox policies ⏸
+### G94 — Implement advanced mailbox policies ⏸
 
 Future goal.
 
 **Requirements:**
-- Multiple upstream accounts.
-- Per-account synchronization policies.
 - Per-mailbox download policies.
 - Per-mailbox retention.
-- Independent account health and status.
+- Policy inheritance and overrides.
+- Policy validation and reporting.
 
-The initial data model should accommodate multiple accounts even if the first usable release operates with one account.
+Multiple upstream accounts are required by G97. This goal covers additional per-mailbox policy controls beyond the initial account-level settings.
 
 ---
 
@@ -1468,7 +1504,7 @@ The initial data model should accommodate multiple accounts even if the first us
 
 The initial usable release is considered complete when the following goals are achieved:
 
-- G1–G6: Foundation and architecture.
+- G1–G6 and G97: Foundation, architecture, and multiple upstream accounts.
 - G7–G12: Existing server integration and protocol validation.
 - G13–G27: Mailbox models and persistent storage.
 - G28–G42: Upstream connectivity and synchronization.
@@ -1479,6 +1515,8 @@ The initial usable release is considered complete when the following goals are a
 - G75–G92: Reliability, security, and testing.
 
 Offline modifications (G70–G74) and future extensions (G93–G94) can follow as subsequent releases.
+
+G97 (multiple upstream accounts) is required for the initial usable release.
 
 The initial usable release must not claim complete offline mailbox modification support unless G70–G74 have also been achieved.
 

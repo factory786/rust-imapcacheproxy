@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Core models and interfaces: account authentication/TLS/status, message MIME
   structure, expanded mailbox backend, storage section/content-status access,
   and read-only upstream/synchronization boundaries.
+- G97 for multiple upstream IMAP accounts; G94 narrowed to advanced mailbox
+  policies.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Selected TOML as the configuration file format.
 - Reconciled document filenames and refreshed `GOALS.md` status evidence.
 - `WORKFLOW.md` now defines Interactive Mode and Bulk Goal Stack Mode.
+- Multiple upstream IMAP accounts are now a required capability, with
+  account-scoped namespaces, independent configuration, and failure isolation.
 
 ## [0.0.1] - 2025-07-02
 

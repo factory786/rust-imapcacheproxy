@@ -331,6 +331,8 @@ disconnect
 
 These operations are conceptual.
 
+The interface is instantiated per configured account. Operations are scoped to that account's connection, credentials, capabilities, and mailbox namespace.
+
 Actual signatures must account for upstream protocol capabilities and differences between providers.
 
 ## 5.4 Synchronization Interface
@@ -378,11 +380,13 @@ The initial schema should contain logical entities equivalent to:
 
 ```text
 id
-name
+local_name
 upstream_host
 upstream_port
-security_mode
 username
+auth_reference
+tls_config
+status
 created_at
 updated_at
 ```
@@ -453,6 +457,13 @@ created_at
 updated_at
 last_error
 ```
+
+Required constraints:
+
+- `accounts.local_name` is unique.
+- `mailboxes (account_id, remote_name)` is unique.
+- `messages (mailbox_id, uidvalidity, uid)` is unique.
+- Every mailbox and message row is reachable through exactly one account.
 
 These are logical schema proposals.
 
@@ -707,8 +718,8 @@ flags only.
 Configuration must support:
 
 - Local IMAP bind address and port.
-- Upstream account definitions.
-- TLS settings.
+- One or more upstream account definitions, each with a unique local name.
+- Per-account TLS settings.
 - Authentication configuration.
 - Database path.
 - Message storage path.
@@ -718,6 +729,10 @@ Configuration must support:
 - Connection limits.
 - Logging.
 - Cache limits.
+
+Each account must define a unique local name, upstream host and port, username, authentication reference, TLS settings, and optional policy overrides. Duplicate local names and incomplete account definitions must be rejected at startup. The account array format is illustrated in `REQUIREMENTS.md` §4.3.
+
+The initial local mailbox namespace is `<account>/<remote-mailbox>` (D5). Account names must not contain `/`.
 
 The default local listener must bind to:
 
@@ -741,6 +756,8 @@ The implementation must distinguish:
 2. Authentication of the application against upstream IMAP servers.
 
 These are separate security boundaries.
+
+Each upstream account has independent credentials and TLS settings. Local client authentication must authorize access per account. A credential or authentication failure for one account must not affect other accounts.
 
 The local server should support an explicit local authentication policy.
 
@@ -996,7 +1013,8 @@ If no candidate satisfies this condition, document the alternatives before decid
 
 ## Milestone 2 — Core Models and Interfaces
 
-- Define account model.
+- Define account model for multiple accounts.
+- Define the account-scoped local namespace.
 - Define mailbox model.
 - Define message model.
 - Define message identity.
@@ -1010,10 +1028,16 @@ If no candidate satisfies this condition, document the alternatives before decid
 **Delivery note (2026-12-15):** Models and interfaces are implemented and
 unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
 
+**G97 scope note (2026-12-15):** The account model and namespace design support
+multiple accounts. The account registry, multi-account configuration,
+persistence, namespace routing, and per-account synchronization remain pending
+under G97 across Milestones 3–9.
+
 ## Milestone 3 — Persistent Metadata and Message Storage
 
 - Select database.
 - Implement schema and migrations.
+- Persist multiple accounts and enforce account-scoped uniqueness.
 - Implement account and mailbox persistence.
 - Implement message metadata persistence.
 - Implement filesystem message storage.
@@ -1025,18 +1049,20 @@ unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
 ## Milestone 4 — Upstream IMAP Connectivity
 
 - Select upstream IMAP client library.
-- Implement secure connection.
-- Implement authentication.
-- Discover capabilities.
-- List mailboxes.
-- Select mailboxes.
+- Implement secure connections per account.
+- Implement authentication per account.
+- Discover capabilities per account.
+- List mailboxes for each account.
+- Select mailboxes within an account.
 - Fetch message metadata and headers.
+- Isolate per-account connection and authentication failures.
 
 **Exit condition:** The application can discover an upstream mailbox and persist its metadata.
 
 ## Milestone 5 — Initial Synchronization
 
-- Implement initial synchronization.
+- Implement initial synchronization per account.
+- Isolate per-account synchronization failures.
 - Discover message UIDs.
 - Synchronize headers.
 - Persist checkpoints.
@@ -1062,6 +1088,7 @@ unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
 - Integrate the selected server.
 - Implement backend adapter.
 - Implement authentication.
+- Expose account-scoped mailbox names to local clients.
 - Implement mailbox listing.
 - Implement SELECT and EXAMINE.
 - Implement SEARCH.
@@ -1085,6 +1112,7 @@ unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
 ## Milestone 9 — Background Synchronization
 
 - Implement scheduler.
+- Schedule and report synchronization per account.
 - Implement periodic synchronization.
 - Implement IDLE where supported.
 - Implement retry and reconnect.
@@ -1106,6 +1134,7 @@ unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
 ## Milestone 11 — SMTP and Outbox
 
 - Implement local message submission.
+- Keep the Outbox account-scoped.
 - Persist outgoing messages.
 - Implement background submission.
 - Implement retries.
@@ -1163,6 +1192,7 @@ Date:
 | Message storage | Selected: filesystem with atomic publication |
 | Search engine | Not selected |
 | Configuration format | Selected: TOML; loading not yet implemented |
+| Multiple upstream accounts | Required; design accepted (D5) |
 | Credential storage | Not selected |
 | SMTP implementation | Deferred |
 
@@ -1240,6 +1270,30 @@ Reason:            Tokio is the de-facto standard for async networking in Rust
 Constraints:       The dependency is not added until a runtime subsystem needs
                    it, to avoid unused dependencies.
 Known limitations: No runtime subsystem exists yet.
+Date:              2026-12-15
+```
+
+### D5 — Multiple upstream IMAP accounts
+
+```text
+Decision:          Multiple upstream IMAP accounts
+Selected approach: One local IMAP endpoint serving a configured list of named
+                   accounts. Each account has independent connection,
+                   authentication, TLS, synchronization, status, and policy
+                   overrides. Mailboxes are exposed under an account-scoped
+                   namespace.
+Alternatives:      One process per account; one local listener port per
+                   account; a single merged mailbox namespace without account
+                   prefixes.
+Reason:            Users commonly have multiple IMAP providers. A named
+                   account list keeps one local endpoint while preserving
+                   account identity and preventing mailbox/message collisions.
+Constraints:       Account local names are unique and stable. Every mailbox and
+                   message is account-scoped. One account failure must not stop
+                   other accounts. Local authentication must authorize access
+                   per account. The initial namespace is `<account>/<remote-mailbox>`.
+Known limitations: Namespace syntax and local authentication policy are not
+                   final. Advanced per-mailbox policies remain deferred to G94.
 Date:              2026-12-15
 ```
 

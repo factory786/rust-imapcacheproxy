@@ -10,11 +10,11 @@
 
 ## 1.1 Architectural Goal
 
-The application will provide a persistent local representation of one or more remote IMAP mailboxes.
+The application will provide a persistent local representation of one or more remote IMAP accounts and their mailboxes.
 
 Existing IMAP clients connect to a local IMAP server. That server accesses the local mailbox backend, which contains synchronized mailbox metadata and locally stored messages.
 
-A separate synchronization engine communicates with remote IMAP servers and updates the local mailbox.
+A separate synchronization engine communicates with each configured remote IMAP account and updates the local mailbox.
 
 The architecture separates three major responsibilities:
 
@@ -65,12 +65,13 @@ The diagram represents logical components, not mandatory operating-system proces
 2. The client-facing IMAP service and synchronization engine operate independently.
 3. Both interact with the same logical local mailbox backend.
 4. Local data should be served without contacting the upstream server whenever possible.
-5. The upstream server remains authoritative for remote mailbox state.
+5. Each upstream account remains authoritative for its remote mailbox state.
 6. Local metadata and message content must have explicitly defined synchronization states.
 7. IMAP protocol handling must be delegated to a suitable existing implementation where practical.
 8. Storage and synchronization must not depend on a particular IMAP server implementation.
 9. Offline support must be built into the architecture.
 10. Future SMTP and Outbox support must be possible without redesigning the mailbox system.
+11. Multiple upstream IMAP accounts are a required capability, not a future extension.
 
 ---
 
@@ -167,6 +168,26 @@ The selected implementation may be used as a library, embedded component, or ada
 
 This choice is deferred to `IMPLEMENTATION_PLAN.md`.
 
+### 2.1.3 Account-Scoped Local Namespace
+
+Each configured upstream account has a stable local name. Local mailbox names must include that name so that identical remote mailbox names from different accounts do not collide.
+
+The initial proposed namespace is:
+
+```text
+<account>/<remote-mailbox>
+```
+
+The front-facing adapter must:
+
+- Validate that account names are unique and do not contain `/`.
+- Route mailbox operations to the account identified by the namespace prefix.
+- Strip the account prefix before calling the account-scoped mailbox backend.
+- Return account-scoped names in LIST, LSUB, STATUS, and related responses.
+- Reject attempts to access an account the authenticated client is not authorized to use.
+
+The exact namespace syntax is a design decision recorded in `IMPLEMENTATION_PLAN.md` D5. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.
+
 ---
 
 ## 2.2 Local Mailbox Backend
@@ -176,6 +197,8 @@ This choice is deferred to `IMPLEMENTATION_PLAN.md`.
 This is the central abstraction connecting the front-facing server, synchronization engine, storage, and search subsystems.
 
 The mailbox backend should expose logical operations rather than raw IMAP command handling.
+
+Every backend operation is scoped to an account. No operation may access mailboxes or messages from another account implicitly.
 
 Conceptual interface:
 
@@ -225,12 +248,28 @@ The backend must not directly implement upstream synchronization logic.
 
 **Responsibility:** Persist mailbox and message metadata.
 
-The database stores the logical representation of remote mailboxes.
+The database stores the logical representation of each configured remote IMAP account and its mailboxes.
+
+### Account records
+
+Each account should maintain:
+
+- Internal account identifier.
+- Stable local namespace name.
+- Upstream host and port.
+- Upstream username.
+- Authentication reference.
+- TLS configuration.
+- Account status.
+- Per-account synchronization policy overrides.
+- Last successful and last attempted synchronization times.
+- Last synchronization error.
 
 ### Mailbox records
 
 Each mailbox should maintain:
 
+- Account identifier.
 - Internal mailbox identifier.
 - Remote mailbox name.
 - Mailbox attributes.
@@ -247,6 +286,7 @@ Each mailbox should maintain:
 Each message should maintain:
 
 - Internal message identifier.
+- Account identifier.
 - Mailbox identifier.
 - Remote UID.
 - UIDVALIDITY association.
@@ -355,26 +395,30 @@ Additional indexes and derived MIME metadata may be maintained separately.
 
 ## 2.5 Synchronization Engine
 
-**Responsibility:** Keep the local mailbox synchronized with the upstream IMAP server.
+**Responsibility:** Keep the local mailbox synchronized with each configured upstream IMAP account.
 
 This component must operate independently of client connections.
 
 It must not require a client to be connected to trigger synchronization.
 
+Each account has an independent synchronization lifecycle. A failure in one account must not stop synchronization of other accounts.
+
 ### Responsibilities
 
-- Connect to upstream IMAP servers.
-- Authenticate.
-- Discover mailboxes.
+- Connect to each configured upstream IMAP account.
+- Authenticate each account.
+- Discover mailboxes for each account.
 - Synchronize mailbox metadata.
 - Discover new messages.
 - Detect deleted messages.
 - Detect flag changes.
 - Download headers and metadata.
 - Download message bodies according to policy.
-- Update synchronization checkpoints.
+- Update per-account synchronization checkpoints.
 - Process pending local operations.
-- Recover from connection failures.
+- Recover from connection failures per account.
+- Maintain independent per-account connection and authentication state.
+- Isolate per-account failures.
 
 ### Synchronization workflow
 
@@ -456,6 +500,8 @@ Suggested priority order:
 7. Full reconciliation.
 
 The scheduler must avoid running duplicate synchronization jobs for the same mailbox concurrently unless explicitly designed to do so.
+
+The scheduler must schedule each account independently. Per-account backoff, status, and failure isolation are required so that one unreachable account does not delay or block the others.
 
 ---
 
@@ -852,6 +898,8 @@ imapcacheproxy
 
 The internal interfaces should avoid unnecessary coupling.
 
+Each account has an independent synchronization task and connection pool. A failure in one account's task must not terminate the process or stop other accounts.
+
 If the synchronization engine or mailbox backend is later moved into a separate process, communication may use an internal API or Unix domain socket.
 
 This is a future deployment decision, not a requirement for the initial implementation.
@@ -1035,11 +1083,21 @@ The sending engine will independently submit queued messages when connectivity r
 
 ## 11.2 Multiple Accounts
 
-The data model should include an account identity from the beginning.
+Multiple upstream IMAP accounts are a required capability.
 
-Mailbox and message identities must be scoped to an account.
+Each account is configured independently and has its own:
 
-The initial deployment may use one account, but the architecture should not assume that only one account can ever exist.
+- Stable local namespace name.
+- Connection, authentication, and TLS settings.
+- Synchronization policy overrides.
+- Connection limits and backoff state.
+- Health and synchronization status.
+
+Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`.
+
+The local authentication policy must map a client session to the accounts it may access. A failure or misconfiguration in one account must not expose another account's data or stop synchronization of other accounts.
+
+Advanced per-mailbox policy overrides beyond the initial account-level settings remain deferred to G94.
 
 ## 11.3 Multiple Local Clients
 
