@@ -918,9 +918,9 @@ Discover accessible mailboxes and persist them locally.
 - Tests verify hierarchy persistence, non-selectable mailboxes, UID state,
   updates, and removal detection.
 - `cargo test`: 114 unit tests and 4 protocol integration tests pass.
-- Commit: 94bbb94.
+- Commit: f2c380d.
 
-### G33 — Implement upstream message retrieval ⬜
+### G33 — Implement upstream message retrieval ✅
 
 Retrieve:
 - Message metadata.
@@ -933,6 +933,25 @@ Retrieve:
 - Large messages are handled safely.
 - Content is stored persistently.
 - Duplicate downloads are avoided.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::fetch_metadata` issues one UID FETCH for UID, FLAGS,
+  INTERNALDATE, RFC822.SIZE, ENVELOPE, headers, and BODYSTRUCTURE, and maps
+  them into project-owned envelope, flag, and MIME models.
+- `ImapUpstream::fetch_content` checks RFC822.SIZE before requesting
+  `BODY.PEEK[]`; oversized messages return `Error::Unavailable` without a
+  body download.
+- `ImapUpstream::fetch_section` retrieves full content, headers, text, or a
+  numbered MIME part.
+- `src/database/messages.rs` persists metadata, flags, envelope, headers, and
+  MIME structure while preserving existing content state.
+- `src/upstream/fetch.rs` persists metadata first, publishes content through
+  the filesystem store, and skips download when complete content already
+  exists.
+- Tests cover metadata mapping, section retrieval, persistent content,
+  duplicate-download avoidance, and oversized-message rejection.
+- `cargo test`: 118 unit tests and 4 protocol integration tests pass.
+- Commit: e63ba74.
 
 ---
 

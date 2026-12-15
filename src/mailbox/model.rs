@@ -383,7 +383,7 @@ pub struct Envelope {
 }
 
 /// A node in the MIME structure of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MimePart {
     /// IMAP body section identifier (`"1"`, `"1.2"`); empty for the root.
     pub section: String,

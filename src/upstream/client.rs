@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use async_imap::types::NameAttribute;
+use async_imap::imap_proto::{
+    Address, BodyStructure, ContentEncoding, Envelope as ImapEnvelope, SectionPath,
+};
+use async_imap::types::{Fetch, Flag, NameAttribute};
 use async_imap::Session;
 use futures_util::TryStreamExt;
 use secrecy::{ExposeSecret, SecretString};
@@ -10,8 +13,12 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::error::{Error, Result};
-use crate::mailbox::{AuthReference, MailboxAttributes};
-use crate::upstream::{RemoteMailbox, UpstreamCapabilities};
+use crate::mailbox::{
+    AuthReference, Envelope, Flags, MailboxAttributes, MessageSection, MimePart, MimeStructure,
+};
+use crate::upstream::{
+    RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata, UpstreamCapabilities,
+};
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
 use super::credentials::CredentialProvider;
@@ -138,9 +145,303 @@ impl ImapUpstream {
         Ok(mailboxes)
     }
 
+    /// Fetch metadata, flags, headers, envelope, and MIME structure.
+    pub async fn fetch_metadata(&mut self, uids: &[u32]) -> Result<Vec<RemoteMessageMetadata>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uid_set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let fetches = self
+            .session
+            .uid_fetch(
+                uid_set,
+                "(UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODY.PEEK[HEADER] BODYSTRUCTURE)",
+            )
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+
+        let mut metadata = Vec::with_capacity(fetches.len());
+        for fetch in fetches {
+            let uid = fetch
+                .uid
+                .ok_or_else(|| Error::Protocol("FETCH response did not include UID".to_string()))?;
+            let size = u64::from(fetch.size.ok_or_else(|| {
+                Error::Protocol("FETCH response did not include RFC822.SIZE".to_string())
+            })?);
+            let mime = match fetch.bodystructure() {
+                Some(structure) => Some(MimeStructure::new(map_body_structure(structure, ""))?),
+                None => None,
+            };
+            metadata.push(RemoteMessageMetadata {
+                uid,
+                flags: map_flags(&fetch),
+                internal_date: fetch.internal_date().map(|date| date.timestamp()),
+                size,
+                envelope: fetch.envelope().map(map_envelope),
+                headers: fetch
+                    .header()
+                    .map(|header| String::from_utf8_lossy(header).into_owned()),
+                mime,
+            });
+        }
+        metadata.sort_by_key(|message| message.uid);
+        Ok(metadata)
+    }
+
+    /// Fetch complete message content after checking its size.
+    pub async fn fetch_content(&mut self, uid: u32) -> Result<RemoteMessageContent> {
+        let size = self.fetch_size(uid).await?;
+        if size > self.max_message_size {
+            return Err(Error::Unavailable(format!(
+                "message UID {uid} is {size} bytes, exceeding the {} byte limit",
+                self.max_message_size
+            )));
+        }
+
+        let fetches = self
+            .session
+            .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+        let fetch = fetches
+            .into_iter()
+            .find(|fetch| fetch.uid == Some(uid))
+            .ok_or_else(|| Error::NotFound(format!("upstream message UID {uid}")))?;
+        let content = fetch
+            .body()
+            .ok_or_else(|| {
+                Error::Protocol(format!(
+                    "FETCH response for UID {uid} did not include message body"
+                ))
+            })?
+            .to_vec();
+        if content.is_empty() {
+            return Err(Error::Protocol(format!(
+                "upstream returned empty content for UID {uid}"
+            )));
+        }
+        Ok(RemoteMessageContent { uid, content })
+    }
+
+    /// Fetch one message section.
+    pub async fn fetch_section(&mut self, uid: u32, section: &MessageSection) -> Result<Vec<u8>> {
+        let spec = match section {
+            MessageSection::Full => "",
+            MessageSection::Headers => "HEADER",
+            MessageSection::Body => "TEXT",
+            MessageSection::MimePart(section) => section.as_str(),
+        };
+        let query = format!("(UID BODY.PEEK[{spec}])");
+        let fetches = self
+            .session
+            .uid_fetch(uid.to_string(), query)
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+        let fetch = fetches
+            .into_iter()
+            .find(|fetch| fetch.uid == Some(uid))
+            .ok_or_else(|| Error::NotFound(format!("upstream message UID {uid}")))?;
+
+        let data = match section {
+            MessageSection::Full => fetch.body(),
+            MessageSection::Headers => fetch.header(),
+            MessageSection::Body => fetch.text(),
+            MessageSection::MimePart(section) => {
+                let path = SectionPath::Part(parse_section_numbers(section)?, None);
+                fetch.section(&path)
+            }
+        };
+        data.map(|data| data.to_vec()).ok_or_else(|| {
+            Error::Protocol(format!(
+                "FETCH response for UID {uid} did not include section {section:?}"
+            ))
+        })
+    }
+
+    async fn fetch_size(&mut self, uid: u32) -> Result<u64> {
+        let fetches = self
+            .session
+            .uid_fetch(uid.to_string(), "(UID RFC822.SIZE)")
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+        let fetch = fetches
+            .into_iter()
+            .find(|fetch| fetch.uid == Some(uid))
+            .ok_or_else(|| Error::NotFound(format!("upstream message UID {uid}")))?;
+        fetch.size.map(u64::from).ok_or_else(|| {
+            Error::Protocol("FETCH response did not include RFC822.SIZE".to_string())
+        })
+    }
+
     /// Log out and close the connection.
     pub async fn logout(mut self) -> Result<()> {
         self.session.logout().await.map_err(map_imap_error)
+    }
+}
+
+fn parse_section_numbers(section: &str) -> Result<Vec<u32>> {
+    section
+        .split('.')
+        .map(|part| {
+            part.parse::<u32>()
+                .map_err(|_| Error::InvalidData(format!("invalid MIME section number: {section}")))
+        })
+        .collect()
+}
+
+fn map_flags(fetch: &Fetch) -> Flags {
+    let mut flags = Flags::default();
+    for flag in fetch.flags() {
+        match flag {
+            Flag::Seen => flags.seen = true,
+            Flag::Answered => flags.answered = true,
+            Flag::Flagged => flags.flagged = true,
+            Flag::Deleted => flags.deleted = true,
+            Flag::Draft => flags.draft = true,
+            Flag::Recent => flags.recent = true,
+            Flag::Custom(keyword) => {
+                flags.keywords.insert(keyword.into_owned());
+            }
+            Flag::MayCreate => {}
+        }
+    }
+    flags
+}
+
+fn map_envelope(envelope: &ImapEnvelope<'_>) -> Envelope {
+    Envelope {
+        date: bytes_to_string(&envelope.date),
+        subject: bytes_to_string(&envelope.subject),
+        from: map_addresses(&envelope.from),
+        sender: map_addresses(&envelope.sender),
+        reply_to: map_addresses(&envelope.reply_to),
+        to: map_addresses(&envelope.to),
+        cc: map_addresses(&envelope.cc),
+        bcc: map_addresses(&envelope.bcc),
+        in_reply_to: bytes_to_string(&envelope.in_reply_to),
+        message_id: bytes_to_string(&envelope.message_id),
+    }
+}
+
+fn bytes_to_string(value: &Option<std::borrow::Cow<'_, [u8]>>) -> Option<String> {
+    value
+        .as_ref()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
+fn map_addresses(addresses: &Option<Vec<Address<'_>>>) -> Vec<String> {
+    addresses
+        .as_ref()
+        .map(|addresses| addresses.iter().map(map_address).collect())
+        .unwrap_or_default()
+}
+
+fn map_address(address: &Address<'_>) -> String {
+    let mailbox = address
+        .mailbox
+        .as_ref()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default();
+    let host = address
+        .host
+        .as_ref()
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default();
+    let mailbox_address = if mailbox.is_empty() {
+        host
+    } else if host.is_empty() {
+        mailbox
+    } else {
+        format!("{mailbox}@{host}")
+    };
+    match address_name(address.name.as_ref()) {
+        Some(name) if !name.is_empty() => format!("{name} <{mailbox_address}>"),
+        _ => mailbox_address,
+    }
+}
+
+fn address_name(name: Option<&std::borrow::Cow<'_, [u8]>>) -> Option<String> {
+    name.map(|name| String::from_utf8_lossy(name).into_owned())
+}
+
+fn map_body_structure(structure: &BodyStructure<'_>, section: &str) -> MimePart {
+    match structure {
+        BodyStructure::Basic { common, other, .. } => MimePart {
+            section: section.to_string(),
+            media_type: common.ty.ty.to_ascii_lowercase(),
+            media_subtype: common.ty.subtype.to_ascii_lowercase(),
+            encoding: Some(encoding_to_string(&other.transfer_encoding)),
+            size: Some(u64::from(other.octets)),
+            children: Vec::new(),
+        },
+        BodyStructure::Text { common, other, .. } => MimePart {
+            section: section.to_string(),
+            media_type: common.ty.ty.to_ascii_lowercase(),
+            media_subtype: common.ty.subtype.to_ascii_lowercase(),
+            encoding: Some(encoding_to_string(&other.transfer_encoding)),
+            size: Some(u64::from(other.octets)),
+            children: Vec::new(),
+        },
+        BodyStructure::Message {
+            common,
+            other,
+            body,
+            ..
+        } => MimePart {
+            section: section.to_string(),
+            media_type: common.ty.ty.to_ascii_lowercase(),
+            media_subtype: common.ty.subtype.to_ascii_lowercase(),
+            encoding: Some(encoding_to_string(&other.transfer_encoding)),
+            size: Some(u64::from(other.octets)),
+            children: vec![map_body_structure(body, &child_section(section, 1))],
+        },
+        BodyStructure::Multipart { common, bodies, .. } => MimePart {
+            section: section.to_string(),
+            media_type: "multipart".to_string(),
+            media_subtype: common.ty.subtype.to_ascii_lowercase(),
+            encoding: None,
+            size: None,
+            children: bodies
+                .iter()
+                .enumerate()
+                .map(|(index, body)| map_body_structure(body, &child_section(section, index + 1)))
+                .collect(),
+        },
+    }
+}
+
+fn child_section(parent: &str, index: usize) -> String {
+    if parent.is_empty() {
+        index.to_string()
+    } else {
+        format!("{parent}.{index}")
+    }
+}
+
+fn encoding_to_string(encoding: &ContentEncoding<'_>) -> String {
+    match encoding {
+        ContentEncoding::SevenBit => "7BIT".to_string(),
+        ContentEncoding::EightBit => "8BIT".to_string(),
+        ContentEncoding::Binary => "BINARY".to_string(),
+        ContentEncoding::Base64 => "BASE64".to_string(),
+        ContentEncoding::QuotedPrintable => "QUOTED-PRINTABLE".to_string(),
+        ContentEncoding::Other(value) => value.to_string(),
     }
 }
 
