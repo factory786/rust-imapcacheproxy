@@ -30,7 +30,7 @@ with an upstream server.
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
 | Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
 | IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
-| Metadata database | ⬜ Not implemented |
+| Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, migrations, startup health check; domain schema pending) |
 | Front-facing IMAP server | ⬜ Not implemented |
 | Upstream connectivity and synchronization | ⬜ Not implemented |
 | Search and indexing | ⬜ Not implemented |
@@ -87,8 +87,9 @@ cargo test
 
 ## Usage
 
-The current binary validates configuration and prepares the message storage
-directory. It then reports that the runtime subsystems are not implemented yet.
+The current binary validates configuration, opens the SQLite metadata database,
+applies migrations, and prepares the message storage directory. It then reports
+that the runtime subsystems are not implemented yet.
 
 The CLI flags below configure a single transitional upstream account. The
 required target configuration is a TOML file with an `[[accounts]]` array; TOML

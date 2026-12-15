@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{Config, SecurityMode, UpstreamConfig};
+use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::storage::FilesystemMessageStore;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -80,11 +81,36 @@ impl Cli {
     }
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let config = Cli::parse().into_config();
     config.validate().context("invalid configuration")?;
+
+    if let Some(parent) = config.database_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create database directory {}", parent.display())
+            })?;
+        }
+    }
+
+    let database_config =
+        DatabaseConfig::sqlite(&config.database_path).context("invalid database configuration")?;
+    let database = Database::connect(&database_config)
+        .await
+        .context("failed to open metadata database")?;
+    database
+        .run_migrations()
+        .await
+        .context("failed to apply database migrations")?;
+    database
+        .health_check()
+        .await
+        .context("metadata database health check failed")?;
+    imapcacheproxy::database::restrict_sqlite_file_permissions(&config.database_path)
+        .context("failed to restrict metadata database permissions")?;
 
     FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
@@ -96,13 +122,24 @@ fn main() -> Result<()> {
         config.upstream.port,
         config.upstream.security
     );
-    log::info!("database: {}", config.database_path.display());
+    log::info!(
+        "database: {} (driver: {:?})",
+        config.database_path.display(),
+        database_config.driver
+    );
     log::info!("message storage: {}", config.storage_path.display());
 
-    println!("imapcacheproxy: configuration valid; message storage is ready.");
     println!(
-        "Runtime subsystems (front-facing IMAP server, metadata database, \
-         synchronization engine) are not implemented yet."
+        "imapcacheproxy: configuration valid; metadata database and message storage are ready."
     );
+    println!(
+        "Runtime subsystems (front-facing IMAP server and synchronization engine) \
+         are not implemented yet."
+    );
+
+    database
+        .close()
+        .await
+        .context("failed to close metadata database")?;
     Ok(())
 }

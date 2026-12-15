@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 2 | 1 | 6 | 0 |
+| 4. Database and message storage | 3 | 1 | 5 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **5** | **13** | **77** | **2** |
+| **Total** | **6** | **13** | **76** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -564,7 +564,7 @@ Maintain consistent metadata and content references.
 
 # 4. Database and message storage
 
-### G20 — Select and integrate persistent database ⬜
+### G20 — Select and integrate persistent database ✅
 
 Evaluate and select a suitable embedded database.
 
@@ -580,6 +580,15 @@ Evaluate and select a suitable embedded database.
 - Selected database is documented in `IMPLEMENTATION_PLAN.md`.
 - Database opens and operates reliably.
 - Schema migrations are supported.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `src/database/mod.rs` provides `DatabaseConfig`, `DatabaseDriver`, and `Database` over SeaORM 2.0.4.
+- SQLite is the default: WAL, `foreign_keys = ON`, `busy_timeout = 5s`, five connections, and `0600` file permissions on Unix.
+- `src/database/migrations/` contains the `Migrator` and the initial `app_metadata` migration.
+- `src/main.rs` opens the database, applies migrations, runs a health check, and closes the pool during startup.
+- Tests: `sqlite_database_opens_and_migrates`, `migrations_are_idempotent`, `migrated_database_survives_reopen`, `sqlite_database_file_is_private`, `config_rejects_invalid_pool_settings`, `from_url_defers_postgres_and_mysql`.
+- PostgreSQL and MySQL URLs are recognized but deferred; domain schema is pending G21, and directory permissions remain G83.
+- Commit: pending merge.
 
 ### G21 — Implement database schema and migrations ⬜
 
@@ -1395,7 +1404,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 53 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 61 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡
