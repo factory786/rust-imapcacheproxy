@@ -874,6 +874,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deletion_after_restart_is_reconciled() {
+        let first_server = spawn_tls(TestServerOptions {
+            uids: vec![101, 102],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let second_server = spawn_tls(TestServerOptions {
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        sync_one(&db, &store, &account, &first_server).await;
+        let mailbox = inbox(&db, &account).await;
+        let uidvalidity = mailbox.uidvalidity.unwrap();
+        db.close().await.unwrap();
+
+        let reopened = database(&dir).await;
+        let report = sync_one(&reopened, &store, &account, &second_server).await;
+        assert_eq!(report.deleted, 1);
+        assert_eq!(
+            reopened
+                .list_message_uids(&mailbox, uidvalidity)
+                .await
+                .unwrap(),
+            vec![101]
+        );
+        assert!(reopened
+            .find_message_in_mailbox(&mailbox, uidvalidity, 102)
+            .await
+            .unwrap()
+            .is_none());
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn idle_connection_failure_is_reported() {
         let server = spawn_tls(TestServerOptions {
             close_on_idle: true,
