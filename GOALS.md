@@ -951,7 +951,7 @@ Retrieve:
 - Tests cover metadata mapping, section retrieval, persistent content,
   duplicate-download avoidance, and oversized-message rejection.
 - `cargo test`: 118 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: e63ba74.
 
 ---
 
