@@ -9,6 +9,7 @@ use tokio_rustls::client::TlsStream;
 
 use crate::error::{Error, Result};
 use crate::mailbox::AuthReference;
+use crate::upstream::UpstreamCapabilities;
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
 use super::credentials::CredentialProvider;
@@ -57,6 +58,19 @@ impl ImapUpstream {
     pub fn with_max_message_size(mut self, max_message_size: u64) -> Self {
         self.max_message_size = max_message_size;
         self
+    }
+
+    /// Discover the server's advertised capabilities.
+    pub async fn capabilities(&mut self) -> Result<UpstreamCapabilities> {
+        let capabilities = self.session.capabilities().await.map_err(map_imap_error)?;
+        Ok(UpstreamCapabilities {
+            condstore: capabilities.has_str("CONDSTORE"),
+            qresync: capabilities.has_str("QRESYNC"),
+            idle: capabilities.has_str("IDLE"),
+            move_support: capabilities.has_str("MOVE"),
+            uidplus: capabilities.has_str("UIDPLUS"),
+            starttls: capabilities.has_str("STARTTLS"),
+        })
     }
 
     /// Log out and close the connection.
@@ -119,6 +133,56 @@ mod tests {
         )
         .await;
         assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn maps_advertised_capabilities() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+        let capabilities = client.capabilities().await.unwrap();
+        assert!(capabilities.condstore);
+        assert!(capabilities.qresync);
+        assert!(capabilities.idle);
+        assert!(capabilities.move_support);
+        assert!(capabilities.uidplus);
+        assert!(capabilities.starttls);
+    }
+
+    #[tokio::test]
+    async fn unsupported_capabilities_default_to_false() {
+        let server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+        let capabilities = client.capabilities().await.unwrap();
+        assert!(!capabilities.condstore);
+        assert!(!capabilities.qresync);
+        assert!(!capabilities.idle);
+        assert!(!capabilities.move_support);
+        assert!(!capabilities.uidplus);
+        assert!(!capabilities.starttls);
     }
 
     #[tokio::test]

@@ -881,13 +881,23 @@ Support the authentication mechanisms required by selected providers.
 - `cargo test`: 108 unit tests and 4 protocol integration tests pass.
 - Commit: pending.
 
-### G31 — Implement upstream capability discovery ⬜
+### G31 — Implement upstream capability discovery ✅
 
 Discover and record upstream capabilities.
 
 **Acceptance criteria:**
 - Synchronization can choose QRESYNC/CONDSTORE or fallback behaviour.
 - Unsupported commands are not assumed to exist.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::capabilities` maps the upstream CAPABILITY response to
+  `UpstreamCapabilities`.
+- CONDSTORE, QRESYNC, IDLE, MOVE, UIDPLUS, and STARTTLS are detected; all
+  unsupported flags default to false.
+- Tests verify both a fully capable server and a server advertising only
+  IMAP4rev1.
+- `cargo test`: 110 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G32 — Implement upstream mailbox discovery ⬜
 
