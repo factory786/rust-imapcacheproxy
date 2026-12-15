@@ -994,7 +994,7 @@ Synchronize each newly configured account independently.
 - Tests cover concurrent synchronization of two accounts, mailbox/message
   persistence, body scheduling, and duplicate scheduling avoidance.
 - `cargo test`: 120 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: af9ddfb.
 
 ### G35 — Implement incremental mailbox synchronization ⬜
 
