@@ -1178,7 +1178,7 @@ Persist:
 - A failed-status test confirms the last successful timestamp is preserved
   while the error is recorded.
 - `cargo test`: 141 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: a603822.
 
 ### G42 — Implement remote deletion reconciliation ⬜
 
