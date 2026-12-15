@@ -1272,7 +1272,7 @@ Download headers for all discovered messages according to configured policy.
 - `cargo test`: 142 unit tests and 4 protocol integration tests pass.
 - Commit: see feature/G44-header-sync.
 
-### G45 — Implement recent-message body synchronization ⬜
+### G45 — Implement recent-message body synchronization ✅
 
 **Default:** Download complete messages received within the most recent 90 days.
 
@@ -1280,6 +1280,20 @@ Download headers for all discovered messages according to configured policy.
 - Recent messages are downloaded in the background.
 - Downloads survive restarts.
 - The period can be changed through configuration.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `AccountSyncContext` defaults to a 90-day body window and can be changed
+  with `with_body_download_window`; `None` downloads every body.
+- Synchronization queues only messages inside the window and records
+  `scheduled_downloads`.
+- Pending body downloads are persisted in `pending_operation`, so they survive
+  process restarts.
+- `process_pending_body_downloads` claims queued operations, downloads and
+  stores content, then marks each operation completed or failed.
+- Tests cover recent scheduling, restart recovery, old-message exclusion, and
+  a custom window.
+- `cargo test`: 144 unit tests and 4 protocol integration tests pass.
+- Commit: 411d484.
 
 ### G46 — Implement lazy retrieval of older message bodies ⬜
 

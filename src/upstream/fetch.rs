@@ -2,7 +2,7 @@
 
 use crate::database::Database;
 use crate::error::{Error, Result};
-use crate::mailbox::{Mailbox, Message};
+use crate::mailbox::{AccountId, Mailbox, Message};
 use crate::storage::{publish_message, MessageStore};
 
 use super::ImapUpstream;
@@ -15,6 +15,66 @@ pub struct FetchReport {
     pub content_stored: bool,
     /// True when complete content was already cached and not downloaded.
     pub content_skipped: bool,
+}
+
+/// Summary of processing queued body downloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BodyDownloadReport {
+    pub attempted: usize,
+    pub stored: usize,
+    pub failed: usize,
+}
+
+/// Process persisted body-download operations for one account.
+///
+/// Pending operations survive process restarts. Individual failures are
+/// recorded and do not prevent the remaining downloads from running.
+pub async fn process_pending_body_downloads(
+    source: &mut ImapUpstream,
+    database: &Database,
+    store: &dyn MessageStore,
+    account: AccountId,
+    limit: usize,
+) -> Result<BodyDownloadReport> {
+    let mut report = BodyDownloadReport::default();
+    let mut pending = database.pending_body_downloads(account).await?;
+    if limit > 0 {
+        pending.truncate(limit);
+    }
+    for operation in pending {
+        report.attempted += 1;
+        let mailbox = database.find_mailbox(operation.mailbox).await;
+        let message = database.find_message_by_id(operation.message).await;
+        let result = match (mailbox, message) {
+            (Ok(mailbox), Ok(message)) => match source.select_mailbox(&mailbox.remote_name).await {
+                Ok(_) => {
+                    fetch_and_store_message(
+                        source,
+                        database,
+                        store,
+                        &mailbox,
+                        message.identity.uid(),
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            },
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        };
+        match result {
+            Ok(_) => {
+                database.complete_body_download(operation.id).await?;
+                report.stored += 1;
+            }
+            Err(error) => {
+                database
+                    .fail_body_download(operation.id, &error.to_string())
+                    .await?;
+                report.failed += 1;
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Fetch metadata and, when not already cached, complete content for one UID.
