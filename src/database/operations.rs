@@ -66,6 +66,36 @@ impl Database {
         Ok(true)
     }
 
+    /// Mark a body download complete.
+    pub async fn complete_body_download(&self, id: i64) -> Result<()> {
+        let row = pending_operation::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("body download {id}")))?;
+        let mut active: pending_operation::ActiveModel = row.into();
+        active.status = Set("completed".to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Mark a body download failed and record the error.
+    pub async fn fail_body_download(&self, id: i64, error: &str) -> Result<()> {
+        let row = pending_operation::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("body download {id}")))?;
+        let mut active: pending_operation::ActiveModel = row.into();
+        active.status = Set("failed".to_string());
+        active.operation_data = Set(error.to_string());
+        active.retry_count = Set(active.retry_count.unwrap() + 1);
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
     /// List queued body downloads for an account.
     pub async fn pending_body_downloads(
         &self,

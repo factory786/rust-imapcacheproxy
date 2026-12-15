@@ -17,6 +17,10 @@ use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 /// Default number of UIDs requested in one metadata FETCH.
 pub const DEFAULT_METADATA_BATCH_SIZE: usize = 200;
 
+/// Default window for proactive complete-body downloads.
+pub const DEFAULT_BODY_DOWNLOAD_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(90 * 24 * 60 * 60);
+
 /// Default timeout for opening an upstream connection.
 pub const DEFAULT_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -25,6 +29,7 @@ pub struct AccountSyncContext<'a> {
     pub database: &'a Database,
     pub store: &'a dyn MessageStore,
     pub batch_size: usize,
+    pub body_download_window: Option<std::time::Duration>,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -33,6 +38,22 @@ impl<'a> AccountSyncContext<'a> {
             database,
             store,
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
+            body_download_window: Some(DEFAULT_BODY_DOWNLOAD_WINDOW),
+        }
+    }
+
+    /// Override the recent-message body window. `None` downloads all bodies.
+    pub fn with_body_download_window(mut self, window: Option<std::time::Duration>) -> Self {
+        self.body_download_window = window;
+        self
+    }
+
+    fn should_download_body(&self, internal_date: Option<i64>, now: i64) -> bool {
+        match self.body_download_window {
+            None => true,
+            Some(window) => internal_date
+                .map(|date| date >= now - window.as_secs() as i64)
+                .unwrap_or(true),
         }
     }
 }
@@ -226,6 +247,7 @@ async fn sync_mailbox(
     let mut messages = 0;
     let mut scheduled = 0;
     let batch_size = context.batch_size.max(1);
+    let now = crate::database::now_epoch();
     for chunk in new_uids.chunks(batch_size) {
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
@@ -234,6 +256,7 @@ async fn sync_mailbox(
                 .upsert_message_metadata(mailbox, &remote)
                 .await?;
             if !message.content.is_complete()
+                && context.should_download_body(message.internal_date, now)
                 && context
                     .database
                     .enqueue_body_download(account, mailbox.id, message.id)
@@ -910,6 +933,99 @@ mod tests {
             .unwrap()
             .is_none());
         reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recent_bodies_are_queued_and_downloaded_after_restart() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let report = sync_one(&db, &store, &account, &server).await;
+        assert_eq!(report.scheduled_downloads, 1);
+        assert_eq!(
+            db.pending_body_downloads(account.id).await.unwrap().len(),
+            1
+        );
+        let mailbox = inbox(&db, &account).await;
+        db.close().await.unwrap();
+
+        let reopened = database(&dir).await;
+        let mut source = connect(&server).await;
+        let downloaded = super::super::process_pending_body_downloads(
+            &mut source,
+            &reopened,
+            &store,
+            account.id,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(downloaded.attempted, 1);
+        assert_eq!(downloaded.stored, 1);
+        assert_eq!(downloaded.failed, 0);
+        assert_eq!(
+            server
+                .body_fetches
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert!(reopened
+            .pending_body_downloads(account.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let message = reopened
+            .find_message_in_mailbox(&mailbox, mailbox.uidvalidity.unwrap(), 101)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(message.content.is_complete());
+        assert!(message.storage_reference.is_some());
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn body_window_excludes_old_messages_by_default() {
+        let server = spawn_tls(TestServerOptions {
+            internal_date: "15-Dec-2020 12:00:00 +0000".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let report = sync_one(&db, &store, &account, &server).await;
+        assert_eq!(report.scheduled_downloads, 0);
+        assert!(db
+            .pending_body_downloads(account.id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let custom_dir = TestDir::new();
+        let custom_db = database(&custom_dir).await;
+        let (custom_account, _) = accounts(&custom_db, 993, 993).await;
+        let custom_store = FilesystemMessageStore::open(custom_dir.0.join("content")).unwrap();
+        let context = AccountSyncContext::new(&custom_db, &custom_store)
+            .with_body_download_window(Some(std::time::Duration::from_secs(3650 * 24 * 60 * 60)));
+        let mut source = connect(&server).await;
+        let custom = sync_account(&mut source, &context, &custom_account)
+            .await
+            .unwrap();
+        assert_eq!(custom.scheduled_downloads, 1);
+        assert_eq!(
+            custom_db
+                .pending_body_downloads(custom_account.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        db.close().await.unwrap();
+        custom_db.close().await.unwrap();
     }
 
     #[tokio::test]
