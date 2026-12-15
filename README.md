@@ -52,6 +52,7 @@ detailed status and implementation evidence.
 | [`DESIGN.md`](DESIGN.md) | System architecture and component interactions |
 | [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) | Implementation strategy, technology decisions, and milestones |
 | [`GOALS.md`](GOALS.md) | Goal register, progress, and implementation evidence |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history in Keep a Changelog format |
 
 ## Building
 

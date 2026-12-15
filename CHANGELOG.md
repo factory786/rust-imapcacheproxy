@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Modular mailbox foundation: validated configuration, account/mailbox/message
+  models, a protocol-independent `MailboxBackend`, and atomic filesystem
+  message storage.
+- `README.md` and the project documentation map.
+- Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
+  binary-safe literals, and rejection of incomplete input.
+
+### Changed
+
+- Replaced the obsolete transparent TCP proxy with the modular foundation.
+- Selected `imap-codec` 2.0.0-alpha.10, `imap-types` 2.0.0-alpha.8, and
+  `imap-next` 0.3.4 as the IMAP protocol foundation (Milestone 1).
+- Selected TOML as the configuration file format.
+- Reconciled document filenames and refreshed `GOALS.md` status evidence.
+
+## [0.0.1] - 2025-07-02
+
+### Added
+
+- Initial repository state.
