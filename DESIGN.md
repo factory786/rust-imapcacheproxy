@@ -82,6 +82,13 @@ The diagram represents logical components, not mandatory operating-system proces
 
 The project should reuse an existing Rust IMAP server implementation rather than implement the complete IMAP server protocol from scratch.
 
+Milestone 1 evaluation (recorded in `IMPLEMENTATION_PLAN.md` §3.5) found no
+suitable embeddable Rust IMAP server with a pluggable mailbox backend and a
+license compatible with this project. The selected protocol foundation is
+`imap-codec` + `imap-types` + `imap-next`. The codec owns IMAP wire parsing and
+serialization; the project owns session handling, command dispatch, and the
+mailbox backend adapter.
+
 The selected server will act as the front-facing protocol layer.
 
 It will handle:
@@ -1062,7 +1069,7 @@ Their logical interfaces should make this possible without requiring it initiall
 |---|---|
 | Overall architecture | Persistent synchronized local mailbox |
 | Client interface | Local IMAP server |
-| Front-facing protocol implementation | Prefer an existing Rust IMAP server |
+| Front-facing protocol implementation | `imap-codec` + `imap-types` + `imap-next` (no suitable embeddable server found; see `IMPLEMENTATION_PLAN.md` §3.5) |
 | Local storage | Persistent metadata database and message storage |
 | Synchronization | Independent background synchronization engine |
 | Caching | Metadata-first, recent-message body download, lazy older content |

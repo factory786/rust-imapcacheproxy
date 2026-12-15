@@ -10,3 +10,9 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 env_logger = "0.10"
 log = "0.4"
+
+[dev-dependencies]
+# Selected in Milestone 1 (G7). Kept as a dev-dependency until the
+# front-facing IMAP server is implemented, so it is verified but not yet
+# wired into the runtime.
+imap-codec = "=2.0.0-alpha.10"

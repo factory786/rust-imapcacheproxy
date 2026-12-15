@@ -61,6 +61,11 @@ separately in `IMPLEMENTATION_PLAN.md`.
 Reusing an existing server must not constrain the project's core mailbox,
 synchronization, and storage architecture unnecessarily.
 
+If evaluation finds no existing server that can be embedded with a custom
+mailbox backend under a compatible license, the project may instead build the
+front-facing session layer on a Rust IMAP codec. The evaluation and decision
+must be documented in `IMPLEMENTATION_PLAN.md`.
+
 
 ### 2.1 IMAP Proxy / Local IMAP Interface
 

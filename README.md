@@ -15,21 +15,29 @@ IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
 
 The repository is at an **early foundation stage**. It compiles, is tested, and
 provides configuration, project-owned domain models, the mailbox backend
-interface, and atomic filesystem message storage. It does **not** yet serve
-IMAP to clients or synchronize with an upstream server.
+interface, atomic filesystem message storage, and a verified IMAP protocol
+foundation. It does **not** yet serve IMAP to clients or synchronize with an
+upstream server.
 
 | Capability | Status |
 |---|---|
-| Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; no config file yet) |
+| Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; TOML selected, loading not implemented) |
 | Account / mailbox / message models | 🟡 Partial (models and identity rules; no persistence) |
 | Content availability model | 🟡 Partial (states and predicates; not persisted) |
 | Protocol-independent mailbox backend interface | 🟡 Partial (trait defined; no implementation) |
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove; not linked to a database) |
+| IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
 | Metadata database | ⬜ Not implemented |
 | Front-facing IMAP server | ⬜ Not implemented |
 | Upstream connectivity and synchronization | ⬜ Not implemented |
 | Search and indexing | ⬜ Not implemented |
 | Offline modification queue | ⬜ Not implemented |
+
+Milestone 1 evaluated the named Rust IMAP server candidates and found none that
+can be embedded with a custom mailbox backend under a compatible license. The
+project therefore builds the front-facing session layer on `imap-codec`,
+`imap-types`, and `imap-next` (all MIT OR Apache-2.0). See
+[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) §3.5 and decision D1.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.
@@ -87,7 +95,8 @@ cargo run -- \
 | `--database-path` | `data/imapcacheproxy.db` | Path to the metadata database |
 | `--storage-path` | `data/messages` | Directory for stored message content |
 
-A configuration file format has not been selected yet.
+TOML is the selected configuration file format. Loading is not implemented yet,
+so the current binary accepts CLI flags only.
 
 ## Security notes
 
