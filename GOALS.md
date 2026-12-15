@@ -830,7 +830,7 @@ Evaluate existing Rust IMAP client libraries.
   are rejected by the client instead of being streamed.
 - Commit: pending.
 
-### G29 — Implement upstream connection management ⬜
+### G29 — Implement upstream connection management ✅
 
 Implement:
 - TCP connection.
@@ -844,6 +844,19 @@ Implement:
 - Secure connections work.
 - Invalid certificates are rejected.
 - Network errors are reported clearly.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `src/upstream/tls.rs` loads system roots and an optional PEM CA file,
+  builds a rustls connector with mandatory verification, and resolves DNS/IP
+  server names.
+- `src/upstream/connection.rs` implements TCP connect, implicit TLS, STARTTLS,
+  per-phase timeouts, greeting handling, and clear network/TLS errors.
+- Plaintext-only upstream connections are explicitly rejected in Milestone 4.
+- Tests use a local TLS/STARTTLS IMAP server and verify successful handshakes,
+  rejection of an untrusted self-signed certificate, STARTTLS upgrade, timeout
+  reporting, and plaintext rejection.
+- `cargo test`: 103 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G30 — Implement upstream authentication ⬜
 

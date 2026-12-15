@@ -4,8 +4,17 @@
 //! The interface is deliberately independent of any IMAP client library. A
 //! concrete implementation is selected in Milestone 4.
 
+pub mod connection;
+pub mod tls;
+
+#[cfg(test)]
+mod test_server;
+
 use crate::error::Result;
 use crate::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MailboxId, MimeStructure};
+
+pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
+pub use tls::TlsConnectorFactory;
 
 /// Capabilities reported by an upstream IMAP server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
