@@ -17,14 +17,38 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
 #[derive(Debug, Clone)]
+pub struct TestMailbox {
+    pub name: String,
+    pub attributes: String,
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub highest_modseq: Option<u64>,
+}
+
+impl TestMailbox {
+    pub fn new(
+        name: impl Into<String>,
+        attributes: impl Into<String>,
+        uidvalidity: u32,
+        uidnext: u32,
+        highest_modseq: Option<u64>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            attributes: attributes.into(),
+            uidvalidity,
+            uidnext,
+            highest_modseq,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct TestServerOptions {
     pub username: String,
     pub password: String,
     pub capabilities: String,
-    pub mailbox: String,
-    pub uidvalidity: u32,
-    pub uidnext: u32,
-    pub highest_modseq: Option<u64>,
+    pub mailboxes: Vec<TestMailbox>,
     pub uid: u32,
     pub flags: String,
     pub internal_date: String,
@@ -40,10 +64,13 @@ impl Default for TestServerOptions {
             username: "user@example.com".to_string(),
             password: "secret".to_string(),
             capabilities: "IMAP4rev1 IDLE MOVE UIDPLUS CONDSTORE QRESYNC STARTTLS".to_string(),
-            mailbox: "INBOX".to_string(),
-            uidvalidity: 1,
-            uidnext: 102,
-            highest_modseq: Some(7),
+            mailboxes: vec![TestMailbox::new(
+                "INBOX",
+                "\\HasNoChildren",
+                1,
+                102,
+                Some(7),
+            )],
             uid: 101,
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
@@ -179,26 +206,29 @@ where
         } else if !authenticated {
             write_line(stream, &format!("{tag} NO Not authenticated")).await?;
         } else if upper.starts_with("LIST ") {
-            write_line(
-                stream,
-                &format!("* LIST (\\HasNoChildren) \"/\" \"{}\"", options.mailbox),
-            )
-            .await?;
+            for mailbox in &options.mailboxes {
+                write_line(
+                    stream,
+                    &format!("* LIST ({}) \"/\" \"{}\"", mailbox.attributes, mailbox.name),
+                )
+                .await?;
+            }
             write_line(stream, &format!("{tag} OK LIST completed")).await?;
         } else if upper.starts_with("EXAMINE ") || upper.starts_with("SELECT ") {
+            let mailbox = selected_mailbox(command, options);
             write_line(stream, "* 1 EXISTS").await?;
             write_line(stream, "* 0 RECENT").await?;
             write_line(
                 stream,
-                &format!("* OK [UIDVALIDITY {}] UIDs valid", options.uidvalidity),
+                &format!("* OK [UIDVALIDITY {}] UIDs valid", mailbox.uidvalidity),
             )
             .await?;
             write_line(
                 stream,
-                &format!("* OK [UIDNEXT {}] predicted next UID", options.uidnext),
+                &format!("* OK [UIDNEXT {}] predicted next UID", mailbox.uidnext),
             )
             .await?;
-            if let Some(modseq) = options.highest_modseq {
+            if let Some(modseq) = mailbox.highest_modseq {
                 write_line(
                     stream,
                     &format!("* OK [HIGHESTMODSEQ {modseq}] highest modseq"),
@@ -218,6 +248,20 @@ where
             write_line(stream, &format!("{tag} BAD unsupported test command")).await?;
         }
     }
+}
+
+fn selected_mailbox<'a>(command: &str, options: &'a TestServerOptions) -> &'a TestMailbox {
+    let name = command
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .trim_matches('"');
+    options
+        .mailboxes
+        .iter()
+        .find(|mailbox| mailbox.name == name)
+        .or_else(|| options.mailboxes.first())
+        .expect("test server requires at least one mailbox")
 }
 
 fn login_matches(command: &str, options: &TestServerOptions) -> bool {

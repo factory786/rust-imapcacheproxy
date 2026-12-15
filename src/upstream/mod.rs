@@ -7,6 +7,7 @@
 pub mod client;
 pub mod connection;
 pub mod credentials;
+pub mod discovery;
 pub mod tls;
 
 #[cfg(test)]
@@ -18,6 +19,7 @@ use crate::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MailboxId, M
 pub use client::{ImapUpstream, DEFAULT_MAX_MESSAGE_SIZE_BYTES};
 pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
+pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use tls::TlsConnectorFactory;
 
 /// Capabilities reported by an upstream IMAP server.
@@ -35,6 +37,8 @@ pub struct UpstreamCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMailbox {
     pub remote_name: String,
+    /// Hierarchy delimiter reported by LIST; `None` means a flat namespace.
+    pub delimiter: Option<String>,
     pub attributes: MailboxAttributes,
     pub uidvalidity: Option<u32>,
     pub uidnext: Option<u32>,

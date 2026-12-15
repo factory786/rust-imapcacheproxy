@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{Error, Result};
 
 macro_rules! id_type {
@@ -298,7 +300,7 @@ impl ContentAvailability {
 }
 
 /// IMAP system flags plus arbitrary keywords.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flags {
     pub seen: bool,
     pub answered: bool,
@@ -322,7 +324,7 @@ impl Flags {
 }
 
 /// Mailbox attributes reported by the upstream server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxAttributes {
     pub no_select: bool,
     pub marked: bool,
@@ -356,6 +358,8 @@ pub struct Mailbox {
     pub id: MailboxId,
     pub account: AccountId,
     pub remote_name: String,
+    /// Upstream hierarchy delimiter; `None` means a flat namespace.
+    pub delimiter: Option<String>,
     pub attributes: MailboxAttributes,
     pub uidvalidity: Option<u32>,
     pub uidnext: Option<u32>,
@@ -364,7 +368,7 @@ pub struct Mailbox {
 }
 
 /// Message envelope, mirroring the IMAP ENVELOPE fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
     pub date: Option<String>,
     pub subject: Option<String>,

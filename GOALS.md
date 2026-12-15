@@ -899,13 +899,26 @@ Discover and record upstream capabilities.
 - `cargo test`: 110 unit tests and 4 protocol integration tests pass.
 - Commit: pending.
 
-### G32 — Implement upstream mailbox discovery ⬜
+### G32 — Implement upstream mailbox discovery ✅
 
 Discover accessible mailboxes and persist them locally.
 
 **Acceptance criteria:**
 - Mailbox hierarchy and attributes are stored.
 - Changes to mailbox lists can be detected.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::list_mailboxes` uses LIST, maps `\Noselect`, `\Marked`,
+  `\HasChildren`, `\HasNoChildren`, and the hierarchy delimiter, then reads
+  UIDVALIDITY, UIDNEXT, and HIGHESTMODSEQ with EXAMINE.
+- `src/database/mailboxes.rs` persists mailboxes with account scoping,
+  attributes and delimiter JSON, UID state, and preserved sync status.
+- `src/upstream/discovery.rs` upserts discovered mailboxes and reports
+  discovered, updated, and locally-removed names without deleting cached data.
+- Tests verify hierarchy persistence, non-selectable mailboxes, UID state,
+  updates, and removal detection.
+- `cargo test`: 114 unit tests and 4 protocol integration tests pass.
+- Commit: 94bbb94.
 
 ### G33 — Implement upstream message retrieval ⬜
 
