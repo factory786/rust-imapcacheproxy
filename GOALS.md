@@ -1181,6 +1181,11 @@ Schedule:
 - Per-account schedules track independent polling and full-reconciliation
   deadlines.
 - `cargo test`: 133 unit tests and 4 protocol integration tests pass.
+- Milestone 9 added `src/sync/runtime.rs`, a long-lived runner that enqueues
+  due jobs, executes them, and completes them; `main.rs` starts it for accounts
+  whose credential environment variable is present and keeps the shutdown
+  sender alive for the process lifetime. The runner's retry test verifies that
+  a failed account is attempted again on the next poll.
 - Commit: 099a4c9.
 
 ### G40 — Implement reconnect and retry strategy ✅
