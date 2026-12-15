@@ -246,6 +246,9 @@ where
                 .await?;
             }
             write_line(stream, &format!("{tag} OK [READ-ONLY] EXAMINE completed")).await?;
+        } else if upper.starts_with("UID SEARCH ") {
+            write_line(stream, &format!("* SEARCH {}", options.uid)).await?;
+            write_line(stream, &format!("{tag} OK SEARCH completed")).await?;
         } else if upper.starts_with("UID FETCH ") {
             write_fetch(stream, tag, command, options, body_fetches).await?;
         } else if upper.starts_with("LOGOUT") {

@@ -109,6 +109,53 @@ impl Database {
             .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
         Ok(mailbox_from_model(model))
     }
+
+    /// Record that synchronization started for a mailbox.
+    pub async fn mark_mailbox_sync_started(&self, id: MailboxId) -> Result<()> {
+        let mut active = self.mailbox_active_model(id).await?;
+        active.sync_status = Set("in_progress".to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Record successful synchronization and the latest UID state.
+    pub async fn mark_mailbox_sync_completed(
+        &self,
+        id: MailboxId,
+        uidnext: Option<u32>,
+        highest_modseq: Option<u64>,
+    ) -> Result<()> {
+        let mut active = self.mailbox_active_model(id).await?;
+        let now = now_epoch();
+        active.sync_status = Set("idle".to_string());
+        active.last_sync_at = Set(Some(now));
+        active.uidnext = Set(uidnext.map(i64::from));
+        active.highest_modseq = Set(highest_modseq.and_then(|value| i64::try_from(value).ok()));
+        active.updated_at = Set(now);
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Record a failed synchronization attempt.
+    pub async fn mark_mailbox_sync_failed(&self, id: MailboxId, _error: &str) -> Result<()> {
+        let mut active = self.mailbox_active_model(id).await?;
+        active.sync_status = Set("failed".to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn mailbox_active_model(&self, id: MailboxId) -> Result<mailbox::ActiveModel> {
+        let id = i64::try_from(id.get())
+            .map_err(|_| Error::InvalidData(format!("mailbox id {} does not fit", id.get())))?;
+        let model = mailbox::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
+        Ok(model.into())
+    }
 }
 
 fn mailbox_from_model(model: mailbox::Model) -> Mailbox {

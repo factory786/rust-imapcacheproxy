@@ -18,6 +18,7 @@ use crate::mailbox::{
 };
 use crate::upstream::{
     RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata, UpstreamCapabilities,
+    UpstreamMailboxStatus,
 };
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
@@ -143,6 +144,30 @@ impl ImapUpstream {
             });
         }
         Ok(mailboxes)
+    }
+
+    /// Select a mailbox read-only and return its UID state.
+    pub async fn select_mailbox(&mut self, name: &str) -> Result<UpstreamMailboxStatus> {
+        let status = self.session.examine(name).await.map_err(map_imap_error)?;
+        Ok(UpstreamMailboxStatus {
+            exists: status.exists,
+            uidvalidity: status.uid_validity,
+            uidnext: status.uid_next,
+            highest_modseq: status.highest_modseq,
+        })
+    }
+
+    /// Return every message UID in the selected mailbox.
+    pub async fn search_all_uids(&mut self) -> Result<Vec<u32>> {
+        let mut uids = self
+            .session
+            .uid_search("ALL")
+            .await
+            .map_err(map_imap_error)?
+            .into_iter()
+            .collect::<Vec<_>>();
+        uids.sort_unstable();
+        Ok(uids)
     }
 
     /// Fetch metadata, flags, headers, envelope, and MIME structure.

@@ -1,7 +1,8 @@
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use crate::config::AccountConfig;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::mailbox::{Account, AccountId, AccountStatus, AuthReference, TlsConfig, TlsMode};
 
 use super::entities::account;
 use super::{db_error, now_epoch, Database};
@@ -49,6 +50,94 @@ impl Database {
             stored.push(model);
         }
         Ok(stored)
+    }
+
+    /// List configured accounts.
+    pub async fn list_accounts(&self) -> Result<Vec<Account>> {
+        let rows = account::Entity::find()
+            .order_by_asc(account::Column::LocalName)
+            .all(self.connection())
+            .await
+            .map_err(db_error)?;
+        rows.into_iter().map(account_from_model).collect()
+    }
+
+    /// Load one account by local identifier.
+    pub async fn find_account(&self, id: AccountId) -> Result<Account> {
+        let database_id = i64::try_from(id.get())
+            .map_err(|_| Error::InvalidData(format!("account id {} does not fit", id.get())))?;
+        let model = account::Entity::find_by_id(database_id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {id}")))?;
+        account_from_model(model)
+    }
+
+    /// Update the runtime status of an account.
+    pub async fn set_account_status(&self, id: AccountId, status: AccountStatus) -> Result<()> {
+        let database_id = i64::try_from(id.get())
+            .map_err(|_| Error::InvalidData(format!("account id {} does not fit", id.get())))?;
+        let model = account::Entity::find_by_id(database_id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {id}")))?;
+        let mut active: account::ActiveModel = model.into();
+        active.status = Set(status_name(status).to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+}
+
+fn account_from_model(model: account::Model) -> Result<Account> {
+    Ok(Account {
+        id: AccountId::new(
+            u64::try_from(model.id)
+                .map_err(|_| Error::Database(format!("invalid account id {}", model.id)))?,
+        ),
+        name: model.local_name,
+        upstream_host: model.upstream_host,
+        upstream_port: u16::try_from(model.upstream_port).map_err(|_| {
+            Error::Database(format!("invalid upstream port {}", model.upstream_port))
+        })?,
+        username: model.username,
+        auth: AuthReference::new(model.auth_reference)?,
+        tls: TlsConfig {
+            mode: parse_tls_mode(&model.tls_mode),
+            server_name: model.tls_server_name,
+            allow_plaintext: model.allow_plaintext,
+        },
+        status: parse_account_status(&model.status),
+    })
+}
+
+fn parse_tls_mode(value: &str) -> TlsMode {
+    match value {
+        "implicit" => TlsMode::Implicit,
+        "plaintext" => TlsMode::Plaintext,
+        _ => TlsMode::StartTls,
+    }
+}
+
+fn parse_account_status(value: &str) -> AccountStatus {
+    match value {
+        "active" => AccountStatus::Active,
+        "disabled" => AccountStatus::Disabled,
+        "authentication_failed" => AccountStatus::AuthenticationFailed,
+        "unreachable" => AccountStatus::Unreachable,
+        _ => AccountStatus::Unknown,
+    }
+}
+
+fn status_name(status: AccountStatus) -> &'static str {
+    match status {
+        AccountStatus::Unknown => "unknown",
+        AccountStatus::Active => "active",
+        AccountStatus::Disabled => "disabled",
+        AccountStatus::AuthenticationFailed => "authentication_failed",
+        AccountStatus::Unreachable => "unreachable",
     }
 }
 
