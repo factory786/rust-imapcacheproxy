@@ -73,6 +73,24 @@ pub trait MessageStore: Send + Sync {
     /// reference is not present.
     fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>>;
 
+    /// Read a byte range from complete content.
+    ///
+    /// Returns `None` when the reference is not present. Ranges past the end
+    /// return fewer bytes, including an empty vector.
+    fn read_range(
+        &self,
+        reference: &StorageReference,
+        offset: u64,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(content) = self.load(reference)? else {
+            return Ok(None);
+        };
+        let start = offset.min(content.len() as u64) as usize;
+        let end = start.saturating_add(length).min(content.len());
+        Ok(Some(content[start..end].to_vec()))
+    }
+
     /// Remove content. Removing absent content is not an error.
     fn remove(&self, reference: &StorageReference) -> Result<()>;
 

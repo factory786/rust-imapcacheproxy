@@ -1,12 +1,12 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
-use crate::mailbox::MessageId;
+use crate::mailbox::{MessageId, MessageSection};
 
-use super::{MessageStore, StorageReference, StoredContentStatus};
+use super::{MessageStore, StorageReference, StoredContent, StoredContentStatus};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +36,15 @@ impl FilesystemMessageStore {
 
     fn path_for(&self, reference: &StorageReference) -> PathBuf {
         self.root.join(reference.as_str())
+    }
+
+    fn open_file(&self, reference: &StorageReference) -> Result<Option<File>> {
+        let path = self.path_for(reference);
+        match File::open(&path) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error("open message", &path, error)),
+        }
     }
 }
 
@@ -79,11 +88,75 @@ impl MessageStore for FilesystemMessageStore {
     }
 
     fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>> {
+        Ok(self
+            .open_file(reference)?
+            .map(|file| Box::new(io::BufReader::new(file)) as Box<dyn Read + Send>))
+    }
+
+    fn read_range(
+        &self,
+        reference: &StorageReference,
+        offset: u64,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(mut file) = self.open_file(reference)? else {
+            return Ok(None);
+        };
         let path = self.path_for(reference);
-        match File::open(&path) {
-            Ok(file) => Ok(Some(Box::new(io::BufReader::new(file)))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(storage_error("open message", &path, error)),
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| storage_error("seek message", &path, error))?;
+        let mut bytes = Vec::with_capacity(length.min(64 * 1024));
+        file.take(length as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| storage_error("read message range", &path, error))?;
+        Ok(Some(bytes))
+    }
+
+    fn read_section(
+        &self,
+        reference: &StorageReference,
+        section: &MessageSection,
+    ) -> Result<StoredContent> {
+        match section {
+            MessageSection::Full => match self.load(reference)? {
+                Some(bytes) => Ok(StoredContent::Available(bytes)),
+                None => Ok(StoredContent::NotCached),
+            },
+            MessageSection::Headers => {
+                let Some(file) = self.open_file(reference)? else {
+                    return Ok(StoredContent::NotCached);
+                };
+                let path = self.path_for(reference);
+                let mut reader = io::BufReader::new(file);
+                let (headers, _, _) = read_header_block(&mut reader)
+                    .map_err(|error| storage_error("read message headers", &path, error))?;
+                Ok(StoredContent::Available(headers))
+            }
+            MessageSection::Body => {
+                let Some(file) = self.open_file(reference)? else {
+                    return Ok(StoredContent::NotCached);
+                };
+                let path = self.path_for(reference);
+                let mut reader = io::BufReader::new(file);
+                let (_, separator_len, mut body) = read_header_block(&mut reader)
+                    .map_err(|error| storage_error("read message body", &path, error))?;
+                if separator_len == 0 {
+                    return Ok(StoredContent::Available(Vec::new()));
+                }
+                reader
+                    .read_to_end(&mut body)
+                    .map_err(|error| storage_error("read message body", &path, error))?;
+                Ok(StoredContent::Available(body))
+            }
+            MessageSection::MimePart(section_id) => {
+                let Some(content) = self.load(reference)? else {
+                    return Ok(StoredContent::NotCached);
+                };
+                match extract_mime_part(&content, section_id) {
+                    Some(bytes) => Ok(StoredContent::Available(bytes)),
+                    None => Ok(StoredContent::Unsupported(section.clone())),
+                }
+            }
         }
     }
 
@@ -110,6 +183,73 @@ impl MessageStore for FilesystemMessageStore {
             Err(error) => Err(storage_error("inspect message", &path, error)),
         }
     }
+}
+
+fn read_header_block(reader: &mut impl Read) -> io::Result<(Vec<u8>, usize, Vec<u8>)> {
+    let mut headers = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok((headers, 0, Vec::new()));
+        }
+        for (index, &byte) in buffer[..read].iter().enumerate() {
+            headers.push(byte);
+            if headers.ends_with(b"\r\n\r\n") {
+                headers.truncate(headers.len() - 4);
+                return Ok((headers, 4, buffer[index + 1..read].to_vec()));
+            }
+            if headers.ends_with(b"\n\n") {
+                headers.truncate(headers.len() - 2);
+                return Ok((headers, 2, buffer[index + 1..read].to_vec()));
+            }
+        }
+    }
+}
+
+fn extract_mime_part(content: &[u8], section: &str) -> Option<Vec<u8>> {
+    let parsed = mailparse::parse_mail(content).ok()?;
+    let segments: Vec<usize> = section
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    let mut current = &parsed;
+    for (index, segment) in segments.iter().enumerate() {
+        if *segment == 0 {
+            return None;
+        }
+        if current.subparts.is_empty() {
+            if index == segments.len() - 1 && *segment == 1 {
+                return Some(raw_part_body(current));
+            }
+            return None;
+        }
+        current = current.subparts.get(segment - 1)?;
+    }
+    Some(raw_part_body(current))
+}
+
+fn raw_part_body(parsed: &mailparse::ParsedMail<'_>) -> Vec<u8> {
+    split_raw_headers_body(parsed.raw_bytes).1.to_vec()
+}
+
+fn split_raw_headers_body(raw: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(index) = find_bytes(raw, b"\r\n\r\n") {
+        (&raw[..index], &raw[index + 4..])
+    } else if let Some(index) = find_bytes(raw, b"\n\n") {
+        (&raw[..index], &raw[index + 2..])
+    } else {
+        (raw, &[])
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn cleanup_temp_dir(temp_dir: &Path) -> Result<()> {
@@ -300,28 +440,74 @@ mod tests {
     }
 
     #[test]
-    fn read_section_reports_unsupported_sections() {
+    fn read_section_headers_and_body() {
         let dir = TestDir::new();
         let store = store(&dir);
-        let reference = store.store(MessageId::new(4), b"body").unwrap();
+        let content = b"Subject: test\r\nFrom: a@example.com\r\n\r\nhello\r\nworld".to_vec();
+        let reference = store.store(MessageId::new(4), &content).unwrap();
 
         assert_eq!(
             store
                 .read_section(&reference, &MessageSection::Headers)
                 .unwrap(),
-            StoredContent::Unsupported(MessageSection::Headers)
+            StoredContent::Available(b"Subject: test\r\nFrom: a@example.com".to_vec())
         );
         assert_eq!(
             store
                 .read_section(&reference, &MessageSection::Body)
                 .unwrap(),
-            StoredContent::Unsupported(MessageSection::Body)
+            StoredContent::Available(b"hello\r\nworld".to_vec())
+        );
+    }
+
+    #[test]
+    fn read_section_mime_parts() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content = b"From: a@example.com\r\nSubject: multipart\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"BOUND\"\r\n\r\n--BOUND\r\nContent-Type: text/plain\r\n\r\nhello\r\n--BOUND\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nAAECAw==\r\n--BOUND--\r\n".to_vec();
+        let reference = store.store(MessageId::new(5), &content).unwrap();
+
+        match store
+            .read_section(&reference, &MessageSection::mime_part("1").unwrap())
+            .unwrap()
+        {
+            StoredContent::Available(bytes) => assert_eq!(bytes, b"hello"),
+            other => panic!("unexpected part 1 result: {other:?}"),
+        }
+        match store
+            .read_section(&reference, &MessageSection::mime_part("2").unwrap())
+            .unwrap()
+        {
+            StoredContent::Available(bytes) => assert_eq!(bytes, b"AAECAw=="),
+            other => panic!("unexpected part 2 result: {other:?}"),
+        }
+        assert_eq!(
+            store
+                .read_section(&reference, &MessageSection::mime_part("3").unwrap())
+                .unwrap(),
+            StoredContent::Unsupported(MessageSection::MimePart("3".to_string()))
+        );
+    }
+
+    #[test]
+    fn read_range_returns_requested_bytes() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(6), b"0123456789").unwrap();
+
+        assert_eq!(
+            store.read_range(&reference, 2, 3).unwrap(),
+            Some(b"234".to_vec())
+        );
+        assert_eq!(
+            store.read_range(&reference, 20, 5).unwrap(),
+            Some(Vec::new())
         );
         assert_eq!(
             store
-                .read_section(&reference, &MessageSection::mime_part("1").unwrap())
+                .read_range(&StorageReference::new("missing.eml").unwrap(), 0, 1)
                 .unwrap(),
-            StoredContent::Unsupported(MessageSection::MimePart("1".to_string()))
+            None
         );
     }
 
