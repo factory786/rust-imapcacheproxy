@@ -378,6 +378,121 @@ pub struct Envelope {
     pub message_id: Option<String>,
 }
 
+/// A node in the MIME structure of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MimePart {
+    /// IMAP body section identifier (`"1"`, `"1.2"`); empty for the root.
+    pub section: String,
+    pub media_type: String,
+    pub media_subtype: String,
+    pub encoding: Option<String>,
+    pub size: Option<u64>,
+    pub children: Vec<MimePart>,
+}
+
+impl MimePart {
+    pub fn validate(&self) -> Result<()> {
+        validate_section(&self.section)?;
+        validate_media_token("media type", &self.media_type)?;
+        validate_media_token("media subtype", &self.media_subtype)?;
+        for child in &self.children {
+            child.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// The MIME tree of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MimeStructure {
+    root: MimePart,
+}
+
+impl MimeStructure {
+    pub fn new(root: MimePart) -> Result<Self> {
+        if !root.section.is_empty() {
+            return Err(Error::InvalidData(
+                "root MIME section must be empty".to_string(),
+            ));
+        }
+        root.validate()?;
+        let structure = Self { root };
+        structure.validate_unique_sections()?;
+        Ok(structure)
+    }
+
+    pub fn root(&self) -> &MimePart {
+        &self.root
+    }
+
+    pub fn find(&self, section: &str) -> Option<&MimePart> {
+        fn walk<'a>(part: &'a MimePart, section: &str) -> Option<&'a MimePart> {
+            if part.section == section {
+                return Some(part);
+            }
+            part.children.iter().find_map(|child| walk(child, section))
+        }
+        walk(&self.root, section)
+    }
+
+    fn validate_unique_sections(&self) -> Result<()> {
+        fn walk(part: &MimePart, is_root: bool, seen: &mut BTreeSet<String>) -> Result<()> {
+            if !is_root && part.section.is_empty() {
+                return Err(Error::InvalidData(
+                    "non-root MIME sections must not be empty".to_string(),
+                ));
+            }
+            if !seen.insert(part.section.clone()) {
+                return Err(Error::InvalidData(format!(
+                    "duplicate MIME section identifier: {}",
+                    part.section
+                )));
+            }
+            for child in &part.children {
+                if !part.section.is_empty()
+                    && !child.section.starts_with(&format!("{}.", part.section))
+                {
+                    return Err(Error::InvalidData(format!(
+                        "MIME section {} is not a child of {}",
+                        child.section, part.section
+                    )));
+                }
+                walk(child, false, seen)?;
+            }
+            Ok(())
+        }
+
+        walk(&self.root, true, &mut BTreeSet::new())
+    }
+}
+
+fn validate_section(section: &str) -> Result<()> {
+    if section.is_empty() {
+        return Ok(());
+    }
+    if section
+        .split('.')
+        .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(Error::InvalidData(format!(
+            "invalid MIME section identifier: {section}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_media_token(label: &str, value: &str) -> Result<()> {
+    if value.trim().is_empty() {
+        return Err(Error::InvalidData(format!("{label} must not be empty")));
+    }
+    if value.chars().any(|c| c.is_whitespace() || c == '/') {
+        return Err(Error::InvalidData(format!(
+            "{label} must not contain whitespace or '/'"
+        )));
+    }
+    Ok(())
+}
+
 /// A message known to the local mailbox.
 ///
 /// Metadata and content are separate concerns: a message may be known and
@@ -394,6 +509,8 @@ pub struct Message {
     pub envelope: Option<Envelope>,
     /// Raw header block, when cached.
     pub headers: Option<String>,
+    /// Parsed MIME structure, when available.
+    pub mime: Option<MimeStructure>,
     pub content: ContentAvailability,
     /// Opaque storage reference, when content is cached.
     pub storage_reference: Option<String>,
@@ -464,6 +581,7 @@ mod tests {
             flags: Flags::default(),
             envelope: None,
             headers: None,
+            mime: None,
             content: ContentAvailability::MetadataAvailable,
             storage_reference: None,
         };
@@ -603,5 +721,95 @@ mod tests {
         .unwrap();
         assert_eq!(account.id, AccountId::new(1));
         assert_eq!(account.status, AccountStatus::Unknown);
+    }
+
+    fn mime_part(section: &str, media_type: &str, media_subtype: &str) -> MimePart {
+        MimePart {
+            section: section.to_string(),
+            media_type: media_type.to_string(),
+            media_subtype: media_subtype.to_string(),
+            encoding: None,
+            size: None,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mime_part_rejects_invalid_sections_and_media_tokens() {
+        assert!(mime_part("1", "text", "plain").validate().is_ok());
+        assert!(mime_part("1.2", "text", "plain").validate().is_ok());
+        assert!(mime_part("1..2", "text", "plain").validate().is_err());
+        assert!(mime_part("1.a", "text", "plain").validate().is_err());
+        assert!(mime_part("1", "text/plain", "plain").validate().is_err());
+        assert!(mime_part("1", "", "plain").validate().is_err());
+        assert!(mime_part("1", "text", "plain text").validate().is_err());
+    }
+
+    #[test]
+    fn mime_structure_finds_nested_parts() {
+        let root = MimePart {
+            section: String::new(),
+            media_type: "multipart".to_string(),
+            media_subtype: "mixed".to_string(),
+            encoding: None,
+            size: None,
+            children: vec![
+                mime_part("1", "text", "plain"),
+                MimePart {
+                    section: "2".to_string(),
+                    media_type: "multipart".to_string(),
+                    media_subtype: "alternative".to_string(),
+                    encoding: None,
+                    size: None,
+                    children: vec![mime_part("2.1", "text", "html")],
+                },
+            ],
+        };
+
+        let structure = MimeStructure::new(root).unwrap();
+        assert_eq!(structure.root().media_type, "multipart");
+        assert_eq!(structure.find("2.1").unwrap().media_subtype, "html");
+        assert!(structure.find("9").is_none());
+    }
+
+    #[test]
+    fn mime_structure_rejects_duplicate_sections() {
+        let root = MimePart {
+            section: String::new(),
+            media_type: "multipart".to_string(),
+            media_subtype: "mixed".to_string(),
+            encoding: None,
+            size: None,
+            children: vec![
+                mime_part("1", "text", "plain"),
+                mime_part("1", "text", "html"),
+            ],
+        };
+        assert!(MimeStructure::new(root).is_err());
+    }
+
+    #[test]
+    fn mime_structure_rejects_child_outside_parent() {
+        let root = MimePart {
+            section: String::new(),
+            media_type: "multipart".to_string(),
+            media_subtype: "mixed".to_string(),
+            encoding: None,
+            size: None,
+            children: vec![MimePart {
+                section: "1".to_string(),
+                media_type: "multipart".to_string(),
+                media_subtype: "mixed".to_string(),
+                encoding: None,
+                size: None,
+                children: vec![mime_part("2.1", "text", "plain")],
+            }],
+        };
+        assert!(MimeStructure::new(root).is_err());
+    }
+
+    #[test]
+    fn mime_structure_requires_empty_root_section() {
+        assert!(MimeStructure::new(mime_part("1", "text", "plain")).is_err());
     }
 }
