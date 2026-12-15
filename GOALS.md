@@ -62,12 +62,12 @@ _Last updated: 2026-12-15._
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
-| 11. Offline modifications | 0 | 0 | 5 | 0 |
+| 11. Offline modifications | 4 | 1 | 0 | 0 |
 | 12. Reliability and recovery | 0 | 0 | 6 | 0 |
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **55** | **15** | **24** | **2** |
+| **Total** | **59** | **16** | **19** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1847,56 +1847,77 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
 
 These goals follow the initial offline-read milestone. The architecture must accommodate them from the beginning, but they are not required before reliable offline reading.
 
-### G70 — Implement persistent operation queue ⬜
+### G70 — Implement persistent operation queue ✅
 
-Persist local mailbox modifications that must eventually be applied upstream.
+**Implementation evidence (2026-12-15, Milestone 11):**
+- The existing `pending_operations` table now stores `set_flags`, `expunge`,
+  `copy`, and `move` operations alongside `download_body`.
+- `Database::enqueue_mailbox_operation` assigns the database row ID as the
+  unique operation identity and stores type, target mailbox/message, JSON
+  parameters, status, retry count, and last error.
+- `Database::pending_mailbox_operations` returns pending, retry, and
+  in-progress modifications; `set_mailbox_operation_status` implements
+  completed, retry, conflict, and failed states.
+- Tests: `database::operations_tests::queued_operation_survives_database_reopen`
+  and `conflict_and_retry_states_are_persistent`.
 
-**Operations:**
-- Flag changes.
-- Deletions.
-- Moves.
-- Copies.
-- Expunge.
+### G71 — Implement offline flag modifications ✅
 
-**Acceptance criteria:**
-- Operations survive process restarts.
-- Each operation has a unique identity and status.
+**Implementation evidence:**
+- IMAP `STORE`, `UID STORE`, and silent variants update local flags immediately
+  through `LocalBackend::update_flags`.
+- Each change queues a `set_flags` operation containing the UID, mode, new
+  flags, and the base flags observed before the edit.
+- `sync_account` replays queued operations before pulling upstream state and
+  skips upstream flag updates for UIDs with pending local changes.
+- Test: `server::tests::client_can_modify_flags_copy_move_and_expunge` verifies
+  STORE and subsequent UID FETCH.
 
-### G71 — Implement offline flag modifications ⬜
+### G72 — Implement offline delete and move operations ✅
 
-Allow local flag changes when upstream is unavailable.
+**Implementation evidence:**
+- `EXPUNGE`, `UID EXPUNGE`, `COPY`, `UID COPY`, `MOVE`, and `UID MOVE` are
+  implemented by the front-facing server.
+- Deletion removes local metadata and stored content and queues an `expunge`
+  operation. Copy and move create destination metadata (and copy stored content
+  when available) using provisional local UIDs, then queue `copy` or `move`.
+- Move removes the source row and content after the destination copy succeeds.
+- Test: `server::tests::client_can_modify_flags_copy_move_and_expunge` covers
+  flagging, copy to `work/Archive`, expunge, and move.
+- Limitation: provisional destination UIDs can be replaced by server-assigned
+  UIDs during the next upstream synchronization.
 
-**Acceptance criteria:**
-- Changes are immediately reflected in local state.
-- Pending upstream operations are recorded.
-- Changes are synchronized when online.
+### G73 — Implement operation replay and retry ✅
 
-### G72 — Implement offline delete and move operations ⬜
+**Implementation evidence:**
+- `src/sync/operations.rs` replays operations in creation order before each
+  account synchronization.
+- Flag, copy, expunge, and move operations are applied through
+  `OperationApplier`; the concrete adapter uses `ImapUpstream` `UID STORE`,
+  `UID COPY`, and `UID EXPUNGE`.
+- Successful operations become `completed`. Network and protocol failures
+  become `retry` with an incremented retry count. Configuration, validation,
+  and unsupported-operation failures become `failed`.
+- Tests: `sync::operations::tests::flag_operation_is_replayed_and_completed`,
+  `move_replays_copy_store_and_expunge`, and
+  `transient_failure_is_retried_and_remains_queued`.
 
-Support deletion and movement of messages while offline.
+### G74 — Implement conflict detection and resolution 🟡
 
-**Acceptance criteria:**
-- Local state is updated consistently.
-- Pending operations survive restarts.
-- Upstream changes are applied when connectivity returns.
-
-### G73 — Implement operation replay and retry ⬜
-
-Replay queued operations against upstream.
-
-**Acceptance criteria:**
-- Completed operations are not applied repeatedly without justification.
-- Retryable failures are retried.
-- Permanent failures are reported.
-
-### G74 — Implement conflict detection and resolution ⬜
-
-Detect conflicts between pending local changes and upstream changes.
-
-**Acceptance criteria:**
-- Conflicts are not silently discarded.
-- Conflict state is persistent.
-- Resolution behaviour is documented.
+**Implementation evidence:**
+- Before replaying a flag change, the engine fetches the current upstream flags
+  and compares them with the stored base flags, ignoring the transient
+  `\Recent` flag.
+- A mismatch marks the operation `conflict` with a persistent error message
+  and does not overwrite the upstream value.
+- Resolution rule: a conflict is reported and left for operator inspection; the
+  next successful synchronization treats upstream flags as authoritative and
+  clears the local divergent flag state.
+- Test:
+  `sync::operations::tests::changed_upstream_flags_become_a_persistent_conflict`.
+- Limitation: conflict detection currently covers flag changes. Copy and move
+  conflicts are not detected beyond upstream errors; they remain pending for
+  retry.
 
 ---
 

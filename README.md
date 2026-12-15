@@ -18,17 +18,18 @@ persistent metadata and message storage, upstream synchronization and caching,
 and a front-facing IMAP server. A local client can authenticate, list and select
 account-scoped mailboxes, search local metadata, fetch cached headers and
 message content, use UID operations, request IDLE notifications, and retrieve
-selected header fields. A runtime scheduler drives periodic upstream
-synchronization when credentials are available; without credentials the
-listener runs in cache-only mode. Lazy server-side content retrieval and offline
-modifications remain incomplete.
+selected header fields. Local flag changes, copy, move, and expunge are applied
+immediately and queued for upstream replay. A runtime scheduler drives periodic
+upstream synchronization when credentials are available; without credentials
+the listener runs in cache-only mode. Lazy server-side content retrieval and
+APPEND remain incomplete.
 
 | Capability | Status |
 |---|---|
 | Central configuration with validation | 🟡 Partial (CLI flags, TOML accounts file, defaults, validation; full setting set pending) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
-| Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; read-only server adapter implements listing, status, selection, search, and fetch; mutation operations pending) |
+| Protocol-independent mailbox backend interface | ✅ Implemented (listing, status, selection, search, fetch, flag changes, copy, move, expunge, and content publication) |
 | Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
 | Retention and eviction | ✅ Implemented (opt-in content retention and storage limit; metadata preserved) |
@@ -36,10 +37,10 @@ modifications remain incomplete.
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
-| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, IDLE; verified with Mutt, Alpine, and Gnus; lazy cache-miss retrieval and local TLS pending) |
+| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
-| Offline modification queue | ⬜ Not implemented |
+| Offline modification queue | 🟡 Partial (persistent flag/delete/copy/move operations, replay, retry, permanent failures, and flag conflicts; APPEND and broader conflict detection pending) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The

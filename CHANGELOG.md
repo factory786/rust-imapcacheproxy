@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.
+- SQLite FTS5 search index for message metadata and cached body text, with
+  startup recovery and IMAP SEARCH completeness reporting.
+- Background synchronization scheduler with lifecycle-managed shutdown.
+- Offline flag changes, copy, move, and expunge backed by a persistent
+  operation queue, upstream replay, retry states, and flag conflict detection.
 
 ### Changed
 

@@ -3,8 +3,10 @@
 //! The engine owns upstream synchronization and must not depend on client
 //! sessions. The concrete engine is implemented in Milestone 5.
 
+pub mod operations;
 pub mod runtime;
 
+pub use operations::{replay_pending_operations, OperationReplayReport};
 pub use runtime::{epoch_seconds, run_scheduler};
 
 use std::sync::Arc;

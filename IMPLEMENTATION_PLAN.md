@@ -1209,6 +1209,15 @@ and checkpoint layers; connection limits remain a later reliability goal.
 
 **Exit condition:** Supported offline modifications are reliably synchronized upstream.
 
+**Implementation status:** Met for flags, deletion, copy, and move. The
+front-facing server implements `STORE`, `COPY`, `MOVE`, `EXPUNGE`, and their
+UID variants. Local state changes are persisted immediately and queued in
+`pending_operations`. `src/sync/operations.rs` replays queued operations before
+each account synchronization, retries transient failures, records permanent
+failures, and detects flag conflicts against stored base flags. Copy and move
+use provisional local destination UIDs until the next upstream synchronization.
+Conflict detection beyond flag changes remains partial.
+
 ## Milestone 11 — SMTP and Outbox
 
 - Implement local message submission.

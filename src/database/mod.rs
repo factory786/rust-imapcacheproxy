@@ -11,6 +11,8 @@ mod mailboxes;
 mod messages;
 pub mod migrations;
 mod operations;
+#[cfg(test)]
+mod operations_tests;
 mod recovery;
 mod search;
 mod sync_state;
@@ -23,7 +25,7 @@ use sea_orm::{ConnectOptions, Database as SeaDatabase, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
-pub use operations::PendingBodyDownload;
+pub use operations::{MailboxOperation, PendingBodyDownload};
 pub use sync_state::{MailboxSyncCheckpoint, MailboxSyncCursor};
 
 const SQLITE_MAX_CONNECTIONS: u32 = 5;

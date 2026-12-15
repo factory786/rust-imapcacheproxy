@@ -127,6 +127,37 @@ impl Database {
         Ok(mailbox_from_model(model))
     }
 
+    /// Allocate a local UID for an offline copy or move.
+    ///
+    /// This is a provisional local UID. The next upstream synchronization may
+    /// replace the local row with the UID assigned by the server.
+    pub async fn allocate_local_uid(&self, mailbox: &Mailbox) -> Result<u32> {
+        let uidvalidity = mailbox.uidvalidity.ok_or_else(|| {
+            Error::Unavailable(format!(
+                "mailbox {} has not been synchronized",
+                mailbox.remote_name
+            ))
+        })?;
+        let max_uid = self
+            .max_message_uid(mailbox, uidvalidity)
+            .await?
+            .unwrap_or(0);
+        let next = mailbox.uidnext.unwrap_or(1).max(max_uid.saturating_add(1));
+        let id = i64::try_from(mailbox.id.get()).map_err(|_| {
+            Error::InvalidData(format!("mailbox id {} does not fit", mailbox.id.get()))
+        })?;
+        let model = mailbox::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
+        let mut active: mailbox::ActiveModel = model.into();
+        active.uidnext = Set(Some(i64::from(next).saturating_add(1)));
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(next)
+    }
+
     /// Record that synchronization started for a mailbox.
     pub async fn mark_mailbox_sync_started(&self, id: MailboxId) -> Result<()> {
         let mut active = self.mailbox_active_model(id).await?;

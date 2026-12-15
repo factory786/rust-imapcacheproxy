@@ -301,6 +301,7 @@ impl ContentAvailability {
 
 /// IMAP system flags plus arbitrary keywords.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Flags {
     pub seen: bool,
     pub answered: bool,

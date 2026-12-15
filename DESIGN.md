@@ -634,7 +634,23 @@ The operation queue must support safe recovery after a crash.
 
 Operations should be idempotent where possible.
 
-The initial read-only offline milestone may defer implementation of the full queue, but the architecture must include this subsystem.
+**Implementation:** `pending_operations` stores `set_flags`, `expunge`, `copy`,
+and `move` rows with account, mailbox, optional message identity, JSON
+parameters, status, retry count, and last error. `src/server/backend.rs`
+performs the local change and queues the upstream operation in one request.
+`src/sync/operations.rs` replays queued operations before each account
+synchronization.
+
+State transitions are `pending -> in_progress -> completed`, with `retry` for
+transient network or protocol failures, `failed` for permanent validation or
+configuration failures, and `conflict` when upstream flags no longer match the
+base flags recorded by a local flag edit. Flag conflicts are persistent and are
+resolved by treating upstream flags as authoritative on the next successful
+synchronization. Pending flag edits suppress upstream flag overwrites so the
+local change is not silently discarded before replay.
+
+Copy and move operations use provisional local destination UIDs until the next
+upstream synchronization replaces them with server-assigned UIDs.
 
 ---
 

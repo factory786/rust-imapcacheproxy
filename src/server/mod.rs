@@ -183,6 +183,20 @@ mod tests {
             .await
             .unwrap();
 
+        database
+            .upsert_mailbox(
+                account_id,
+                &RemoteMailbox {
+                    remote_name: "Archive".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(8),
+                    uidnext: Some(1),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
         let store: Arc<dyn MessageStore> =
             Arc::new(FilesystemMessageStore::open(dir.join("messages")).unwrap());
         let first_content = b"Subject: hello\r\nFrom: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\n\r\nfirst body\r\n";
@@ -427,6 +441,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_can_modify_flags_copy_move_and_expunge() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+        assert!(client
+            .command("M1", "M1 LOGIN \"alice\" \"secret\"")
+            .await
+            .contains("M1 OK"));
+        assert!(client
+            .command("M2", "M2 SELECT \"work/INBOX\"")
+            .await
+            .contains("M2 OK"));
+
+        let store = client.command("M3", "M3 STORE 1 +FLAGS (\\Flagged)").await;
+        assert!(store.contains("* 1 FETCH"));
+        assert!(store.contains("\\Flagged"));
+        let fetched = client.command("M4", "M4 UID FETCH 101 (FLAGS)").await;
+        assert!(fetched.contains("\\Flagged"));
+
+        assert!(client
+            .command("M5", "M5 COPY 1 \"work/Archive\"")
+            .await
+            .contains("M5 OK"));
+        let archive = client.command("M6", "M6 SELECT \"work/Archive\"").await;
+        assert!(archive.contains("* 1 EXISTS"));
+        assert!(client
+            .command("M7", "M7 SEARCH ALL")
+            .await
+            .contains("* SEARCH 1"));
+
+        assert!(client
+            .command("M8", "M8 SELECT \"work/INBOX\"")
+            .await
+            .contains("* 2 EXISTS"));
+        assert!(client
+            .command("M9", "M9 STORE 1 +FLAGS.SILENT (\\Deleted)")
+            .await
+            .contains("M9 OK"));
+        let expunge = client.command("M10", "M10 EXPUNGE").await;
+        assert!(expunge.contains("* 1 EXPUNGE"));
+        assert!(client
+            .command("M11", "M11 SEARCH ALL")
+            .await
+            .contains("* SEARCH 1"));
+
+        let moved = client.command("M12", "M12 MOVE 1 \"work/Archive\"").await;
+        assert!(moved.contains("* 1 EXPUNGE"));
+        assert!(moved.contains("M12 OK"));
+        assert!(client
+            .command("M13", "M13 SEARCH ALL")
+            .await
+            .contains("* SEARCH"));
+        assert!(client
+            .command("M14", "M14 SELECT \"work/Archive\"")
+            .await
+            .contains("* 2 EXISTS"));
+
+        let mut queued = env
+            .database
+            .pending_mailbox_operations(env.account_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|operation| operation.operation_type)
+            .collect::<Vec<_>>();
+        queued.sort();
+        assert_eq!(queued, vec!["copy", "expunge", "move"]);
+    }
+
+    #[tokio::test]
     async fn authentication_failure_and_read_only_select_are_reported() {
         let env = setup().await;
         let server = start(&env).await;
@@ -480,7 +565,9 @@ mod tests {
             .list_mailboxes(env.account_id)
             .await
             .unwrap()
-            .remove(0);
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
         let missing = env
             .database
             .upsert_message_metadata(
@@ -531,7 +618,9 @@ mod tests {
             .list_mailboxes(env.account_id)
             .await
             .unwrap()
-            .remove(0);
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
         let large_body = "x".repeat(100_000);
         let large_content = format!("Subject: large\r\n\r\n{large_body}");
         let large = env
@@ -643,7 +732,9 @@ mod tests {
             .list_mailboxes(env.account_id)
             .await
             .unwrap()
-            .remove(0);
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
         let third = env
             .database
             .upsert_message_metadata(
