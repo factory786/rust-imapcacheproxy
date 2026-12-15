@@ -1,0 +1,169 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::error::{Error, Result};
+use crate::mailbox::MessageId;
+
+use super::{MessageStore, StorageReference};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Filesystem-backed message store.
+///
+/// Content is written to a temporary file, flushed, then renamed into place so
+/// that an interrupted write is never published as a complete message.
+#[derive(Debug, Clone)]
+pub struct FilesystemMessageStore {
+    root: PathBuf,
+    temp_dir: PathBuf,
+}
+
+impl FilesystemMessageStore {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        let temp_dir = root.join("tmp");
+        fs::create_dir_all(&temp_dir)
+            .map_err(|error| storage_error("create storage directory", &temp_dir, error))?;
+        Ok(Self { root, temp_dir })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn path_for(&self, reference: &StorageReference) -> PathBuf {
+        self.root.join(reference.as_str())
+    }
+}
+
+impl MessageStore for FilesystemMessageStore {
+    fn store(&self, id: MessageId, content: &[u8]) -> Result<StorageReference> {
+        let reference = StorageReference::new(format!("{}.eml", id.get()))?;
+        let final_path = self.path_for(&reference);
+        let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path =
+            self.temp_dir
+                .join(format!("{}.{}.{}.tmp", id.get(), std::process::id(), nonce));
+
+        let result = (|| -> io::Result<()> {
+            let mut file = File::create(&temp_path)?;
+            file.write_all(content)?;
+            file.sync_all()?;
+            fs::rename(&temp_path, &final_path)?;
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(storage_error("store message", &final_path, error));
+        }
+
+        Ok(reference)
+    }
+
+    fn load(&self, reference: &StorageReference) -> Result<Option<Vec<u8>>> {
+        let path = self.path_for(reference);
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error("load message", &path, error)),
+        }
+    }
+
+    fn remove(&self, reference: &StorageReference) -> Result<()> {
+        let path = self.path_for(reference);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(storage_error("remove message", &path, error)),
+        }
+    }
+}
+
+fn storage_error(action: &str, path: &Path, error: io::Error) -> Error {
+    Error::Storage(format!("{action} {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "imapcacheproxy-test-{}-{}",
+                std::process::id(),
+                nonce
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store(dir: &TestDir) -> FilesystemMessageStore {
+        FilesystemMessageStore::open(&dir.0).unwrap()
+    }
+
+    #[test]
+    fn open_creates_storage_and_temp_directories() {
+        let dir = TestDir::new();
+        let root = dir.0.join("nested/messages");
+        let store = FilesystemMessageStore::open(&root).unwrap();
+        assert!(root.is_dir());
+        assert!(root.join("tmp").is_dir());
+        assert_eq!(store.root(), root);
+    }
+
+    #[test]
+    fn store_and_load_preserve_binary_content() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content = b"Subject: test\r\n\r\nbody\0with binary\r\n".to_vec();
+
+        let reference = store.store(MessageId::new(7), &content).unwrap();
+
+        assert_eq!(store.load(&reference).unwrap(), Some(content));
+        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn load_missing_content_returns_none() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = StorageReference::new("missing.eml").unwrap();
+        assert_eq!(store.load(&reference).unwrap(), None);
+    }
+
+    #[test]
+    fn storing_again_replaces_content() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(1), b"first").unwrap();
+        let second = store.store(MessageId::new(1), b"second").unwrap();
+
+        assert_eq!(reference, second);
+        assert_eq!(store.load(&reference).unwrap(), Some(b"second".to_vec()));
+    }
+
+    #[test]
+    fn remove_is_idempotent() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(2), b"body").unwrap();
+
+        store.remove(&reference).unwrap();
+        assert_eq!(store.load(&reference).unwrap(), None);
+        store.remove(&reference).unwrap();
+    }
+}

@@ -25,12 +25,12 @@ It allows a developer or autonomous coding agent to understand the project's pro
 | Document | Responsibility |
 |---|---|
 | `README.md` | Project overview, purpose, setup and usage |
-| `REQUIREMENT.md` | What the project must achieve |
+| `REQUIREMENTS.md` | What the project must achieve |
 | `DESIGN.md` | System architecture and component interactions |
-| `IMPLEMENTATION.md` | Implementation strategy and technology decisions |
+| `IMPLEMENTATION_PLAN.md` | Implementation strategy and technology decisions |
 | `GOALS.md` | Goal register, progress and completion evidence |
 
-`REQUIREMENT.md`, `DESIGN.md`, and `IMPLEMENTATION.md` define the intended system. This document tracks progress toward building it.
+`REQUIREMENTS.md`, `DESIGN.md`, and `IMPLEMENTATION_PLAN.md` define the intended system. This document tracks progress toward building it.
 
 ### Status legend
 
@@ -48,12 +48,14 @@ A goal may only be marked Achieved when there is evidence such as tests, source 
 
 All goals initially start as Not achieved. This is a planning baseline, not a claim that the repository contains no existing implementation.
 
+_Last updated: 2026-12-15._
+
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 0 | 0 | 6 | 0 |
-| 2. IMAP server integration | 0 | 0 | 6 | 0 |
-| 3. Core mailbox and data models | 0 | 0 | 7 | 0 |
-| 4. Database and message storage | 0 | 0 | 7 | 0 |
+| 1. Foundation and architecture | 1 | 3 | 2 | 0 |
+| 2. IMAP server integration | 1 | 1 | 4 | 0 |
+| 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
+| 4. Database and message storage | 0 | 2 | 6 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 0 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -62,24 +64,70 @@ All goals initially start as Not achieved. This is a planning baseline, not a cl
 | 10. Search and indexing | 0 | 0 | 5 | 0 |
 | 11. Offline modifications | 0 | 0 | 5 | 0 |
 | 12. Reliability and recovery | 0 | 0 | 6 | 0 |
-| 13. Security | 0 | 0 | 5 | 0 |
-| 14. Testing and validation | 0 | 0 | 7 | 0 |
-| 15. Future extensions | 0 | 0 | 2 | 2 |
-| **Total** | **0** | **0** | **91** | **2** |
+| 13. Security | 0 | 1 | 4 | 0 |
+| 14. Testing and validation | 0 | 2 | 5 | 0 |
+| 15. Future extensions | 0 | 0 | 0 | 2 |
+| **Total** | **2** | **14** | **76** | **2** |
+
+### Foundation delivery — 2026-12-15
+
+The obsolete transparent TCP proxy implementation was removed. It contradicted
+the architecture in `AGENTS.md` §6 and `DESIGN.md` §1.1. It was replaced with a
+compiling, tested foundation:
+
+- `src/config/` — `Config`, `UpstreamConfig`, `SecurityMode`; loopback-by-default
+  validation, explicit external-listener opt-in, and clear configuration errors.
+- `src/error.rs` — project-owned `Error` type and `Result` alias.
+- `src/mailbox/model.rs` — `Account`, `Mailbox`, `Message`, `MessageIdentity`,
+  `ContentAvailability`, `Flags`, `Envelope`, `SyncState`.
+- `src/mailbox/backend.rs` — protocol-independent `MailboxBackend` trait and a
+  `MessageContent::NotCached` state that distinguishes a cache miss from a
+  missing message.
+- `src/storage/` — `MessageStore` trait and `FilesystemMessageStore` with atomic
+  publication (temporary file, flush, rename) and path-safe `StorageReference`.
+- `src/main.rs` — configuration validation and storage preparation only.
+
+Validation: `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+all pass (25 unit tests at that delivery). The binary does not serve IMAP or
+synchronize upstream yet.
+
+### Milestone 1 delivery — 2026-12-15
+
+Candidate Rust IMAP server crates were verified against the crates.io API and
+their published sources:
+
+- `rusmes-imap` 0.0.1 — BUSL-1.1, transitional release with no code.
+- `elektromail` 0.1.1 — EUPL-1.2 test server with its own storage; no pluggable
+  mailbox backend.
+- `lightmail` — no such crate on crates.io.
+- `stalwart` 0.16.0 — AGPL-3.0-only wrapper around `stalwart-lite`.
+- `imap-codec` 2.0.0-alpha.10 + `imap-types` 2.0.0-alpha.8 + `imap-next` 0.3.4 —
+  MIT OR Apache-2.0, actively maintained, literal-aware, fuzz-tested.
+
+No embeddable server with a pluggable mailbox backend and a compatible license
+was found. The selected foundation is therefore `imap-codec` + `imap-types` +
+`imap-next`; the project owns the session layer and backend adapter. The full
+evaluation and decision are in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and D1.
+
+`tests/imap_codec_smoke.rs` verifies the pinned crate on the project toolchain:
+command decode/encode round trip, UID FETCH decoding, binary-safe literal
+handling in a FETCH response, and rejection of incomplete input. All 4 tests
+pass. Configuration format TOML was also selected (decision D3).
 
 ---
 
 # 1. Foundation and architecture
 
-### G1 — Establish authoritative project documentation ⬜
+### G1 — Establish authoritative project documentation ✅
 
 Maintain the project's documentation as the authoritative source of requirements, architecture, implementation decisions, and progress.
 
 **Requirements:**
 - Maintain `README.md`.
-- Maintain `REQUIREMENT.md`.
+- Maintain `REQUIREMENTS.md`.
 - Maintain `DESIGN.md`.
-- Maintain `IMPLEMENTATION.md`.
+- Maintain `IMPLEMENTATION_PLAN.md`.
 - Maintain `GOALS.md`.
 - Ensure documents do not contradict each other.
 - Ensure newer architectural decisions supersede obsolete decisions.
@@ -89,7 +137,12 @@ Maintain the project's documentation as the authoritative source of requirements
 - Each document has a clearly defined responsibility.
 - Coding agents can understand the intended architecture by reading these documents.
 
-### G2 — Establish modular Rust application architecture ⬜
+**Implementation evidence (2026-12-15):**
+- `README.md` created with overview, project status, build, usage, and documentation map.
+- Stale references reconciled: `REQUIREMENT.md` → `REQUIREMENTS.md` and `IMPLEMENTATION.md` → `IMPLEMENTATION_PLAN.md` in `GOALS.md`, `DESIGN.md`, `REQUIREMENTS.md`, and `IMPLEMENTATION_PLAN.md`.
+- Status summary table corrected to cover all 94 goals.
+
+### G2 — Establish modular Rust application architecture 🟡
 
 Create a modular Rust application with clear subsystem responsibilities.
 
@@ -103,6 +156,11 @@ Create a modular Rust application with clear subsystem responsibilities.
 - Application compiles with the established module boundaries.
 - Internal mailbox models do not depend on the selected IMAP server's internal types.
 - Modules have independently testable responsibilities.
+
+**Implementation evidence (2026-12-15):**
+- `src/lib.rs` exposes `config`, `error`, `mailbox`, and `storage` modules.
+- `src/config/`, `src/error.rs`, `src/mailbox/`, and `src/storage/` implement their documented responsibilities.
+- `imap_server`, `upstream`, `sync`, `search`, `operation`, and `auth` modules are not implemented yet.
 
 ### G3 — Separate client serving from upstream synchronization ⬜
 
@@ -118,7 +176,7 @@ Implement client-facing IMAP handling independently of upstream synchronization.
 - Background synchronization works without connected clients.
 - Clients can access locally available messages without an upstream connection.
 
-### G4 — Establish protocol-independent mailbox backend ⬜
+### G4 — Establish protocol-independent mailbox backend 🟡
 
 Create a project-owned mailbox API.
 
@@ -133,6 +191,11 @@ Create a project-owned mailbox API.
 - The backend can be tested without starting the IMAP server.
 - The backend can be used by both the IMAP adapter and synchronization engine.
 
+**Implementation evidence (2026-12-15):**
+- `MailboxBackend` trait defined in `src/mailbox/backend.rs` with `list_mailboxes`, `mailbox_status`, `message_metadata`, and `message_content`.
+- `MessageContent::NotCached` distinguishes a cache miss from a missing message.
+- No backend implementation or independent backend test exists yet.
+
 ### G5 — Maintain replaceable technology boundaries ⬜
 
 Ensure the selected IMAP server, database, storage engine, and search engine can be replaced without redesigning the entire application.
@@ -143,7 +206,7 @@ Ensure the selected IMAP server, database, storage engine, and search engine can
 - Database-specific dependencies are isolated.
 - Internal interfaces use project-owned data models.
 
-### G6 — Establish configuration-driven behaviour ⬜
+### G6 — Establish configuration-driven behaviour 🟡
 
 Implement centralized configuration with sensible defaults.
 
@@ -166,9 +229,14 @@ Implement centralized configuration with sensible defaults.
 
 ---
 
+**Implementation evidence (2026-12-15):**
+- `Config`, `UpstreamConfig`, and `SecurityMode` in `src/config/settings.rs` with documented defaults.
+- `Config::validate` rejects non-loopback listeners unless explicitly allowed, empty hosts/usernames, zero ports, and empty paths.
+- CLI mapping in `src/main.rs`. A configuration file and the full documented setting set are not implemented yet.
+
 # 2. IMAP server integration
 
-### G7 — Evaluate existing Rust IMAP server implementations ⬜
+### G7 — Evaluate existing Rust IMAP server implementations ✅
 
 Identify a suitable existing Rust IMAP server to provide the front-facing protocol implementation.
 
@@ -196,7 +264,13 @@ Identify a suitable existing Rust IMAP server to provide the front-facing protoc
 - Alternatives and limitations are documented.
 - The chosen candidate has a documented rationale.
 
-### G8 — Prove custom mailbox backend integration ⬜
+**Implementation evidence (2026-12-15):**
+- Candidate metadata and sources verified from crates.io and crate tarballs: `rusmes-imap` 0.0.1 (BUSL-1.1, no code), `elektromail` 0.1.1 (EUPL-1.2 test server), `lightmail` (does not exist), `stalwart` 0.16.0 (AGPL-3.0-only wrapper), `imap-codec` 2.0.0-alpha.10 and `imap-types` 2.0.0-alpha.8 (MIT OR Apache-2.0), `imap-next` 0.3.4 (MIT OR Apache-2.0), `imap-proto` 0.17.0 (MIT OR Apache-2.0 fallback).
+- Evaluation matrix, constraints, and rationale recorded in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and decision D1.
+- Selected foundation: `imap-codec` + `imap-types` + `imap-next`. No suitable embeddable server with a pluggable mailbox backend was found.
+- Verification: `tests/imap_codec_smoke.rs` compiles and passes (4 tests) with the pinned crate.
+
+### G8 — Prove custom mailbox backend integration 🟡
 
 Build a minimal proof of concept using the selected server.
 
@@ -212,6 +286,10 @@ Build a minimal proof of concept using the selected server.
 - The server successfully serves mailbox data from our own implementation.
 - The candidate's own storage backend is not required.
 - The proof of concept is reproducible.
+
+**Implementation evidence (2026-12-15):**
+- Protocol-level integration is verified: `tests/imap_codec_smoke.rs` decodes and re-encodes a CAPABILITY command, decodes UID FETCH, and round-trips a literal FETCH response with the selected `imap-codec` version.
+- The IMAP session layer and a mailbox backend adapter are not implemented yet, so no real IMAP client has connected and no mailbox has been served from the project backend.
 
 ### G9 — Isolate IMAP server integration behind an adapter ⬜
 
@@ -273,7 +351,7 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 
 # 3. Core mailbox and data models
 
-### G13 — Implement account model ⬜
+### G13 — Implement account model 🟡
 
 Represent upstream accounts independently.
 
@@ -288,7 +366,11 @@ Represent upstream accounts independently.
 - Mailboxes can be associated with an account.
 - Internal identifiers are independent of upstream usernames.
 
-### G14 — Implement mailbox model ⬜
+**Implementation evidence (2026-12-15):**
+- `Account` and `AccountId` in `src/mailbox/model.rs`; the internal ID is independent of the upstream username.
+- Persistence and account status are not implemented yet.
+
+### G14 — Implement mailbox model 🟡
 
 Represent remote mailboxes locally.
 
@@ -306,7 +388,11 @@ Represent remote mailboxes locally.
 - Mailbox metadata survives restart.
 - Mailbox identity is scoped to its account.
 
-### G15 — Implement message model ⬜
+**Implementation evidence (2026-12-15):**
+- `Mailbox`, `MailboxId`, `MailboxAttributes`, and `SyncState` in `src/mailbox/model.rs`.
+- Persistence across restart is not implemented yet.
+
+### G15 — Implement message model 🟡
 
 Represent messages independently of IMAP server types.
 
@@ -328,7 +414,12 @@ Represent messages independently of IMAP server types.
 - Message identity remains stable across application restarts.
 - Metadata and actual message content are separate.
 
-### G16 — Implement UID and UIDVALIDITY identity management ⬜
+**Implementation evidence (2026-12-15):**
+- `Message`, `MessageId`, `Envelope`, and `Flags` in `src/mailbox/model.rs`.
+- Metadata and content are separate fields (`headers`, `content`, `storage_reference`).
+- Persistence is not implemented yet.
+
+### G16 — Implement UID and UIDVALIDITY identity management 🟡
 
 Maintain correct upstream message identity.
 
@@ -342,7 +433,13 @@ Maintain correct upstream message identity.
 - Sequence numbers are not used as permanent message identifiers.
 - Reconciliation restores valid mailbox mappings.
 
-### G17 — Implement message availability state model ⬜
+**Implementation evidence (2026-12-15):**
+- `MessageIdentity` in `src/mailbox/model.rs` is scoped to account, mailbox, UIDVALIDITY, and UID.
+- `MessageIdentity::new` rejects zero UIDVALIDITY and zero UID.
+- Tests: `identity_requires_non_zero_uidvalidity_and_uid`, `identity_is_scoped_by_account_mailbox_and_epoch`.
+- Reconciliation after UIDVALIDITY changes is not implemented yet.
+
+### G17 — Implement message availability state model 🟡
 
 Track whether content is available locally.
 
@@ -358,6 +455,11 @@ Track whether content is available locally.
 **Acceptance criteria:**
 - Cache availability is independent of remote message existence.
 - Uncached messages are not reported as nonexistent.
+
+**Implementation evidence (2026-12-15):**
+- `ContentAvailability` in `src/mailbox/model.rs` defines all seven required states and predicates (`is_complete`, `has_headers`, `is_download_in_flight`, `is_evicted`).
+- Test: `content_availability_predicates`.
+- States are not persisted and no download lifecycle is implemented yet.
 
 ### G18 — Implement mailbox session model ⬜
 
@@ -400,7 +502,7 @@ Evaluate and select a suitable embedded database.
 - Deployment simplicity.
 
 **Acceptance criteria:**
-- Selected database is documented in `IMPLEMENTATION.md`.
+- Selected database is documented in `IMPLEMENTATION_PLAN.md`.
 - Database opens and operates reliably.
 - Schema migrations are supported.
 
@@ -419,7 +521,7 @@ Persist:
 - Migrations can be applied safely.
 - Existing data survives upgrades.
 
-### G22 — Implement filesystem message storage ⬜
+### G22 — Implement filesystem message storage 🟡
 
 Implement persistent storage of raw messages.
 
@@ -434,7 +536,13 @@ Implement persistent storage of raw messages.
 - Stored messages can be retrieved after restart.
 - Storage does not depend on remote UIDs as the sole identity.
 
-### G23 — Implement atomic message publication ⬜
+**Implementation evidence (2026-12-15):**
+- `MessageStore` trait in `src/storage/mod.rs`.
+- `FilesystemMessageStore` in `src/storage/filesystem.rs` implements store, load, and remove with path-safe `StorageReference`.
+- Tests: `store_and_load_preserve_binary_content`, `load_missing_content_returns_none`, `storing_again_replaces_content`, `remove_is_idempotent`, `open_creates_storage_and_temp_directories`.
+- Streaming reads and database linkage are not implemented yet.
+
+### G23 — Implement atomic message publication 🟡
 
 Ensure interrupted downloads cannot appear as complete messages.
 
@@ -447,6 +555,11 @@ Ensure interrupted downloads cannot appear as complete messages.
 **Acceptance criteria:**
 - Failed downloads do not appear as complete messages.
 - Crash recovery handles temporary content safely.
+
+**Implementation evidence (2026-12-15):**
+- `FilesystemMessageStore::store` writes to `tmp/`, calls `sync_all`, then renames into place.
+- Test: `store_and_load_preserve_binary_content` also asserts the temporary directory is empty after publication.
+- Database availability update after commit is not implemented yet.
 
 ### G24 — Implement message section retrieval ⬜
 
@@ -761,7 +874,7 @@ Support:
 
 **Acceptance criteria:**
 - Global policy is configurable.
-- Default behaviour follows `REQUIREMENT.md`.
+- Default behaviour follows `REQUIREMENTS.md`.
 - Future per-mailbox overrides can be added without redesigning the cache subsystem.
 
 ---
@@ -1118,12 +1231,17 @@ Provide a documented method for backing up and restoring:
 - Database permissions restrict access.
 - Temporary downloads are protected.
 
-### G84 — Restrict local listener exposure ⬜
+### G84 — Restrict local listener exposure 🟡
 
 **Acceptance criteria:**
 - Default listener binds to loopback.
 - External exposure requires explicit configuration.
 - Local authentication policy is enforced.
+
+**Implementation evidence (2026-12-15):**
+- `Config::validate` rejects non-loopback `local_addr` unless `allow_external_listener` is set.
+- Tests: `external_listener_is_rejected_by_default`, `external_listener_is_allowed_when_explicit`, `defaults_bind_loopback_on_imap_port`.
+- The actual listener and local authentication policy are not implemented yet.
 
 ### G85 — Implement safe diagnostic logging ⬜
 
@@ -1136,11 +1254,15 @@ Provide a documented method for backing up and restoring:
 
 # 14. Testing and validation
 
-### G86 — Establish automated test infrastructure ⬜
+### G86 — Establish automated test infrastructure 🟡
 
 Create unit, integration, and system test infrastructure.
 
-### G87 — Implement mailbox and identity unit tests ⬜
+**Implementation evidence (2026-12-15):**
+- `cargo test` runs 25 unit tests plus 4 protocol integration tests.
+- End-to-end and real-client test infrastructure is not implemented yet.
+
+### G87 — Implement mailbox and identity unit tests 🟡
 
 Test:
 - Mailbox identity.
@@ -1148,6 +1270,10 @@ Test:
 - UIDVALIDITY changes.
 - Message state transitions.
 - Sequence number calculation.
+
+**Implementation evidence (2026-12-15):**
+- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, and sync-state defaults.
+- UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
 
 ### G88 — Implement storage and database tests ⬜
 
@@ -1309,9 +1435,9 @@ When working on this project:
 8. Update goal status and evidence after completing work.
 9. Keep goal IDs stable.
 10. Append new goals rather than renumbering.
-11. Update `IMPLEMENTATION.md` when technology decisions are made.
+11. Update `IMPLEMENTATION_PLAN.md` when technology decisions are made.
 12. Update `DESIGN.md` when architectural decisions change.
-13. Update `REQUIREMENT.md` when functional requirements change.
+13. Update `REQUIREMENTS.md` when functional requirements change.
 14. Do not silently change the project's architectural direction.
 15. Work incrementally and run relevant tests after each meaningful change.
 

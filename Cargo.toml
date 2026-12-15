@@ -2,18 +2,17 @@
 name = "imapcacheproxy"
 version = "0.1.0"
 edition = "2021"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+description = "Persistent, synchronization-based local IMAP mailbox cache"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-tokio-native-tls = "0.3"
-native-tls = "0.2"
-tokio-imap = "0.5"
-imap-proto = "0.15"
-chrono = { version = "0.4", features = ["serde"] }
-futures = "0.3"
-log = "0.4"
-env_logger = "0.10"
 anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+env_logger = "0.10"
+log = "0.4"
+
+[dev-dependencies]
+# Selected in Milestone 1 (G7). Kept as a dev-dependency until the
+# front-facing IMAP server is implemented, so it is verified but not yet
+# wired into the runtime.
+imap-codec = "=2.0.0-alpha.10"

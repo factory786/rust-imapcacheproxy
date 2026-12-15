@@ -1,8 +1,8 @@
 # IMAP Caching Proxy — Implementation Plan
 
-**Document:** `IMPLEMENTATION.md`  
+**Document:** `IMPLEMENTATION_PLAN.md`  
 **Status:** Proposed implementation strategy  
-**Parent documents:** `REQUIREMENT.md`, `DESIGN.md`
+**Parent documents:** `REQUIREMENTS.md`, `DESIGN.md`
 
 ---
 
@@ -26,7 +26,7 @@ This document is also the place to record concrete technology decisions as they 
 
 A technology mentioned as a candidate is not considered selected.
 
-Implementation must follow the architectural decisions established in `REQUIREMENT.md` and `DESIGN.md`.
+Implementation must follow the architectural decisions established in `REQUIREMENTS.md` and `DESIGN.md`.
 
 # 2. Confirmed Implementation Direction
 
@@ -74,96 +74,44 @@ It must be possible to connect its IMAP command handlers to our own persistent m
 
 The selected implementation should ideally be reusable as a Rust library rather than requiring us to run a separate mail server process.
 
-## 3.2 Candidate Evaluation
+## 3.2 Verified candidate evaluation (2026-12-15)
 
-The following are initial candidates for investigation. They are not approved dependencies.
+Candidate data was read from the crates.io API on 2026-12-15. Named candidates
+were checked directly; where a package did not exist, that is recorded. Download
+counts are crates.io totals and are only a rough maturity signal.
 
-### Candidate A: rusmes-imap
+| Candidate | Latest version | License | Downloads | Assessment |
+|---|---:|---|---:|---|
+| `rusmes-imap` | 0.0.1 | BUSL-1.1 | 354 | Reject: 0.0.1 contains no code; the earlier Apache-2.0 release (0.1.2) is yanked; the next release is Business Source License 1.1. |
+| `elektromail` | 0.1.1 | EUPL-1.2 | 2,034 | Reject for embedding: a minimal IMAP/SMTP test server with its own in-memory/SQLite storage and no documented pluggable mailbox backend. Requires Rust 1.93. |
+| `lightmail` | — | — | — | Reject: no crate named `lightmail` exists on crates.io. |
+| `stalwart` | 0.16.0 | AGPL-3.0-only | 237 | Reject: a thin re-export of `stalwart-lite` with SQLite. AGPL-3.0 conflicts with the project's MIT OR Apache-2.0 license, and it is a full mail server rather than a small embeddable IMAP layer. |
+| `imap-codec` | 2.0.0-alpha.10 | MIT OR Apache-2.0 | 1,077,434 | Select as protocol codec: complete IMAP4rev1 parsing and serialization, streaming, literal-aware, fuzz-tested, ships a server example. |
+| `imap-types` | 2.0.0-alpha.8 | MIT OR Apache-2.0 | 1,078,328 | Select with `imap-codec`: misuse-resistant IMAP data types. |
+| `imap-next` | 0.3.4 | MIT OR Apache-2.0 | 126,229 | Select for the session-flow layer: sans-I/O handling of literals, AUTHENTICATE, and IDLE. |
+| `imap-proto` | 0.17.0 | MIT OR Apache-2.0 | 5,616,835 | Fallback codec: lower-level parser used by `async-imap`; less type-safe than `imap-codec`. |
 
-Repository/package:
+Verified source details:
 
-- https://docs.rs/rusmes-imap/
-- https://crates.io/crates/rusmes-imap
+- `rusmes-imap` 0.0.1 `src/lib.rs` contains only a documentation comment, and
+  its README states that the release contains no code.
+- `stalwart` 0.16.0 `src/lib.rs` is `pub use stalwart_lib::*;` and depends on
+  `stalwart-lite` 0.16.0 with the `sqlite` feature.
+- `elektromail` 0.1.1 is a binary/test server using `rusqlite`, `axum`, and
+  `rustls`; its README documents in-memory or SQLite storage and no external
+  mailbox-backend interface.
+- `imap-codec` 2.0.0-alpha.10 ships `examples/server.rs`, which demonstrates
+  command decoding, literal continuation handling, AUTHENTICATE data, and IDLE
+  state transitions.
+- `imap-next` 0.3.4 provides a `Server` state machine for literals,
+  AUTHENTICATE, and IDLE, and re-exports `imap-types`.
 
-Reasons to investigate:
-
-- Rust server implementation using Tokio.
-- Advertises IMAP4rev2 and IMAP4rev1 support.
-- Includes FETCH, SEARCH, STORE, COPY, MOVE, EXPUNGE, and UID commands.
-- Includes IDLE.
-- Includes CONDSTORE and QRESYNC support.
-- Exposes server, session, command, response, and handler modules.
-
-Important concern:
-
-Its dependency list includes companion `rusmes-storage`, `rusmes-auth`, and other RusMES components.
-
-We must inspect whether its handlers can be adapted to an independent mailbox backend without importing or depending heavily on its storage architecture.
-
-Initial assessment: Worth investigating, but backend coupling and project maturity must be evaluated.
-
-### Candidate B: elektromail
-
-Repository/package:
-
-- https://gitlab.com/elektroladen/elektromail
-- https://docs.rs/elektromail/
-
-Reasons to investigate:
-
-- Rust IMAP4rev2 server.
-- SQLite persistence option.
-- Includes an RFC 9051 compliance test harness.
-- Provides an existing server implementation that may be useful for understanding integration and testing.
-
-Important concerns:
-
-- It is described as a minimal server for local development and testing.
-- Its default storage is in-memory.
-- It already has its own SQLite storage implementation.
-- It may not provide the backend abstraction required by this project.
-
-Initial assessment: Useful as a reference and possible prototype, but production suitability and backend extensibility require investigation.
-
-### Candidate C: LightMail
-
-Repository:
-
-- https://github.com/il4mb/lightmail
-
-Reasons to investigate:
-
-- Rust-based asynchronous IMAP server.
-- Has a documented architecture and storage design.
-- Uses separate metadata and message-body storage concepts.
-
-Important concerns:
-
-- Its storage architecture is oriented around its own database and S3 storage.
-- Its protocol implementation may be tightly coupled to its server architecture.
-- Its suitability as an embeddable library must be established.
-
-Initial assessment: Useful for architectural study and possible code reuse evaluation.
-
-### Candidate D: Stalwart Mail Server
-
-Repository:
-
-- https://github.com/stalwartlabs/stalwart
-
-Reasons to investigate:
-
-- Mature, extensive Rust mail-server architecture.
-- Provides IMAP4rev1 and IMAP4rev2 support.
-- Has substantial protocol and storage functionality.
-
-Important concerns:
-
-- It is a complete mail-server platform rather than a small IMAP server library.
-- Its architecture and storage abstractions may be much larger than needed.
-- Embedding only its IMAP server functionality may not be practical.
-
-Initial assessment: Study its architecture, but do not assume it is suitable for direct embedding.
+No named candidate satisfies the critical criteria of an embeddable IMAP server
+with a pluggable mailbox backend and a compatible license. The project therefore
+takes the documented alternative: build the front-facing session layer on
+`imap-codec` and `imap-types`, using `imap-next` for literal, AUTHENTICATE, and
+IDLE flows. This is not a from-scratch wire-protocol implementation; the codec
+owns parsing and serialization.
 
 ## 3.3 Evaluation Criteria
 
@@ -213,6 +161,40 @@ A successful proof of concept is a prerequisite for selecting the server.
 If the candidate cannot support a custom backend cleanly, evaluate another candidate.
 
 Do not begin implementing the complete application around an unverified server API.
+
+## 3.5 Selection decision
+
+**Decision:** Use `imap-codec` 2.0.0-alpha.10, `imap-types` 2.0.0-alpha.8, and
+`imap-next` 0.3.4 as the front-facing protocol foundation.
+
+**Rationale:**
+
+- Dual MIT/Apache-2.0 license matches the project license.
+- Complete IMAP4rev1 grammar with streaming and literal-aware decoding.
+- Misuse-resistant types reduce protocol-construction errors.
+- `imap-next` isolates literal continuation, AUTHENTICATE, and IDLE state.
+- Fuzz-tested and actively maintained.
+- The project retains full control of mailbox, storage, and synchronization
+  architecture, as required by `DESIGN.md` §2.1.2.
+
+**Constraints and risks:**
+
+- `imap-codec` and `imap-types` are currently 2.0 alpha releases. Versions are
+  pinned exactly and must be re-evaluated before a stable release.
+- `imap-next` 0.3.4 declares `imap-codec = "2.0.0-alpha.7"`; Cargo resolves the
+  compatible alpha release. This must be rechecked on upgrade.
+- Only `imap-codec` is currently pinned in `Cargo.toml`, as a dev-dependency,
+  to verify the toolchain. `imap-types` arrives transitively; `imap-next` is
+  added with the session layer.
+- The project must implement the IMAP session layer, command handlers, mailbox
+  adapter, capability management, and unsolicited-response delivery.
+- A protocol proof of concept (G8) is still required before the server is
+  considered validated.
+
+**Verification:** `tests/imap_codec_smoke.rs` decodes and re-encodes a
+CAPABILITY command, decodes UID FETCH, verifies binary-safe literal handling in
+a FETCH response, and confirms that incomplete input is rejected rather than
+truncated. It runs with the pinned crate on the project toolchain.
 
 # 4. Upstream IMAP Client
 
@@ -610,7 +592,7 @@ IDLE notifications should trigger synchronization work, not directly modify clie
 
 Periodic polling must remain available as a fallback.
 
-The default polling interval is five minutes, as established in `REQUIREMENT.md`.
+The default polling interval is five minutes, as established in `REQUIREMENTS.md`.
 
 ## 8.5 Retry Strategy
 
@@ -718,7 +700,9 @@ Conflict resolution rules must be documented before enabling offline writes by d
 
 # 11. Configuration Implementation
 
-Use a configuration file with sensible defaults.
+Use a configuration file with sensible defaults. The selected format is TOML
+(decision D3). Loading is not implemented yet; the current binary accepts CLI
+flags only.
 
 Configuration must support:
 
@@ -988,9 +972,9 @@ Development must proceed in small, verifiable milestones.
 ## Milestone 0 — Repository Preparation
 
 - Establish `README.md`.
-- Establish `REQUIREMENT.md`.
+- Establish `REQUIREMENTS.md`.
 - Establish `DESIGN.md`.
-- Establish `IMPLEMENTATION.md`.
+- Establish `IMPLEMENTATION_PLAN.md`.
 - Remove or isolate obsolete implementation assumptions.
 - Establish the new module boundaries.
 - Ensure the repository is ready for development.
@@ -1130,8 +1114,8 @@ If no candidate satisfies this condition, document the alternatives before decid
 
 Any coding agent working on this repository must follow these rules.
 
-1. Read `README.md`, `REQUIREMENT.md`, `DESIGN.md`, and `IMPLEMENTATION.md` before making architectural changes.
-2. Treat `REQUIREMENT.md` as the authoritative source of functional requirements.
+1. Read `README.md`, `REQUIREMENTS.md`, `DESIGN.md`, and `IMPLEMENTATION_PLAN.md` before making architectural changes.
+2. Treat `REQUIREMENTS.md` as the authoritative source of functional requirements.
 3. Treat `DESIGN.md` as the authoritative source of architecture.
 4. Treat this document as the implementation strategy and technology decision record.
 5. Do not revive obsolete command-interception designs unless explicitly requested.
@@ -1169,17 +1153,92 @@ Date:
 | Decision | Status |
 |---|---|
 | Rust | Selected |
-| Tokio-based asynchronous architecture | Intended; verify existing project compatibility |
-| Existing front-facing Rust IMAP server | Required direction; candidate not selected |
+| Tokio-based asynchronous architecture | Intended; not yet added to the dependency set |
+| Front-facing IMAP protocol foundation | Selected: `imap-codec` + `imap-types` + `imap-next` |
 | Upstream Rust IMAP client | Evaluation required |
 | Database | Not selected |
-| Message storage | Filesystem preferred; final selection pending |
+| Message storage | Selected: filesystem with atomic publication |
 | Search engine | Not selected |
-| Configuration format | Not selected |
+| Configuration format | Selected: TOML; loading not yet implemented |
 | Credential storage | Not selected |
 | SMTP implementation | Deferred |
 
-No candidate crate should be treated as an approved dependency until its evaluation is recorded here.
+## 18.2 Decision records
+
+### D1 — Front-facing IMAP protocol foundation
+
+```text
+Decision:          Front-facing IMAP protocol foundation
+Selected technology: imap-codec, imap-types, imap-next
+Version:           imap-codec 2.0.0-alpha.10, imap-types 2.0.0-alpha.8,
+                   imap-next 0.3.4
+Alternatives:      rusmes-imap 0.0.1, elektromail 0.1.1, stalwart 0.16.0,
+                   imap-proto 0.17.0, a from-scratch protocol implementation
+Reason:            No embeddable Rust IMAP server with a pluggable mailbox
+                   backend and a license compatible with MIT OR Apache-2.0 was
+                   found. imap-codec provides complete, fuzz-tested,
+                   literal-aware IMAP parsing/serialization under a compatible
+                   license, and imap-next isolates the literal, AUTHENTICATE,
+                   and IDLE flows.
+Constraints:       imap-codec and imap-types are 2.0 alpha releases and are
+                   pinned exactly. imap-next 0.3.4 declares imap-codec
+                   2.0.0-alpha.7 and must be rechecked on upgrade. Only
+                   imap-codec is currently in Cargo.toml (dev-dependency);
+                   imap-next is added with the session layer. The project owns
+                   the session layer, command handlers, and backend adapter.
+Known limitations: A full protocol proof of concept (G8) is still pending.
+Date:              2026-12-15
+```
+
+### D2 — Message storage
+
+```text
+Decision:          Persistent message content storage
+Selected technology: Local filesystem
+Version:           std::fs (no external dependency)
+Alternatives:      Embedded object store; database BLOBs
+Reason:            Simple, portable, and streamable. Atomic publication uses a
+                   temporary file, flush, and rename. Content is kept separate
+                   from metadata.
+Constraints:       Storage references are path-safe opaque names. Database
+                   linkage and retention are not implemented yet.
+Known limitations: No streaming read API and no directory-permission hardening
+                   yet.
+Date:              2026-12-15
+```
+
+### D3 — Configuration format
+
+```text
+Decision:          Configuration file format
+Selected technology: TOML
+Version:           Not yet added (expected: toml crate with serde)
+Alternatives:      YAML, JSON, environment variables only
+Reason:            TOML is readable, has stable Rust support, expresses nested
+                   account and policy settings cleanly, and avoids YAML's
+                   implicit typing pitfalls.
+Constraints:       Validation remains explicit and must reject unsafe values.
+                   Secrets must not be written to ordinary configuration logs.
+Known limitations: Configuration file loading is not implemented yet; the
+                   current binary accepts CLI flags only.
+Date:              2026-12-15
+```
+
+### D4 — Rust and async runtime
+
+```text
+Decision:          Implementation language and async runtime
+Selected technology: Rust stable; Tokio intended
+Version:           Rust stable (verified on 1.100.1); Tokio version to be pinned
+                   when networking is added
+Alternatives:      async-std
+Reason:            Tokio is the de-facto standard for async networking in Rust
+                   and is supported by the selected IMAP crates.
+Constraints:       The dependency is not added until a runtime subsystem needs
+                   it, to avoid unused dependencies.
+Known limitations: No runtime subsystem exists yet.
+Date:              2026-12-15
+```
 
 # 19. Final Implementation Direction
 
