@@ -1270,7 +1270,7 @@ Download headers for all discovered messages according to configured policy.
   zero new messages on the second pass.
 - Headers are served from the local database after restart.
 - `cargo test`: 142 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: see feature/G44-header-sync.
 
 ### G45 — Implement recent-message body synchronization ⬜
 
