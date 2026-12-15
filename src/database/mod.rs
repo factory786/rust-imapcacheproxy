@@ -23,7 +23,7 @@ use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
 pub use operations::PendingBodyDownload;
-pub use sync_state::MailboxSyncCursor;
+pub use sync_state::{MailboxSyncCheckpoint, MailboxSyncCursor};
 
 const SQLITE_MAX_CONNECTIONS: u32 = 5;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;

@@ -13,6 +13,16 @@ pub struct MailboxSyncCursor {
     pub highest_modseq: Option<u64>,
 }
 
+/// Full persisted checkpoint for one mailbox.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MailboxSyncCheckpoint {
+    pub cursor: MailboxSyncCursor,
+    pub last_successful_sync: Option<i64>,
+    pub last_attempted_sync: Option<i64>,
+    pub sync_status: Option<String>,
+    pub last_error: Option<String>,
+}
+
 impl Database {
     /// Load the incremental cursor for a mailbox.
     pub async fn load_mailbox_cursor(&self, mailbox: MailboxId) -> Result<MailboxSyncCursor> {
@@ -32,6 +42,37 @@ impl Database {
                 highest_modseq: model
                     .highest_modseq
                     .and_then(|value| u64::try_from(value).ok()),
+            })
+            .unwrap_or_default())
+    }
+
+    /// Load the full persisted checkpoint for a mailbox.
+    pub async fn load_mailbox_checkpoint(
+        &self,
+        mailbox: MailboxId,
+    ) -> Result<MailboxSyncCheckpoint> {
+        let mailbox_id = i64::try_from(mailbox.get()).map_err(|_| {
+            Error::InvalidData(format!("mailbox id {} does not fit", mailbox.get()))
+        })?;
+        let model = sync_state::Entity::find()
+            .filter(sync_state::Column::MailboxId.eq(mailbox_id))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+        Ok(model
+            .map(|model| MailboxSyncCheckpoint {
+                cursor: MailboxSyncCursor {
+                    last_uid_checked: model
+                        .last_uid_checked
+                        .and_then(|value| u32::try_from(value).ok()),
+                    highest_modseq: model
+                        .highest_modseq
+                        .and_then(|value| u64::try_from(value).ok()),
+                },
+                last_successful_sync: model.last_successful_sync,
+                last_attempted_sync: model.last_attempted_sync,
+                sync_status: Some(model.sync_status),
+                last_error: model.last_error,
             })
             .unwrap_or_default())
     }

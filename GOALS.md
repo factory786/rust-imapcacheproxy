@@ -1149,9 +1149,9 @@ Schedule:
 - Tests cover backoff growth and capping, transient recovery, authentication
   short-circuiting, and attempt limits.
 - `cargo test`: 139 unit tests and 4 protocol integration tests pass.
-- Commit: 0a3e1a5.
+- Commit: e147377.
 
-### G41 — Implement synchronization checkpoint persistence ⬜
+### G41 — Implement synchronization checkpoint persistence ✅
 
 Persist:
 - Last successful synchronization.
@@ -1164,6 +1164,21 @@ Persist:
 **Acceptance criteria:**
 - Synchronization resumes after process restart.
 - Checkpoints are only advanced after corresponding operations are safely committed.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- The `sync_state` table persists last successful and attempted timestamps,
+  last UID checked, highest MODSEQ, status, and last error.
+- `Database::load_mailbox_checkpoint` returns the full checkpoint;
+  `MailboxSyncCursor` remains the lightweight cursor used by synchronization.
+- `sync_mailbox` writes the cursor only after metadata, flag, and deletion
+  work has completed, so an interrupted run repeats safely from the prior
+  checkpoint.
+- A restart test closes and reopens the database, verifies the checkpoint,
+  and confirms the next synchronization transfers no duplicate messages.
+- A failed-status test confirms the last successful timestamp is preserved
+  while the error is recorded.
+- `cargo test`: 141 unit tests and 4 protocol integration tests pass.
+- Commit: a603822.
 
 ### G42 — Implement remote deletion reconciliation ⬜
 
