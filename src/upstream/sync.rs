@@ -24,12 +24,28 @@ pub const DEFAULT_BODY_DOWNLOAD_WINDOW: std::time::Duration =
 /// Default timeout for opening an upstream connection.
 pub const DEFAULT_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Body caching policy for proactive downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CachePolicy {
+    Lazy,
+    Recent(std::time::Duration),
+    Background,
+    Full,
+    Hybrid(std::time::Duration),
+}
+
+impl Default for CachePolicy {
+    fn default() -> Self {
+        Self::Hybrid(DEFAULT_BODY_DOWNLOAD_WINDOW)
+    }
+}
+
 /// Shared dependencies for account synchronization.
 pub struct AccountSyncContext<'a> {
     pub database: &'a Database,
     pub store: &'a dyn MessageStore,
     pub batch_size: usize,
-    pub body_download_window: Option<std::time::Duration>,
+    pub cache_policy: CachePolicy,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -38,23 +54,32 @@ impl<'a> AccountSyncContext<'a> {
             database,
             store,
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
-            body_download_window: Some(DEFAULT_BODY_DOWNLOAD_WINDOW),
+            cache_policy: CachePolicy::default(),
         }
     }
 
-    /// Override the recent-message body window. `None` downloads all bodies.
-    pub fn with_body_download_window(mut self, window: Option<std::time::Duration>) -> Self {
-        self.body_download_window = window;
+    pub fn with_cache_policy(mut self, policy: CachePolicy) -> Self {
+        self.cache_policy = policy;
         self
     }
 
+    /// Override the recent-message body window. `None` downloads all bodies.
+    pub fn with_body_download_window(self, window: Option<std::time::Duration>) -> Self {
+        self.with_cache_policy(match window {
+            Some(window) => CachePolicy::Recent(window),
+            None => CachePolicy::Full,
+        })
+    }
+
     fn should_download_body(&self, internal_date: Option<i64>, now: i64) -> bool {
-        match self.body_download_window {
-            None => true,
-            Some(window) => internal_date
-                .map(|date| date >= now - window.as_secs() as i64)
-                .unwrap_or(true),
-        }
+        let window = match self.cache_policy {
+            CachePolicy::Lazy => return false,
+            CachePolicy::Background | CachePolicy::Full => return true,
+            CachePolicy::Recent(window) | CachePolicy::Hybrid(window) => window,
+        };
+        internal_date
+            .map(|date| date >= now - window.as_secs() as i64)
+            .unwrap_or(true)
     }
 }
 
@@ -1026,6 +1051,40 @@ mod tests {
         );
         db.close().await.unwrap();
         custom_db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cache_policy_selects_proactive_body_downloads() {
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let now = 1_000_000_000;
+        let recent = now - 1;
+        let old = now - 91 * 24 * 60 * 60;
+
+        assert!(!AccountSyncContext::new(&db, &store)
+            .with_cache_policy(CachePolicy::Lazy)
+            .should_download_body(Some(recent), now));
+        assert!(AccountSyncContext::new(&db, &store)
+            .with_cache_policy(CachePolicy::Background)
+            .should_download_body(Some(old), now));
+        assert!(AccountSyncContext::new(&db, &store)
+            .with_cache_policy(CachePolicy::Full)
+            .should_download_body(Some(old), now));
+        assert!(AccountSyncContext::new(&db, &store)
+            .with_cache_policy(CachePolicy::Recent(std::time::Duration::from_secs(
+                3650 * 24 * 60 * 60
+            )))
+            .should_download_body(Some(old), now));
+        assert!(!AccountSyncContext::new(&db, &store)
+            .with_cache_policy(CachePolicy::Hybrid(DEFAULT_BODY_DOWNLOAD_WINDOW))
+            .should_download_body(Some(old), now));
+        assert_eq!(
+            CachePolicy::default(),
+            CachePolicy::Hybrid(DEFAULT_BODY_DOWNLOAD_WINDOW)
+        );
+
+        db.close().await.unwrap();
     }
 
     #[tokio::test]
