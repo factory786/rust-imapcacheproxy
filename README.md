@@ -3,9 +3,9 @@
 A persistent, synchronization-based local IMAP mailbox cache written in Rust.
 
 Existing IMAP clients connect to a local IMAP endpoint. The proxy keeps a
-persistent local representation of one or more upstream IMAP mailboxes so that
-previously synchronized mail remains available, including while the upstream
-server is unreachable.
+persistent local representation of one or more upstream IMAP accounts and their
+mailboxes so that previously synchronized mail remains available, including
+while the upstream server is unreachable.
 
 This is **not** a transparent TCP proxy that intercepts and caches individual
 IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
@@ -24,6 +24,7 @@ with an upstream server.
 |---|---|
 | Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; TOML selected, loading not implemented) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; no persistence) |
+| Multiple upstream IMAP accounts | ⬜ Not implemented (required; account-scoped model exists, configuration/persistence pending) |
 | Content availability model | 🟡 Partial (states and predicates; not persisted) |
 | Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
@@ -46,6 +47,10 @@ authentication/TLS/status, message MIME structure, the full mailbox backend
 operation surface, storage section and content-status access, and read-only
 upstream and synchronization boundaries. All are unit-tested; persistence and
 implementations remain future milestones.
+
+Multi-account support is not implemented yet: the account model is
+account-scoped, but configuration, persistence, namespace routing, and
+per-account synchronization are pending.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.
@@ -85,6 +90,10 @@ cargo test
 The current binary validates configuration and prepares the message storage
 directory. It then reports that the runtime subsystems are not implemented yet.
 
+The CLI flags below configure a single transitional upstream account. The
+required target configuration is a TOML file with an `[[accounts]]` array; TOML
+loading is not implemented yet.
+
 ```sh
 cargo run -- \
   --upstream-host imap.example.com \
@@ -105,7 +114,36 @@ cargo run -- \
 | `--storage-path` | `data/messages` | Directory for stored message content |
 
 TOML is the selected configuration file format. Loading is not implemented yet,
-so the current binary accepts CLI flags only.
+so the current binary accepts CLI flags for one account only. Multiple-account
+configuration will use an `[[accounts]]` array; see `REQUIREMENTS.md` §4.3.
+
+### Multiple accounts
+
+Multiple upstream IMAP accounts are required. The target TOML shape is:
+
+```toml
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+port = 993
+username = "alice@work.example"
+auth = "work-credentials"
+tls = "implicit"
+
+[[accounts]]
+name = "personal"
+host = "imap.personal.example"
+port = 993
+username = "alice@personal.example"
+auth = "personal-credentials"
+tls = "implicit"
+```
+
+The exact schema, including credential-reference syntax, is not final. Each
+account will have independent credentials, TLS settings, synchronization
+status, and policy overrides. Local mailboxes will be exposed under an
+account-scoped namespace, initially proposed as `<account>/<remote-mailbox>`.
+This is not implemented yet.
 
 ## Security notes
 
@@ -114,6 +152,8 @@ so the current binary accepts CLI flags only.
 - Upstream TLS is the default transport security mode.
 - Credentials are not part of the current configuration and are never logged.
   Credential storage is a separate, not-yet-decided security boundary.
+- The target design uses independent credentials and TLS settings per upstream
+  account; local client access will be authorized per account.
 - Message content is stored under `--storage-path` and written atomically
   (temporary file, flush, rename) so interrupted downloads are not published as
   complete messages.
