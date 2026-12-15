@@ -17,6 +17,8 @@ pub enum Error {
     Unavailable(String),
     /// A persistent storage operation failed.
     Storage(String),
+    /// The requested operation is not supported by this implementation.
+    Unsupported(String),
 }
 
 impl fmt::Display for Error {
@@ -27,6 +29,7 @@ impl fmt::Display for Error {
             Error::NotFound(message) => write!(f, "not found: {message}"),
             Error::Unavailable(message) => write!(f, "unavailable: {message}"),
             Error::Storage(message) => write!(f, "storage error: {message}"),
+            Error::Unsupported(message) => write!(f, "unsupported: {message}"),
         }
     }
 }
@@ -34,3 +37,15 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_error_reports_context() {
+        let error = Error::Unsupported("MIME section".to_string());
+        assert!(error.to_string().contains("unsupported"));
+        assert!(error.to_string().contains("MIME section"));
+    }
+}
