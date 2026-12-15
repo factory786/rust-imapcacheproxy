@@ -1160,6 +1160,25 @@ cache-miss retrieval, and offline modifications.
 are implemented. `tests/real_clients.rs` verifies Mutt, Alpine, and GNU Emacs
 Gnus against the local listener.
 
+## Milestone 8.1 — Search and Indexing
+
+- Select a local search/indexing solution.
+- Index message metadata and available body text.
+- Translate IMAP SEARCH conditions to local index queries.
+- Represent incomplete local results accurately.
+- Rebuild the index after corruption or interruption.
+
+**Exit condition:** Local searches use a persistent index and can be rebuilt
+from authoritative mailbox data.
+
+**Implementation status:** Met. `src/database/search.rs` uses SQLite FTS5 with
+the trigram tokenizer in the `message_search` table. Metadata and published body
+text are indexed incrementally; eviction and deletion clear indexed body text.
+`Database::ensure_search_index` rebuilds on startup when the index is missing or
+out of sync, and `Database::rebuild_search_index` reconstructs it from stored
+content. The IMAP adapter maps UIDs to sequence numbers and emits
+`* OK [INCOMPLETE]` when local data cannot answer a query completely.
+
 ## Milestone 9 — Background Synchronization
 
 - Implement scheduler.

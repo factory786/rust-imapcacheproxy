@@ -112,6 +112,7 @@ impl Database {
             .map_err(db_error)?
         };
 
+        self.index_message_metadata(&model).await?;
         message_from_model(model, mailbox)
     }
 
@@ -268,6 +269,7 @@ impl Database {
             .exec(self.connection())
             .await
             .map_err(db_error)?;
+        self.delete_message_index(existing.id).await?;
         Ok(Some(message))
     }
 
@@ -291,7 +293,7 @@ impl Database {
     }
 }
 
-fn message_from_model(model: message::Model, mailbox: &Mailbox) -> Result<Message> {
+pub(super) fn message_from_model(model: message::Model, mailbox: &Mailbox) -> Result<Message> {
     let identity = MessageIdentity::new(
         mailbox.account,
         mailbox.id,

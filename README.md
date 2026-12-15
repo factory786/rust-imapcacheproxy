@@ -38,7 +38,7 @@ modifications remain incomplete.
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, IDLE; verified with Mutt, Alpine, and Gnus; lazy cache-miss retrieval and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
-| Search and indexing | 🟡 Partial (IMAP SEARCH over local metadata and cached body content; no separate index) |
+| Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
 | Offline modification queue | ⬜ Not implemented |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that

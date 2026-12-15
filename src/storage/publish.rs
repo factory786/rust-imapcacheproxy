@@ -12,6 +12,7 @@ pub trait ContentStateWriter: Send + Sync {
         &self,
         id: MessageId,
         reference: &StorageReference,
+        content: &[u8],
     ) -> Result<()>;
 }
 
@@ -33,7 +34,9 @@ pub async fn publish_message(
     }
 
     let reference = store.store(id, content)?;
-    state.mark_content_available(id, &reference).await?;
+    state
+        .mark_content_available(id, &reference, content)
+        .await?;
     Ok(reference)
 }
 

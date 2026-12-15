@@ -285,6 +285,10 @@ async fn main() -> Result<()> {
     let recovery = recover_storage(&store, &database)
         .await
         .context("storage recovery failed")?;
+    database
+        .ensure_search_index(&store)
+        .await
+        .context("search index recovery failed")?;
     let policy = RetentionPolicy {
         content_retention: config.retention.content_retention,
         storage_limit_bytes: config.retention.storage_limit_bytes,

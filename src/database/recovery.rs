@@ -3,7 +3,9 @@ use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 
 use crate::error::{Error, Result};
 use crate::mailbox::MessageId;
-use crate::storage::{ContentIndex, MessageContentRecord, StorageReference};
+use crate::storage::{
+    ContentIndex, MessageContentRecord, StorageReference, COMPLETE_CONTENT_STATE,
+};
 
 use super::entities::message;
 use super::{db_error, now_epoch, Database};
@@ -52,6 +54,9 @@ impl ContentIndex for Database {
         active.storage_reference = Set(storage_reference.map(|value| value.as_str().to_string()));
         active.updated_at = Set(now_epoch());
         active.update(self.connection()).await.map_err(db_error)?;
+        if content_state != COMPLETE_CONTENT_STATE {
+            self.clear_message_body(id).await?;
+        }
         Ok(())
     }
 }

@@ -536,31 +536,52 @@ without credentials the local listener continues in cache-only mode.
 
 **Responsibility:** Provide efficient local search.
 
-The index should be derived from mailbox metadata and downloaded message content.
+The index is derived from mailbox metadata and downloaded message content. It
+must never become authoritative for mailbox or message state.
 
-It should index:
+The implementation uses SQLite FTS5 with the `trigram` tokenizer in the
+`message_search` virtual table. The trigram tokenizer preserves IMAP's
+case-insensitive substring semantics and lets SQLite use the FTS index for
+`LIKE '%text%'` predicates.
+
+The index stores:
 
 - Subject.
 - From.
 - To.
 - Cc.
-- Date.
 - Message-ID.
-- Mailbox.
-- Flags.
+- Raw headers.
 - Available message body text.
+
+Mailbox identity, UID, UIDVALIDITY, internal date, size, and flags remain on the
+authoritative `messages` row. Search joins `message_search` to `messages` by the
+message row ID, so flag and date changes do not rewrite text-index rows.
+
+Index maintenance rules:
+
+- Metadata insertion and update refresh the indexed metadata without discarding
+  an already-indexed body.
+- Publishing complete content indexes the body after the header separator.
+- Eviction, deletion, and storage recovery remove body text that is no longer
+  available.
+- Startup compares the index row count with the message count and rebuilds when
+  they differ.
+- `Database::rebuild_search_index` can drop and recreate the index from
+  persistent metadata and stored content without modifying `messages`.
 
 The search engine must communicate result completeness.
 
-For example, if only headers are cached for older messages, a local body search cannot claim that no matching message exists.
+For example, if only headers are cached for older messages, a local body search
+cannot claim that no matching message exists. `SearchResult::complete` is false
+when indexed metadata rows are missing, or when the query needs body text or
+headers that are absent for at least one message in the searched range. The
+IMAP adapter reports this as an untagged `* OK [INCOMPLETE]` response before the
+tagged completion.
 
-The system should distinguish:
-
-- Complete local search results.
-- Potentially incomplete results.
-- Search operations requiring upstream access.
-
-The search implementation must remain replaceable independently of the IMAP server.
+The search implementation remains replaceable independently of the IMAP server
+because the protocol layer depends on the project-owned search API rather than
+on SQLite details.
 
 ---
 

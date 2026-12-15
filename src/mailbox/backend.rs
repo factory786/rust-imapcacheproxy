@@ -139,6 +139,8 @@ pub struct SearchResult {
     pub mailbox: MailboxId,
     pub uidvalidity: u32,
     pub uids: Vec<u32>,
+    /// False when locally missing headers or body text could change the result.
+    pub complete: bool,
 }
 
 /// A requested FETCH item.

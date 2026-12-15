@@ -363,19 +363,18 @@ impl Session {
                 return Ok(());
             }
         };
+        let result = self
+            .backend
+            .search_messages(&snapshot.scoped, snapshot.uidvalidity, &query)
+            .await?;
         let mut results = Vec::new();
-        for (index, message) in snapshot.messages.iter().enumerate() {
-            if let Some(range) = query.uid_range {
-                if !range.contains(message.identity.uid()) {
-                    continue;
-                }
-            }
-            if self.matches(message, &query.filters).await? {
-                results.push(if uid_mode {
-                    message.identity.uid()
-                } else {
-                    index as u32 + 1
-                });
+        for uid in result.uids {
+            if let Some(index) = snapshot
+                .messages
+                .iter()
+                .position(|message| message.identity.uid() == uid)
+            {
+                results.push(if uid_mode { uid } else { index as u32 + 1 });
             }
         }
         let values = results
@@ -384,67 +383,11 @@ impl Session {
             .collect::<Vec<_>>()
             .join(" ");
         write_line(writer, &format!("* SEARCH {values}")).await?;
+        if !result.complete {
+            write_line(writer, "* OK [INCOMPLETE] local search may be incomplete").await?;
+        }
         write_line(writer, &format!("{} OK SEARCH completed", command.tag)).await?;
         Ok(())
-    }
-
-    async fn matches(&self, message: &Message, filters: &[SearchFilter]) -> Result<bool> {
-        for filter in filters {
-            let matched = match filter {
-                SearchFilter::All => true,
-                SearchFilter::Unseen => !message.flags.seen,
-                SearchFilter::Seen => message.flags.seen,
-                SearchFilter::Flagged => message.flags.flagged,
-                SearchFilter::Deleted => message.flags.deleted,
-                SearchFilter::Draft => message.flags.draft,
-                SearchFilter::Answered => message.flags.answered,
-                SearchFilter::Recent => message.flags.recent,
-                SearchFilter::From(value) => {
-                    envelope_contains(message, value, |envelope| &envelope.from)
-                }
-                SearchFilter::To(value) => {
-                    envelope_contains(message, value, |envelope| &envelope.to)
-                }
-                SearchFilter::Cc(value) => {
-                    envelope_contains(message, value, |envelope| &envelope.cc)
-                }
-                SearchFilter::Subject(value) => message
-                    .envelope
-                    .as_ref()
-                    .and_then(|envelope| envelope.subject.as_deref())
-                    .is_some_and(|subject| contains_ignore_case(subject, value)),
-                SearchFilter::Header { name, value } => message
-                    .headers
-                    .as_deref()
-                    .is_some_and(|headers| header_contains(headers, name, value)),
-                SearchFilter::Body(value) => {
-                    let content = self.backend.read_section(message, &MessageSection::Body)?;
-                    match content {
-                        StoredContent::Available(bytes) => {
-                            contains_ignore_case(&String::from_utf8_lossy(&bytes), value)
-                        }
-                        _ => false,
-                    }
-                }
-                SearchFilter::Since(date) => {
-                    message.internal_date.is_some_and(|value| value >= *date)
-                }
-                SearchFilter::Before(date) => {
-                    message.internal_date.is_some_and(|value| value < *date)
-                }
-                SearchFilter::On(date) => message
-                    .internal_date
-                    .is_some_and(|value| value.div_euclid(86_400) == date.div_euclid(86_400)),
-                SearchFilter::Larger(size) => message.size > *size,
-                SearchFilter::Smaller(size) => message.size < *size,
-                SearchFilter::Keyword(keyword) => message.flags.keywords.contains(keyword),
-                SearchFilter::Unkeyword(keyword) => !message.flags.keywords.contains(keyword),
-            };
-            if !matched {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 
     async fn fetch(
@@ -870,35 +813,6 @@ fn parse_search(args: &[String]) -> std::result::Result<SearchQuery, String> {
         filters.push(SearchFilter::All);
     }
     SearchQuery::new(filters, uid_range).map_err(|error| error.to_string())
-}
-
-fn envelope_contains(
-    message: &Message,
-    value: &str,
-    field: impl Fn(&crate::mailbox::Envelope) -> &Vec<String>,
-) -> bool {
-    message.envelope.as_ref().is_some_and(|envelope| {
-        field(envelope)
-            .iter()
-            .any(|entry| contains_ignore_case(entry, value))
-    })
-}
-
-fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    haystack
-        .to_ascii_lowercase()
-        .contains(&needle.to_ascii_lowercase())
-}
-
-fn header_contains(headers: &str, name: &str, value: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    headers.lines().any(|line| {
-        line.split_once(':')
-            .is_some_and(|(header_name, header_value)| {
-                header_name.trim().eq_ignore_ascii_case(&name)
-                    && contains_ignore_case(header_value, value)
-            })
-    })
 }
 
 type HeaderFields = (Vec<String>, bool);
