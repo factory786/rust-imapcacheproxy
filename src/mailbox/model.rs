@@ -30,6 +30,96 @@ id_type!(AccountId);
 id_type!(MailboxId);
 id_type!(MessageId);
 
+/// Opaque reference to credential material.
+///
+/// The reference identifies where a secret is obtained; it never contains the
+/// secret itself. This keeps account records safe to persist and log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthReference(String);
+
+impl AuthReference {
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.trim().is_empty() {
+            return Err(Error::InvalidData(
+                "authentication reference must not be empty".to_string(),
+            ));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(Error::InvalidData(
+                "authentication reference must not contain control characters".to_string(),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Transport security for an upstream account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TlsMode {
+    /// Upgrade a plain connection with STARTTLS.
+    #[default]
+    StartTls,
+    /// Use TLS from the first byte (typically port 993).
+    Implicit,
+    /// Unencrypted connection. Requires explicit opt-in in `TlsConfig`.
+    Plaintext,
+}
+
+/// TLS settings for an upstream account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsConfig {
+    pub mode: TlsMode,
+    /// Optional SNI/verification name when it differs from the connection host.
+    pub server_name: Option<String>,
+    /// Required to select `TlsMode::Plaintext`.
+    pub allow_plaintext: bool,
+}
+
+impl TlsConfig {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(server_name) = &self.server_name {
+            if server_name.trim().is_empty() {
+                return Err(Error::InvalidData(
+                    "TLS server name must not be empty".to_string(),
+                ));
+            }
+            if server_name.chars().any(char::is_whitespace) {
+                return Err(Error::InvalidData(
+                    "TLS server name must not contain whitespace".to_string(),
+                ));
+            }
+        }
+        if self.mode == TlsMode::Plaintext && !self.allow_plaintext {
+            return Err(Error::InvalidData(
+                "plaintext upstream connections require allow_plaintext".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Runtime status of an upstream account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccountStatus {
+    #[default]
+    Unknown,
+    Active,
+    Disabled,
+    AuthenticationFailed,
+    Unreachable,
+}
+
+impl AccountStatus {
+    pub const fn is_usable(self) -> bool {
+        matches!(self, AccountStatus::Active)
+    }
+}
+
 /// A configured upstream account.
 ///
 /// The internal identifier is independent of the upstream username so that
@@ -41,6 +131,63 @@ pub struct Account {
     pub upstream_host: String,
     pub upstream_port: u16,
     pub username: String,
+    pub auth: AuthReference,
+    pub tls: TlsConfig,
+    pub status: AccountStatus,
+}
+
+impl Account {
+    pub fn new(
+        id: AccountId,
+        name: impl Into<String>,
+        upstream_host: impl Into<String>,
+        upstream_port: u16,
+        username: impl Into<String>,
+        auth: AuthReference,
+        tls: TlsConfig,
+    ) -> Result<Self> {
+        let account = Self {
+            id,
+            name: name.into(),
+            upstream_host: upstream_host.into(),
+            upstream_port,
+            username: username.into(),
+            auth,
+            tls,
+            status: AccountStatus::Unknown,
+        };
+        account.validate()?;
+        Ok(account)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(Error::InvalidData(
+                "account name must not be empty".to_string(),
+            ));
+        }
+        if self.upstream_host.trim().is_empty() {
+            return Err(Error::InvalidData(
+                "upstream host must not be empty".to_string(),
+            ));
+        }
+        if self.upstream_host.chars().any(char::is_whitespace) {
+            return Err(Error::InvalidData(
+                "upstream host must not contain whitespace".to_string(),
+            ));
+        }
+        if self.upstream_port == 0 {
+            return Err(Error::InvalidData(
+                "upstream port must not be zero".to_string(),
+            ));
+        }
+        if self.username.trim().is_empty() {
+            return Err(Error::InvalidData(
+                "upstream username must not be empty".to_string(),
+            ));
+        }
+        self.tls.validate()
+    }
 }
 
 /// Stable message identity: `Account + Mailbox + UIDVALIDITY + UID`.
@@ -343,5 +490,118 @@ mod tests {
         let state = SyncState::default();
         assert_eq!(state.status, SyncStatus::NeverSynced);
         assert!(state.last_successful.is_none());
+    }
+
+    #[test]
+    fn auth_reference_rejects_empty_or_control_values() {
+        assert!(AuthReference::new("").is_err());
+        assert!(AuthReference::new("   ").is_err());
+        assert!(AuthReference::new("keyring\nentry").is_err());
+        assert_eq!(
+            AuthReference::new("keyring:imap").unwrap().as_str(),
+            "keyring:imap"
+        );
+    }
+
+    #[test]
+    fn tls_config_rejects_plaintext_without_opt_in() {
+        let config = TlsConfig {
+            mode: TlsMode::Plaintext,
+            ..TlsConfig::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = TlsConfig {
+            mode: TlsMode::Plaintext,
+            allow_plaintext: true,
+            ..TlsConfig::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn tls_config_rejects_blank_server_name() {
+        let config = TlsConfig {
+            server_name: Some("  ".to_string()),
+            ..TlsConfig::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn account_status_defaults_to_unknown() {
+        assert_eq!(AccountStatus::default(), AccountStatus::Unknown);
+        assert!(!AccountStatus::default().is_usable());
+        assert!(AccountStatus::Active.is_usable());
+    }
+
+    #[test]
+    fn account_new_validates_connection_fields() {
+        let auth = AuthReference::new("keyring:imap").unwrap();
+        let tls = TlsConfig::default();
+
+        assert!(Account::new(
+            AccountId::new(1),
+            "",
+            "imap.example.com",
+            993,
+            "user",
+            auth.clone(),
+            tls.clone()
+        )
+        .is_err());
+        assert!(Account::new(
+            AccountId::new(1),
+            "primary",
+            "",
+            993,
+            "user",
+            auth.clone(),
+            tls.clone()
+        )
+        .is_err());
+        assert!(Account::new(
+            AccountId::new(1),
+            "primary",
+            "imap example.com",
+            993,
+            "user",
+            auth.clone(),
+            tls.clone()
+        )
+        .is_err());
+        assert!(Account::new(
+            AccountId::new(1),
+            "primary",
+            "imap.example.com",
+            0,
+            "user",
+            auth.clone(),
+            tls.clone()
+        )
+        .is_err());
+        assert!(Account::new(
+            AccountId::new(1),
+            "primary",
+            "imap.example.com",
+            993,
+            "",
+            auth.clone(),
+            tls.clone()
+        )
+        .is_err());
+
+        let account = Account::new(
+            AccountId::new(1),
+            "primary",
+            "imap.example.com",
+            993,
+            "user",
+            auth,
+            tls,
+        )
+        .unwrap();
+        assert_eq!(account.id, AccountId::new(1));
+        assert_eq!(account.status, AccountStatus::Unknown);
     }
 }

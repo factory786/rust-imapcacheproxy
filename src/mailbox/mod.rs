@@ -3,6 +3,7 @@ mod model;
 
 pub use backend::{MailboxBackend, MailboxStatus, MessageContent};
 pub use model::{
-    Account, AccountId, ContentAvailability, Envelope, Flags, Mailbox, MailboxAttributes,
-    MailboxId, Message, MessageId, MessageIdentity, SyncState, SyncStatus,
+    Account, AccountId, AccountStatus, AuthReference, ContentAvailability, Envelope, Flags,
+    Mailbox, MailboxAttributes, MailboxId, Message, MessageId, MessageIdentity, SyncState,
+    SyncStatus, TlsConfig, TlsMode,
 };
