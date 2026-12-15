@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 5 | 0 | 4 | 0 |
+| 4. Database and message storage | 6 | 0 | 3 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **8** | **12** | **75** | **2** |
+| **Total** | **9** | **12** | **74** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -633,7 +633,7 @@ Implement persistent storage of raw messages.
 - `MessageStore` trait in `src/storage/mod.rs`.
 - `FilesystemMessageStore` in `src/storage/filesystem.rs` implements store, load, and remove with path-safe `StorageReference`.
 - Tests: `store_and_load_preserve_binary_content`, `load_missing_content_returns_none`, `storing_again_replaces_content`, `remove_is_idempotent`, `open_creates_storage_and_temp_directories`, `read_section_full_returns_stored_content`, `read_section_reports_unsupported_sections`, `read_section_missing_full_returns_not_cached`, `content_status_reports_complete_and_missing`.
-- `content_status` reports `Complete`/`Missing` from filesystem metadata; header, body, and MIME-part extraction are not implemented yet.
+- `content_status` reports `Complete`/`Missing` from filesystem metadata; header, body, and MIME-part extraction are added by G24.
 - `MessageStore::open` provides a streaming `Read` reader; `FilesystemMessageStore` returns a buffered file reader.
 - Tests: `open_streams_large_message_in_chunks` (1 MiB read in 8 KiB chunks), `open_missing_content_returns_none`, `stored_message_survives_store_reopen`.
 - Database linkage is provided by G23: `publish_message` updates content availability after filesystem publication.
@@ -663,9 +663,9 @@ Ensure interrupted downloads cannot appear as complete messages.
 - `Database` implements `ContentStateWriter`, updating `content_state = complete` and `storage_reference` only after publication succeeds.
 - Tests: `store_rejects_empty_content`, `open_removes_stale_temporary_files`, `publish_updates_database_after_store`, `publish_missing_message_returns_not_found`, `publish_rejects_empty_content`.
 - Full content validation beyond non-empty content and orphaned published-file recovery remain G25.
-- Commit: pending merge.
+- Commit: `9fce692` (merge of G23 atomic publication).
 
-### G24 — Implement message section retrieval ⬜
+### G24 — Implement message section retrieval ✅
 
 Support retrieval of:
 
@@ -679,6 +679,16 @@ Support retrieval of:
 **Acceptance criteria:**
 - Requested sections can be retrieved without requiring unnecessary full-message materialization.
 - Message content remains binary-safe.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `FilesystemMessageStore::read_section` supports full messages, headers, body, and MIME parts.
+- Header and body retrieval stream from the stored file; headers stop at the header/body separator without materializing the body.
+- `mailparse` 0.19 parses MIME parts; attachments are retrievable through their MIME section identifier, and raw encoded body bytes are preserved.
+- `MessageStore::read_range` and the filesystem implementation provide efficient byte-range reads.
+- Tests: `read_section_headers_and_body`, `read_section_mime_parts`, `read_range_returns_requested_bytes`.
+- IMAP `BODY[section]` and `BODY[]<offset.length>` command wiring remains in the front-facing server milestone.
+- MIME-part retrieval materializes the full message for parsing; header/body retrieval does not.
+- Commit: pending merge.
 
 ### G25 — Implement storage recovery ⬜
 
@@ -742,7 +752,7 @@ Define the storage boundary for retrieving message content by section.
 - `FilesystemMessageStore` implements `content_status` with filesystem metadata and inherits the default section behavior.
 - `Error::Unsupported` added for explicit unsupported operations.
 - Tests: `read_section_full_returns_stored_content`, `read_section_reports_unsupported_sections`, `read_section_missing_full_returns_not_cached`, `content_status_reports_complete_and_missing`, `unsupported_error_reports_context`.
-- Header, body, and MIME-part extraction remain unsupported until MIME parsing is implemented.
+- Header, body, and MIME-part extraction are implemented by G24.
 - Commit: `abd0562` (merge of `feature/G95-storage-interface`).
 
 ---
@@ -1421,7 +1431,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 71 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 73 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡

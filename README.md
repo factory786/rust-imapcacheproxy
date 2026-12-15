@@ -27,7 +27,7 @@ with an upstream server.
 | Multiple upstream IMAP accounts | ⬜ Not implemented (required; account-scoped model exists, configuration/persistence pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
 | Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
-| Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
+| Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, header/body/MIME sections, byte ranges; IMAP wiring pending) |
 | Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
 | IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
 | Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check; repositories pending) |
