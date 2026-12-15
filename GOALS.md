@@ -1,0 +1,1355 @@
+# imapcacheproxy — Goals and Status
+
+**Document type:** Canonical goal register and implementation status  
+**Project:** imapcacheproxy  
+**Status:** Initial goal register
+
+This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
+
+It allows a developer or autonomous coding agent to understand the project's progress without having to reconstruct its history from previous conversations or inspect every source file.
+
+## How to use this file
+
+- **Before starting work:** Read this file and identify the goals that remain incomplete.
+- **When adding a goal:** Assign a stable ID (`G<n>`). Never renumber existing goals.
+- **When completing a goal:** Update its status and provide implementation evidence.
+- **When partially completing a goal:** Mark it Partial and explain what remains.
+- **When changing architecture:** Update the relevant requirements/design documents and affected goals.
+- **When discovering additional requirements:** Append new goals in the appropriate section.
+- **When reopening an achieved goal:** Explain why it has been reopened.
+- Do not implement an already achieved goal again unless explicitly required.
+- Do not mark a goal achieved merely because its code exists. Its acceptance criteria must be verified.
+
+### Document responsibilities
+
+| Document | Responsibility |
+|---|---|
+| `README.md` | Project overview, purpose, setup and usage |
+| `REQUIREMENT.md` | What the project must achieve |
+| `DESIGN.md` | System architecture and component interactions |
+| `IMPLEMENTATION.md` | Implementation strategy and technology decisions |
+| `GOALS.md` | Goal register, progress and completion evidence |
+
+`REQUIREMENT.md`, `DESIGN.md`, and `IMPLEMENTATION.md` define the intended system. This document tracks progress toward building it.
+
+### Status legend
+
+| Marker | Meaning |
+|---|---|
+| ✅ Achieved | Implemented and verified against acceptance criteria. |
+| 🟡 Partial | Some functionality implemented, but acceptance criteria are not fully satisfied. |
+| ⬜ Not achieved | Planned but not yet implemented or verified. |
+| 🔴 Blocked | Cannot proceed because of an unresolved dependency or decision. |
+| ⏸ Deferred | Intentionally postponed to a later development phase. |
+
+A goal may only be marked Achieved when there is evidence such as tests, source files, successful commands, or documented manual verification.
+
+## Status summary
+
+All goals initially start as Not achieved. This is a planning baseline, not a claim that the repository contains no existing implementation.
+
+| Area | Achieved | Partial | Not achieved | Deferred |
+|---|---:|---:|---:|---:|
+| 1. Foundation and architecture | 0 | 0 | 6 | 0 |
+| 2. IMAP server integration | 0 | 0 | 6 | 0 |
+| 3. Core mailbox and data models | 0 | 0 | 7 | 0 |
+| 4. Database and message storage | 0 | 0 | 7 | 0 |
+| 5. Upstream connectivity | 0 | 0 | 6 | 0 |
+| 6. Synchronization engine | 0 | 0 | 9 | 0 |
+| 7. Caching and download policy | 0 | 0 | 7 | 0 |
+| 8. Client-facing IMAP functionality | 0 | 0 | 8 | 0 |
+| 9. Offline operation | 0 | 0 | 7 | 0 |
+| 10. Search and indexing | 0 | 0 | 5 | 0 |
+| 11. Offline modifications | 0 | 0 | 5 | 0 |
+| 12. Reliability and recovery | 0 | 0 | 6 | 0 |
+| 13. Security | 0 | 0 | 5 | 0 |
+| 14. Testing and validation | 0 | 0 | 7 | 0 |
+| 15. Future extensions | 0 | 0 | 2 | 2 |
+| **Total** | **0** | **0** | **91** | **2** |
+
+---
+
+# 1. Foundation and architecture
+
+### G1 — Establish authoritative project documentation ⬜
+
+Maintain the project's documentation as the authoritative source of requirements, architecture, implementation decisions, and progress.
+
+**Requirements:**
+- Maintain `README.md`.
+- Maintain `REQUIREMENT.md`.
+- Maintain `DESIGN.md`.
+- Maintain `IMPLEMENTATION.md`.
+- Maintain `GOALS.md`.
+- Ensure documents do not contradict each other.
+- Ensure newer architectural decisions supersede obsolete decisions.
+
+**Acceptance criteria:**
+- All five documents exist.
+- Each document has a clearly defined responsibility.
+- Coding agents can understand the intended architecture by reading these documents.
+
+### G2 — Establish modular Rust application architecture ⬜
+
+Create a modular Rust application with clear subsystem responsibilities.
+
+**Requirements:**
+- Separate IMAP server integration, mailbox, database, storage, upstream, synchronization, search, authentication, and configuration.
+- Maintain clear dependency direction.
+- Avoid circular dependencies.
+- Keep protocol-specific types out of internal mailbox models.
+
+**Acceptance criteria:**
+- Application compiles with the established module boundaries.
+- Internal mailbox models do not depend on the selected IMAP server's internal types.
+- Modules have independently testable responsibilities.
+
+### G3 — Separate client serving from upstream synchronization ⬜
+
+Implement client-facing IMAP handling independently of upstream synchronization.
+
+**Requirements:**
+- Client requests must be served through the local mailbox backend.
+- Synchronization must run independently of client connections.
+- Client sessions must not own the synchronization lifecycle.
+- Upstream failures must not terminate the local IMAP service.
+
+**Acceptance criteria:**
+- Background synchronization works without connected clients.
+- Clients can access locally available messages without an upstream connection.
+
+### G4 — Establish protocol-independent mailbox backend ⬜
+
+Create a project-owned mailbox API.
+
+**Requirements:**
+- Provide mailbox listing and selection.
+- Provide message searching and retrieval.
+- Provide metadata and flags operations.
+- Provide message modification operations.
+- Provide explicit content availability information.
+
+**Acceptance criteria:**
+- The backend can be tested without starting the IMAP server.
+- The backend can be used by both the IMAP adapter and synchronization engine.
+
+### G5 — Maintain replaceable technology boundaries ⬜
+
+Ensure the selected IMAP server, database, storage engine, and search engine can be replaced without redesigning the entire application.
+
+**Acceptance criteria:**
+- Protocol-specific dependencies are isolated.
+- Storage-specific dependencies are isolated.
+- Database-specific dependencies are isolated.
+- Internal interfaces use project-owned data models.
+
+### G6 — Establish configuration-driven behaviour ⬜
+
+Implement centralized configuration with sensible defaults.
+
+**Requirements:**
+- Local IMAP listener.
+- Upstream account settings.
+- TLS configuration.
+- Database and storage paths.
+- Synchronization intervals.
+- Download policy.
+- Retention policy.
+- Connection limits.
+- Logging.
+
+**Acceptance criteria:**
+- Application starts with valid default configuration.
+- Configuration can override defaults.
+- Invalid settings produce clear errors.
+- Secrets are not exposed in logs.
+
+---
+
+# 2. IMAP server integration
+
+### G7 — Evaluate existing Rust IMAP server implementations ⬜
+
+Identify a suitable existing Rust IMAP server to provide the front-facing protocol implementation.
+
+**Candidates to investigate:**
+- rusmes-imap
+- elektromail
+- LightMail
+- Stalwart
+- Other suitable Rust implementations discovered during evaluation.
+
+**Evaluation criteria:**
+- Library or embedding support.
+- Custom mailbox backend support.
+- Custom message storage support.
+- IMAP command coverage.
+- Correct literal handling.
+- UID and UIDVALIDITY support.
+- FETCH and SEARCH functionality.
+- IDLE support.
+- Async Rust compatibility.
+- License and maintenance status.
+
+**Acceptance criteria:**
+- At least one candidate is evaluated in detail.
+- Alternatives and limitations are documented.
+- The chosen candidate has a documented rationale.
+
+### G8 — Prove custom mailbox backend integration ⬜
+
+Build a minimal proof of concept using the selected server.
+
+**Requirements:**
+- Start the server.
+- Connect using an external IMAP client.
+- Authenticate.
+- List a mailbox provided by our own backend.
+- Select the mailbox.
+- Fetch a locally stored message.
+
+**Acceptance criteria:**
+- The server successfully serves mailbox data from our own implementation.
+- The candidate's own storage backend is not required.
+- The proof of concept is reproducible.
+
+### G9 — Isolate IMAP server integration behind an adapter ⬜
+
+Implement an adapter between the selected IMAP server and the project-owned mailbox backend.
+
+**Acceptance criteria:**
+- Server-specific types are confined to the adapter.
+- Backend operations use internal project models.
+- Replacing the server implementation does not require redesigning mailbox storage.
+
+### G10 — Implement local client authentication ⬜
+
+Implement authentication for local IMAP clients.
+
+**Requirements:**
+- Define local authentication policy.
+- Separate local client credentials from upstream credentials.
+- Handle authentication failures safely.
+- Support multiple client sessions.
+
+**Acceptance criteria:**
+- Authorized clients can connect.
+- Unauthorized clients cannot access mailbox data.
+- Authentication failures do not expose sensitive information.
+
+### G11 — Implement local IMAP listener ⬜
+
+Expose the front-facing IMAP server using configurable bind address and port.
+
+**Default:**
+- Address: `127.0.0.1`
+- Port: `1143`
+
+**Acceptance criteria:**
+- Server accepts multiple client connections.
+- Server handles client disconnects safely.
+- Upstream disconnection does not terminate the listener.
+
+### G12 — Validate server protocol behaviour ⬜
+
+Verify that the selected server and adapter preserve correct IMAP semantics.
+
+**Requirements:**
+- Tagged and untagged responses.
+- Continuation responses.
+- IMAP literals.
+- UID operations.
+- Sequence numbers.
+- Mailbox selection state.
+- Partial FETCH.
+- IDLE notifications.
+
+**Acceptance criteria:**
+- Integrated protocol tests pass.
+- No incorrect assumptions are made about line-based IMAP framing.
+- Only supported capabilities are advertised.
+
+---
+
+# 3. Core mailbox and data models
+
+### G13 — Implement account model ⬜
+
+Represent upstream accounts independently.
+
+**Requirements:**
+- Account identity.
+- Connection information.
+- Authentication reference.
+- TLS configuration.
+- Account status.
+
+**Acceptance criteria:**
+- Mailboxes can be associated with an account.
+- Internal identifiers are independent of upstream usernames.
+
+### G14 — Implement mailbox model ⬜
+
+Represent remote mailboxes locally.
+
+**Requirements:**
+- Mailbox identity.
+- Account association.
+- Remote mailbox name.
+- Attributes.
+- UIDVALIDITY.
+- UIDNEXT.
+- Highest known MODSEQ.
+- Synchronization status.
+
+**Acceptance criteria:**
+- Mailbox metadata survives restart.
+- Mailbox identity is scoped to its account.
+
+### G15 — Implement message model ⬜
+
+Represent messages independently of IMAP server types.
+
+**Requirements:**
+- Internal message identifier.
+- Mailbox association.
+- UIDVALIDITY.
+- UID.
+- Flags.
+- Internal date.
+- Size.
+- Message-ID.
+- Envelope.
+- Headers.
+- MIME structure.
+- Content availability.
+
+**Acceptance criteria:**
+- Message identity remains stable across application restarts.
+- Metadata and actual message content are separate.
+
+### G16 — Implement UID and UIDVALIDITY identity management ⬜
+
+Maintain correct upstream message identity.
+
+**Identity:**
+
+`Account + Mailbox + UIDVALIDITY + UID`
+
+**Acceptance criteria:**
+- UIDs are not treated as globally unique.
+- UIDVALIDITY changes invalidate old UID mappings.
+- Sequence numbers are not used as permanent message identifiers.
+- Reconciliation restores valid mailbox mappings.
+
+### G17 — Implement message availability state model ⬜
+
+Track whether content is available locally.
+
+**States:**
+- MetadataAvailable
+- HeadersAvailable
+- CompleteMessageAvailable
+- DownloadPending
+- DownloadInProgress
+- DownloadFailed
+- ContentEvicted
+
+**Acceptance criteria:**
+- Cache availability is independent of remote message existence.
+- Uncached messages are not reported as nonexistent.
+
+### G18 — Implement mailbox session model ⬜
+
+Represent client mailbox selection and access state.
+
+**Requirements:**
+- Selected mailbox.
+- Read-only/read-write mode.
+- Message sequence mapping.
+- Current mailbox state.
+- Session-specific selection information.
+
+**Acceptance criteria:**
+- Multiple sessions can access the same mailbox.
+- One client's selected mailbox does not alter another client's session state.
+
+### G19 — Implement mailbox consistency rules ⬜
+
+Maintain consistent metadata and content references.
+
+**Acceptance criteria:**
+- Concurrent operations cannot create duplicate message identities.
+- Metadata does not point to incomplete content as complete.
+- Remote changes are reflected without corrupting local state.
+
+---
+
+# 4. Database and message storage
+
+### G20 — Select and integrate persistent database ⬜
+
+Evaluate and select a suitable embedded database.
+
+**Evaluation criteria:**
+- Transaction support.
+- Crash recovery.
+- Concurrent access.
+- Rust ecosystem.
+- Migration support.
+- Deployment simplicity.
+
+**Acceptance criteria:**
+- Selected database is documented in `IMPLEMENTATION.md`.
+- Database opens and operates reliably.
+- Schema migrations are supported.
+
+### G21 — Implement database schema and migrations ⬜
+
+Persist:
+- Accounts.
+- Mailboxes.
+- Messages.
+- Synchronization checkpoints.
+- Content availability.
+- Pending operations.
+
+**Acceptance criteria:**
+- Schema is versioned.
+- Migrations can be applied safely.
+- Existing data survives upgrades.
+
+### G22 — Implement filesystem message storage ⬜
+
+Implement persistent storage of raw messages.
+
+**Requirements:**
+- Store complete RFC 5322 messages.
+- Use stable internal identifiers.
+- Support streaming reads.
+- Support large messages.
+- Avoid unsafe paths based on remote data.
+
+**Acceptance criteria:**
+- Stored messages can be retrieved after restart.
+- Storage does not depend on remote UIDs as the sole identity.
+
+### G23 — Implement atomic message publication ⬜
+
+Ensure interrupted downloads cannot appear as complete messages.
+
+**Requirements:**
+- Temporary storage.
+- Content validation.
+- Atomic publication.
+- Database availability update after successful commit.
+
+**Acceptance criteria:**
+- Failed downloads do not appear as complete messages.
+- Crash recovery handles temporary content safely.
+
+### G24 — Implement message section retrieval ⬜
+
+Support retrieval of:
+
+- Complete message.
+- Header.
+- Body.
+- MIME section.
+- Attachment.
+- Partial byte ranges where supported.
+
+**Acceptance criteria:**
+- Requested sections can be retrieved without requiring unnecessary full-message materialization.
+- Message content remains binary-safe.
+
+### G25 — Implement storage recovery ⬜
+
+Detect and recover from:
+
+- Incomplete downloads.
+- Orphaned storage objects.
+- Missing message files.
+- Inconsistent database references.
+
+**Acceptance criteria:**
+- Recovery does not silently corrupt metadata.
+- Missing content is marked unavailable rather than fabricated.
+
+### G26 — Implement storage usage reporting ⬜
+
+Report:
+- Total message storage.
+- Number of complete messages.
+- Number of partially cached messages.
+- Available and unavailable content.
+- Storage growth.
+
+### G27 — Implement configurable retention and eviction ⬜
+
+Support configurable retention policies.
+
+**Default:**
+- Metadata retention: indefinite.
+- Downloaded message retention: indefinite.
+- Storage limit: unlimited.
+
+**Acceptance criteria:**
+- Eviction is disabled by default.
+- Configured eviction preserves metadata.
+- Evicted content is distinguishable from content never downloaded.
+
+---
+
+# 5. Upstream connectivity
+
+### G28 — Select Rust IMAP client implementation ⬜
+
+Evaluate existing Rust IMAP client libraries.
+
+**Requirements:**
+- Async operation.
+- TLS.
+- Authentication.
+- UID FETCH.
+- UID SEARCH.
+- IDLE.
+- Partial FETCH.
+- Literal handling.
+- Large-message handling.
+
+**Acceptance criteria:**
+- Candidate selection is documented.
+- Actual crate APIs are verified.
+- The selected library can perform required synchronization operations.
+
+### G29 — Implement upstream connection management ⬜
+
+Implement:
+- TCP connection.
+- TLS establishment.
+- Certificate verification.
+- Connection timeout.
+- Connection lifecycle.
+- Graceful disconnection.
+
+**Acceptance criteria:**
+- Secure connections work.
+- Invalid certificates are rejected.
+- Network errors are reported clearly.
+
+### G30 — Implement upstream authentication ⬜
+
+Support the authentication mechanisms required by selected providers.
+
+**Acceptance criteria:**
+- Credentials are handled securely.
+- Authentication errors are distinguished from network failures.
+- Credentials are not logged.
+
+### G31 — Implement upstream capability discovery ⬜
+
+Discover and record upstream capabilities.
+
+**Acceptance criteria:**
+- Synchronization can choose QRESYNC/CONDSTORE or fallback behaviour.
+- Unsupported commands are not assumed to exist.
+
+### G32 — Implement upstream mailbox discovery ⬜
+
+Discover accessible mailboxes and persist them locally.
+
+**Acceptance criteria:**
+- Mailbox hierarchy and attributes are stored.
+- Changes to mailbox lists can be detected.
+
+### G33 — Implement upstream message retrieval ⬜
+
+Retrieve:
+- Message metadata.
+- Headers.
+- Flags.
+- Complete messages.
+- MIME sections.
+
+**Acceptance criteria:**
+- Large messages are handled safely.
+- Content is stored persistently.
+- Duplicate downloads are avoided.
+
+---
+
+# 6. Synchronization engine
+
+### G34 — Implement initial account synchronization ⬜
+
+Synchronize a newly configured account.
+
+**Requirements:**
+- Connect.
+- Authenticate.
+- Discover capabilities.
+- Discover mailboxes.
+- Discover message UIDs.
+- Download metadata and headers.
+- Schedule body downloads.
+
+**Acceptance criteria:**
+- Local mailbox metadata accurately represents the upstream mailbox.
+- Synchronization progress is persisted.
+
+### G35 — Implement incremental mailbox synchronization ⬜
+
+Detect:
+- New messages.
+- Changed flags.
+- Deleted messages.
+- Mailbox metadata changes.
+
+**Acceptance criteria:**
+- Only necessary information is transferred during normal incremental synchronization.
+- Repeated synchronization does not create duplicate records.
+
+### G36 — Implement QRESYNC/CONDSTORE synchronization ⬜
+
+Use QRESYNC and CONDSTORE when supported.
+
+**Acceptance criteria:**
+- Changed messages and flags can be detected efficiently.
+- Highest known MODSEQ is persisted.
+- Fallback behaviour works when extensions are unavailable.
+
+### G37 — Implement UID-based fallback synchronization ⬜
+
+Provide fallback synchronization using UID-based operations.
+
+**Acceptance criteria:**
+- New messages are discovered.
+- Deletions are detected.
+- Flag changes are reconciled.
+- UIDVALIDITY changes trigger mailbox reconciliation.
+
+### G38 — Implement IDLE-based change detection ⬜
+
+Use upstream IDLE where supported.
+
+**Acceptance criteria:**
+- Remote mailbox changes trigger synchronization.
+- IDLE connection failures are handled.
+- Periodic polling remains available as fallback.
+
+### G39 — Implement synchronization scheduler ⬜
+
+Schedule:
+- Initial synchronization.
+- Periodic synchronization.
+- IDLE-triggered synchronization.
+- Manual synchronization.
+- Body downloads.
+- Full reconciliation.
+
+**Default:**
+- Background polling interval: 5 minutes.
+- Full reconciliation interval: 24 hours.
+
+**Acceptance criteria:**
+- Duplicate jobs are prevented.
+- Metadata synchronization has priority over bulk downloads.
+
+### G40 — Implement reconnect and retry strategy ⬜
+
+**Defaults:**
+- Initial retry: 30 seconds.
+- Maximum retry: 15 minutes.
+- Exponential backoff.
+- Connection timeout: 30 seconds.
+
+**Acceptance criteria:**
+- Transient failures are retried.
+- Authentication failures are reported separately.
+- Synchronization resumes when connectivity returns.
+
+### G41 — Implement synchronization checkpoint persistence ⬜
+
+Persist:
+- Last successful synchronization.
+- Last attempted synchronization.
+- Last UID checked.
+- Highest known MODSEQ.
+- Current synchronization state.
+- Last synchronization error.
+
+**Acceptance criteria:**
+- Synchronization resumes after process restart.
+- Checkpoints are only advanced after corresponding operations are safely committed.
+
+### G42 — Implement remote deletion reconciliation ⬜
+
+Detect messages removed from upstream.
+
+**Acceptance criteria:**
+- Deleted messages are no longer presented as active remote mailbox messages.
+- Retained local content is not confused with an active remote message.
+- Deletions are correctly handled after restart.
+
+---
+
+# 7. Caching and download policy
+
+### G43 — Implement metadata-first caching ⬜
+
+Synchronize mailbox and message metadata proactively.
+
+**Acceptance criteria:**
+- Mailbox listings are available locally.
+- Message summaries can be displayed without downloading bodies.
+
+### G44 — Implement proactive header synchronization ⬜
+
+Download headers for all discovered messages according to configured policy.
+
+**Acceptance criteria:**
+- Headers remain available offline.
+- Repeated synchronization does not download unchanged headers unnecessarily.
+
+### G45 — Implement recent-message body synchronization ⬜
+
+**Default:** Download complete messages received within the most recent 90 days.
+
+**Acceptance criteria:**
+- Recent messages are downloaded in the background.
+- Downloads survive restarts.
+- The period can be changed through configuration.
+
+### G46 — Implement lazy retrieval of older message bodies ⬜
+
+Older message bodies should be downloaded when requested.
+
+**Acceptance criteria:**
+- Cached content is served immediately.
+- Missing content is fetched online.
+- Retrieved content is persisted.
+- Offline cache misses return appropriate errors.
+
+### G47 — Implement attachment handling ⬜
+
+Preserve attachments with complete downloaded messages.
+
+Fetch missing content on demand when online.
+
+**Acceptance criteria:**
+- Cached attachments remain available offline.
+- Missing attachments are not fabricated.
+- Large attachment retrieval is handled efficiently.
+
+### G48 — Implement duplicate-download prevention ⬜
+
+Coordinate concurrent requests for the same uncached content.
+
+**Acceptance criteria:**
+- Multiple clients requesting the same missing content do not cause unnecessary duplicate upstream FETCH operations.
+- All waiting clients receive the resulting content or a clear error.
+
+### G49 — Implement configurable caching policies ⬜
+
+Support:
+- Lazy.
+- Recent.
+- Background.
+- Full.
+- Hybrid.
+
+**Acceptance criteria:**
+- Global policy is configurable.
+- Default behaviour follows `REQUIREMENT.md`.
+- Future per-mailbox overrides can be added without redesigning the cache subsystem.
+
+---
+
+# 8. Client-facing IMAP functionality
+
+### G50 — Implement mailbox listing ⬜
+
+Support LIST and related mailbox discovery operations.
+
+**Acceptance criteria:**
+- Mailboxes are served from local metadata.
+- Mailbox hierarchy and attributes are preserved.
+
+### G51 — Implement SELECT and EXAMINE ⬜
+
+Support selecting mailboxes.
+
+**Acceptance criteria:**
+- Correct mailbox state is returned.
+- UIDVALIDITY and UIDNEXT are correct.
+- Read-only and read-write states are distinguished.
+
+### G52 — Implement STATUS ⬜
+
+Provide mailbox status from local metadata.
+
+**Acceptance criteria:**
+- Message counts and relevant mailbox state are accurate.
+- Upstream connectivity is not required for cached state.
+
+### G53 — Implement SEARCH ⬜
+
+Support IMAP searches using local metadata and available content.
+
+**Acceptance criteria:**
+- Search results reflect available indexed information.
+- Search completeness is not overstated.
+- Unsupported search conditions are handled correctly.
+
+### G54 — Implement FETCH ⬜
+
+Support retrieval of:
+
+- FLAGS.
+- INTERNALDATE.
+- RFC822.SIZE.
+- ENVELOPE.
+- BODYSTRUCTURE.
+- BODY sections.
+- Header sections.
+- Full message content.
+- Partial message content.
+
+**Acceptance criteria:**
+- Cached content is served locally.
+- Missing content is retrieved when possible.
+- Offline cache misses return appropriate responses.
+
+### G55 — Implement UID operations ⬜
+
+Support required UID-based commands.
+
+**Acceptance criteria:**
+- UID identity remains stable within a UIDVALIDITY epoch.
+- Message sequence number changes do not corrupt UID mappings.
+- UID FETCH and UID SEARCH return correct results.
+
+### G56 — Implement IDLE and unsolicited responses ⬜
+
+Notify connected clients about local mailbox changes.
+
+**Acceptance criteria:**
+- Background synchronization updates client-visible mailbox state.
+- Connected clients receive appropriate notifications.
+- Client sessions remain independent.
+
+### G57 — Implement IMAP capability management ⬜
+
+Advertise only supported local IMAP capabilities.
+
+**Acceptance criteria:**
+- Unsupported upstream extensions are not blindly exposed.
+- Local server behaviour matches advertised capabilities.
+
+---
+
+# 9. Offline operation
+
+### G58 — Implement offline mailbox browsing ⬜
+
+Allow clients to list and select locally synchronized mailboxes without upstream connectivity.
+
+**Acceptance criteria:**
+- Local listener remains available.
+- Mailbox metadata remains accessible.
+- Previously synchronized messages remain discoverable.
+
+### G59 — Implement offline header retrieval ⬜
+
+Serve locally stored message headers.
+
+**Acceptance criteria:**
+- Cached headers are accessible without upstream.
+- Message metadata remains consistent.
+
+### G60 — Implement offline full-message retrieval ⬜
+
+Serve complete cached messages without upstream connectivity.
+
+**Acceptance criteria:**
+- Previously downloaded messages can be read.
+- Large messages are handled safely.
+- MIME sections are served correctly.
+
+### G61 — Implement offline cache-miss handling ⬜
+
+Handle requests for content that is not locally available.
+
+**Acceptance criteria:**
+- Uncached content is distinguished from nonexistent messages.
+- Appropriate IMAP errors are returned.
+- No fabricated message data is returned.
+
+### G62 — Implement degraded connectivity behaviour ⬜
+
+Ensure local operations do not unnecessarily wait for slow upstream responses.
+
+**Acceptance criteria:**
+- Cache hits do not require upstream round trips.
+- Upstream operations have configurable timeouts.
+- Failed synchronization does not terminate the local service.
+
+### G63 — Implement automatic online recovery ⬜
+
+Resume synchronization after connectivity returns.
+
+**Acceptance criteria:**
+- Pending synchronization work resumes.
+- Existing cache contents remain valid.
+- Failed operations are retried safely.
+
+### G64 — Verify offline read workflow with real clients ⬜
+
+Test offline access through Gnus, Mutt, and at least one additional IMAP client.
+
+**Acceptance criteria:**
+- Clients can reconnect to the local server.
+- Mailbox browsing works.
+- Cached messages can be read.
+- Cache misses behave predictably.
+
+---
+
+# 10. Search and indexing
+
+### G65 — Select local search implementation ⬜
+
+Evaluate an appropriate Rust search/indexing solution.
+
+**Criteria:**
+- Incremental indexing.
+- Full-text search.
+- Metadata search.
+- Rust compatibility.
+- Persistence.
+- Efficient updates and deletions.
+
+### G66 — Implement metadata indexing ⬜
+
+Index:
+- Subject.
+- From.
+- To.
+- Cc.
+- Date.
+- Message-ID.
+- Mailbox.
+- Flags.
+
+### G67 — Implement body text indexing ⬜
+
+Index available message body text.
+
+**Acceptance criteria:**
+- Newly downloaded messages are indexed.
+- Deleted or evicted content is handled consistently.
+- Index state can be rebuilt.
+
+### G68 — Implement IMAP search integration ⬜
+
+Translate supported IMAP SEARCH conditions into local search operations.
+
+**Acceptance criteria:**
+- Search results are correctly mapped to UIDs and sequence numbers.
+- Search completeness is accurately represented.
+
+### G69 — Implement index recovery ⬜
+
+Rebuild or reconcile the index after corruption or interruption.
+
+**Acceptance criteria:**
+- The index can be reconstructed from persistent mailbox data and stored messages.
+- Index recovery does not corrupt mailbox metadata.
+
+---
+
+# 11. Offline modifications
+
+These goals follow the initial offline-read milestone. The architecture must accommodate them from the beginning, but they are not required before reliable offline reading.
+
+### G70 — Implement persistent operation queue ⬜
+
+Persist local mailbox modifications that must eventually be applied upstream.
+
+**Operations:**
+- Flag changes.
+- Deletions.
+- Moves.
+- Copies.
+- Expunge.
+
+**Acceptance criteria:**
+- Operations survive process restarts.
+- Each operation has a unique identity and status.
+
+### G71 — Implement offline flag modifications ⬜
+
+Allow local flag changes when upstream is unavailable.
+
+**Acceptance criteria:**
+- Changes are immediately reflected in local state.
+- Pending upstream operations are recorded.
+- Changes are synchronized when online.
+
+### G72 — Implement offline delete and move operations ⬜
+
+Support deletion and movement of messages while offline.
+
+**Acceptance criteria:**
+- Local state is updated consistently.
+- Pending operations survive restarts.
+- Upstream changes are applied when connectivity returns.
+
+### G73 — Implement operation replay and retry ⬜
+
+Replay queued operations against upstream.
+
+**Acceptance criteria:**
+- Completed operations are not applied repeatedly without justification.
+- Retryable failures are retried.
+- Permanent failures are reported.
+
+### G74 — Implement conflict detection and resolution ⬜
+
+Detect conflicts between pending local changes and upstream changes.
+
+**Acceptance criteria:**
+- Conflicts are not silently discarded.
+- Conflict state is persistent.
+- Resolution behaviour is documented.
+
+---
+
+# 12. Reliability and recovery
+
+### G75 — Implement graceful shutdown ⬜
+
+Stop services and background tasks safely.
+
+**Acceptance criteria:**
+- Database state is consistent.
+- In-progress downloads are recoverable.
+- Pending operations are preserved.
+- Synchronization checkpoints are persisted.
+
+### G76 — Implement startup recovery ⬜
+
+Recover after crashes or system restarts.
+
+**Acceptance criteria:**
+- Application can reopen its database.
+- Incomplete storage operations are detected.
+- Pending synchronization resumes.
+- Local service does not require complete upstream synchronization to start.
+
+### G77 — Implement concurrent client handling ⬜
+
+Support multiple simultaneous clients.
+
+**Acceptance criteria:**
+- Concurrent reads work.
+- Concurrent mailbox operations preserve consistency.
+- Background synchronization does not corrupt client-visible state.
+
+### G78 — Implement memory and large-message management ⬜
+
+Avoid unbounded memory use.
+
+**Requirements:**
+- Stream large messages.
+- Avoid unnecessary whole-message buffering.
+- Bound concurrent downloads.
+- Limit resource consumption.
+
+### G79 — Implement health and synchronization status reporting ⬜
+
+Report:
+- Upstream connectivity.
+- Last successful synchronization.
+- Last synchronization error.
+- Mailbox counts.
+- Known message counts.
+- Cached complete message counts.
+- Pending download counts.
+- Pending operation counts.
+- Storage usage.
+
+### G80 — Implement backup and recovery strategy ⬜
+
+Provide a documented method for backing up and restoring:
+
+- Database.
+- Message storage.
+- Configuration.
+- Required account metadata.
+
+**Acceptance criteria:**
+- Backup and restore procedures are documented.
+- Restored database references remain consistent with message storage.
+
+---
+
+# 13. Security
+
+### G81 — Implement secure upstream TLS ⬜
+
+**Acceptance criteria:**
+- TLS certificate verification is enabled.
+- Invalid certificates are rejected.
+- TLS configuration is explicit.
+
+### G82 — Protect credentials ⬜
+
+**Acceptance criteria:**
+- Credentials are not stored in ordinary plaintext configuration unless explicitly protected by the chosen deployment policy.
+- Credentials are not logged.
+- Authentication tokens are handled securely.
+
+### G83 — Protect local message storage ⬜
+
+**Acceptance criteria:**
+- Storage directory permissions restrict access.
+- Database permissions restrict access.
+- Temporary downloads are protected.
+
+### G84 — Restrict local listener exposure ⬜
+
+**Acceptance criteria:**
+- Default listener binds to loopback.
+- External exposure requires explicit configuration.
+- Local authentication policy is enforced.
+
+### G85 — Implement safe diagnostic logging ⬜
+
+**Acceptance criteria:**
+- Passwords and authentication tokens are never logged.
+- Message bodies are not logged.
+- Errors provide useful diagnostic information without exposing private data.
+
+---
+
+# 14. Testing and validation
+
+### G86 — Establish automated test infrastructure ⬜
+
+Create unit, integration, and system test infrastructure.
+
+### G87 — Implement mailbox and identity unit tests ⬜
+
+Test:
+- Mailbox identity.
+- UID mapping.
+- UIDVALIDITY changes.
+- Message state transitions.
+- Sequence number calculation.
+
+### G88 — Implement storage and database tests ⬜
+
+Test:
+- Persistence.
+- Transactions.
+- Migrations.
+- Interrupted writes.
+- Recovery.
+- Large messages.
+
+### G89 — Implement upstream synchronization tests ⬜
+
+Test:
+- Initial synchronization.
+- Incremental synchronization.
+- QRESYNC.
+- Fallback synchronization.
+- Reconnection.
+- Remote deletions.
+- Duplicate prevention.
+
+### G90 — Implement IMAP integration tests ⬜
+
+Test the integrated server using real clients and protocol test cases.
+
+### G91 — Implement offline and degraded connectivity tests ⬜
+
+Test:
+- Upstream unavailable.
+- Slow upstream.
+- Intermittent connectivity.
+- Cached message access.
+- Missing content.
+- Automatic recovery.
+
+### G92 — Establish end-to-end acceptance tests ⬜
+
+Verify the complete workflow:
+
+1. Configure an upstream account.
+2. Start the application.
+3. Synchronize mailboxes.
+4. Download headers.
+5. Download recent messages.
+6. Connect an IMAP client locally.
+7. Browse mail.
+8. Read cached messages.
+9. Disconnect upstream.
+10. Continue reading cached messages.
+11. Restore upstream connectivity.
+12. Verify synchronization resumes.
+
+**Acceptance criteria:**
+- The complete workflow is reproducible.
+- Results are documented.
+- Critical operations have automated coverage.
+
+---
+
+# 15. Future extensions
+
+### G93 — Implement SMTP submission and persistent Outbox ⏸
+
+Future goal.
+
+**Requirements:**
+- Local message submission.
+- Persistent Outbox.
+- Offline message composition.
+- Background SMTP submission.
+- Retry handling.
+- Submission status.
+
+This goal must be implemented after the core IMAP caching functionality is stable.
+
+### G94 — Implement multi-account and advanced mailbox policies ⏸
+
+Future goal.
+
+**Requirements:**
+- Multiple upstream accounts.
+- Per-account synchronization policies.
+- Per-mailbox download policies.
+- Per-mailbox retention.
+- Independent account health and status.
+
+The initial data model should accommodate multiple accounts even if the first usable release operates with one account.
+
+---
+
+# 16. Completion criteria
+
+The initial usable release is considered complete when the following goals are achieved:
+
+- G1–G6: Foundation and architecture.
+- G7–G12: Existing server integration and protocol validation.
+- G13–G27: Mailbox models and persistent storage.
+- G28–G42: Upstream connectivity and synchronization.
+- G43–G49: Caching and download policies.
+- G50–G57: Client-facing IMAP functionality.
+- G58–G64: Offline read operation.
+- G65–G69: Local search and indexing.
+- G75–G92: Reliability, security, and testing.
+
+Offline modifications (G70–G74) and future extensions (G93–G94) can follow as subsequent releases.
+
+The initial usable release must not claim complete offline mailbox modification support unless G70–G74 have also been achieved.
+
+---
+
+# 17. Goal Completion Evidence
+
+Every achieved or partially achieved goal must include implementation evidence.
+
+Use the following format:
+
+```text
+### G<n> — Goal title ✅
+
+**Implementation:**
+- src/...
+- Relevant types, functions, or modules.
+
+**Tests:**
+- Test names.
+- Commands executed.
+- Results.
+
+**Verification:**
+- Manual verification details, if applicable.
+
+**Commit:**
+- Commit hash and description, when available.
+```
+
+Evidence rules:
+
+1. Source code alone is insufficient for protocol or behavioural goals.
+2. Tests must actually have been executed before claiming they pass.
+3. Manual verification must describe what was tested.
+4. A compile-only check must not be presented as a successful integration test.
+5. A goal that is only partially implemented must remain Partial.
+6. Do not fabricate test results, commit hashes, or implementation references.
+
+---
+
+# 18. Instructions for Autonomous Coding Agents
+
+When working on this project:
+
+1. Read all project documentation before starting.
+2. Read `GOALS.md` to identify the next incomplete goal.
+3. Select a coherent, achievable goal or a small group of dependent goals.
+4. Inspect the existing source tree before modifying it.
+5. Do not assume a goal is incomplete without checking the current implementation.
+6. Do not reimplement achieved functionality.
+7. Do not mark goals achieved without verification.
+8. Update goal status and evidence after completing work.
+9. Keep goal IDs stable.
+10. Append new goals rather than renumbering.
+11. Update `IMPLEMENTATION.md` when technology decisions are made.
+12. Update `DESIGN.md` when architectural decisions change.
+13. Update `REQUIREMENT.md` when functional requirements change.
+14. Do not silently change the project's architectural direction.
+15. Work incrementally and run relevant tests after each meaningful change.
+
+## Priority rule
+
+When choosing the next goal, prefer:
+
+1. Unresolved architectural blockers.
+2. Goals that unblock several dependent goals.
+3. Foundation and persistence.
+4. Upstream synchronization.
+5. Client-facing functionality.
+6. Offline operation.
+7. Reliability and security.
+8. Future extensions.
+
+The existing IMAP server evaluation and custom-backend proof of concept (G7 and G8) are the first major technical priorities.
+
+---
+
+# 19. Final project objective
+
+The ultimate goal of `imapcacheproxy` is to provide a persistent local IMAP mailbox that remains useful independently of upstream connectivity.
+
+An existing Rust IMAP server will provide the client-facing protocol interface.
+
+Our own implementation will provide:
+
+- Local mailbox management.
+- Persistent message storage.
+- Metadata synchronization.
+- Background downloading.
+- Cache management.
+- Search.
+- Offline reading.
+- Offline modification synchronization.
+- Future SMTP and Outbox functionality.
+
+The system should make remote email feel like locally available mail while maintaining synchronization with the upstream IMAP server.
+
+**The primary milestone is a reliable local IMAP mailbox with persistent metadata, cached message content, background synchronization, and offline read access.**

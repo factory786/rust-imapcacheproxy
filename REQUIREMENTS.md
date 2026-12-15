@@ -1,0 +1,711 @@
+# IMAP Caching Proxy — Requirements
+
+**Status:** Initial authoritative requirements  
+**Document:** `REQUIREMENT.md`
+
+---
+
+## 1. Project Objective
+
+Develop an IMAP caching proxy that makes remote IMAP mailboxes behave as though they are available locally on the user's computer.
+
+The proxy must provide a persistent local representation of remote mailboxes, messages, metadata, and synchronization state.
+
+It must allow existing IMAP clients, including lightweight clients such as Emacs Gnus, Mutt, and Wanderlust, to access mail through a local IMAP endpoint.
+
+The system must provide:
+
+- Fast access to previously synchronized messages.
+- Offline access to locally available mail.
+- Background synchronization with the upstream IMAP server.
+- Configurable caching and synchronization policies.
+- Graceful operation during slow, intermittent, or unavailable network connections.
+- A foundation for future offline email composition and sending.
+
+The implementation must not depend on any particular email client.
+
+## 2. Core Architectural Decision
+
+The project shall implement a **persistent, synchronization-based local mailbox**, rather than a simple IMAP command-response cache.
+
+The architecture consists of four major subsystems:
+
+1. IMAP Proxy / Local IMAP Interface
+2. Persistent Mailbox Database and Message Storage
+3. Upstream Synchronization Engine
+4. Local Search and Indexing Engine
+
+These subsystems must have clearly separated responsibilities.
+
+### Reuse of an Existing IMAP Server Implementation
+
+The project should prefer reusing an existing, mature Rust IMAP server
+implementation for its client-facing IMAP interface rather than implementing the
+entire IMAP server protocol from scratch.
+
+The selected implementation must be capable of serving as the front-facing IMAP
+server for the caching proxy.
+
+It must be possible to integrate or extend it so that mailbox and message
+operations are backed by the project's local persistent mailbox and storage
+subsystems rather than requiring a conventional remote mailbox backend.
+
+The selected implementation must support the protocol functionality required by
+this project, including correct IMAP session handling, message retrieval,
+mailbox operations, UID semantics, and offline access.
+
+The choice of a specific Rust IMAP server, its integration strategy, and any
+required modifications are implementation decisions and must be documented
+separately in `IMPLEMENTATION.md`.
+
+Reusing an existing server must not constrain the project's core mailbox,
+synchronization, and storage architecture unnecessarily.
+
+
+### 2.1 IMAP Proxy / Local IMAP Interface
+
+The proxy exposes a local IMAP endpoint to email clients.
+
+Clients connect to the local endpoint instead of connecting directly to the upstream IMAP server.
+
+The local interface must provide standard IMAP functionality and serve locally stored information whenever possible.
+
+It must:
+
+- Accept multiple IMAP client connections.
+- Maintain independent client sessions.
+- Support standard IMAP commands and responses.
+- Expose locally synchronized mailboxes and messages.
+- Serve cached messages without requiring an upstream connection.
+- Retrieve missing content from upstream when online and permitted by configuration.
+- Handle IMAP session state correctly.
+- Support unsolicited responses and IDLE.
+- Maintain correct UID, UIDVALIDITY, sequence number, and mailbox state semantics.
+
+The local interface must not assume that every client connection corresponds to a single upstream connection.
+
+### 2.2 Persistent Mailbox Database
+
+The database maintains the local representation of remote mailboxes.
+
+It must store:
+
+- Mailbox names and attributes.
+- Mailbox hierarchy and delimiters.
+- UIDVALIDITY and UIDNEXT.
+- Message UIDs.
+- Message flags.
+- Internal dates.
+- Message sizes.
+- Message envelope information.
+- Header metadata.
+- MIME structure.
+- MODSEQ information when supported.
+- Synchronization checkpoints.
+- Local message availability state.
+
+The database must distinguish between:
+
+- A message known to exist upstream.
+- A message whose metadata has been downloaded.
+- A message whose complete content is locally available.
+- A message whose content is partially available.
+- A message awaiting synchronization.
+- A message whose upstream state has changed.
+
+The database must survive process restarts and system reboots.
+
+### 2.3 Persistent Message Storage
+
+Actual message content must be stored locally.
+
+The storage system must support:
+
+- Complete RFC 5322 messages.
+- Message headers.
+- Message bodies.
+- MIME structures.
+- Attachments.
+- Partial message content where supported.
+- Efficient retrieval of individual messages and MIME sections.
+
+The storage implementation should be independent of the IMAP protocol implementation.
+
+Messages should be stored in a form that allows efficient retrieval without requiring the upstream server.
+
+The system must avoid unnecessary duplication of message content.
+
+### 2.4 Upstream Synchronization Engine
+
+The synchronization engine is responsible for maintaining consistency between the local mailbox and the upstream IMAP server.
+
+It must operate independently of individual client requests.
+
+Responsibilities include:
+
+- Connecting and authenticating with the upstream server.
+- Discovering mailboxes.
+- Detecting new messages.
+- Detecting deleted messages.
+- Detecting changes to flags and other metadata.
+- Downloading message headers and metadata.
+- Downloading complete messages according to configured policy.
+- Updating the local mailbox database.
+- Handling connection failures.
+- Resuming synchronization after connectivity returns.
+- Maintaining synchronization checkpoints.
+
+The synchronization engine should use IMAP capabilities such as:
+
+- UID SEARCH
+- UID FETCH
+- UID STORE
+- UID COPY
+- UID MOVE
+- UID EXPUNGE
+- IDLE
+- CONDSTORE
+- QRESYNC
+
+Use CONDSTORE and QRESYNC when supported by the upstream server. Provide compatible fallback synchronization strategies when they are unavailable.
+
+UID-based synchronization must be preferred over message sequence numbers.
+
+### 2.5 Local Search and Indexing Engine
+
+The system should maintain local indexes for efficient message searches.
+
+The index should support searchable fields such as:
+
+- Subject
+- From
+- To
+- Cc
+- Date
+- Message-ID
+- Message body text
+- Mailbox
+- Flags
+
+Searches should use local indexes whenever possible.
+
+The implementation must distinguish between:
+
+- Results known to be complete from local data.
+- Results that may be incomplete because some message content has not yet been downloaded.
+
+When online, the system may retrieve missing information to complete a search, subject to configuration.
+
+## 3. Caching Strategy
+
+The caching strategy must resemble the persistent local synchronization model used by desktop email clients.
+
+It must not be limited to a fixed-duration in-memory cache.
+
+The system must use multiple levels of caching.
+
+### 3.1 Mailbox Metadata
+
+Mailbox information should be synchronized proactively.
+
+Cache:
+
+- Mailbox names.
+- Mailbox hierarchy.
+- Mailbox attributes.
+- UIDVALIDITY.
+- UIDNEXT.
+- Message counts.
+- Mailbox synchronization state.
+
+### 3.2 Message Metadata
+
+Message metadata should be downloaded proactively.
+
+At minimum, cache:
+
+- UID.
+- Flags.
+- Internal date.
+- Message size.
+- Envelope.
+- Subject.
+- Sender and recipients.
+- Message-ID.
+- Relevant headers.
+- MIME structure, where available.
+
+This should allow clients to display mailbox listings and message summaries without downloading every message body.
+
+### 3.3 Message Headers
+
+Headers should be downloaded proactively for synchronized messages.
+
+Headers must remain available offline.
+
+### 3.4 Message Bodies
+
+Message bodies should follow a configurable download policy.
+
+The system should support:
+
+1. **Lazy download:** Download the body when requested by a client.
+2. **Background download:** Download bodies asynchronously after discovering messages.
+3. **Full synchronization:** Download all message bodies for selected mailboxes.
+4. **Recent-message synchronization:** Download complete messages within a configurable recent period.
+5. **Hybrid synchronization:** Download recent messages completely and older messages lazily.
+
+The default policy should prioritize recent messages while retaining metadata for older messages.
+
+### 3.5 Attachments
+
+Attachments should follow a configurable policy.
+
+By default:
+
+- Store attachments as part of a complete downloaded message.
+- Do not independently download missing attachments before they are requested.
+- Support fetching missing content when online.
+- Preserve downloaded attachments for offline use.
+
+### 3.6 Local Retention
+
+The system should support configurable retention policies.
+
+Possible policies include:
+
+- Keep all downloaded messages indefinitely.
+- Keep messages within a configured age.
+- Keep messages within a configured storage limit.
+- Preserve metadata while evicting older message bodies.
+- Exclude selected mailboxes from full-body synchronization.
+
+Eviction must never silently remove mailbox metadata or incorrectly mark a remotely existing message as deleted.
+
+The system must distinguish between an uncached message and a nonexistent message.
+
+## 4. Configuration and Default Behaviour
+
+The system must be configurable through a configuration file.
+
+Configuration should support sensible defaults so that a new installation can work without extensive tuning.
+
+All important synchronization and caching policies must be configurable.
+
+The following values are initial proposed defaults. They should be adjustable without recompiling the application.
+
+| Configuration | Default | Description |
+|---|---:|---|
+| Local IMAP address | `127.0.0.1:1143` | Client-facing IMAP endpoint |
+| Upstream IMAP TLS | Enabled | Secure upstream connection |
+| Upstream connection timeout | 30 seconds | Connection establishment timeout |
+| Reconnect interval | 30 seconds | Initial retry interval |
+| Maximum reconnect interval | 15 minutes | Exponential backoff limit |
+| Background synchronization | Enabled | Synchronize independently of clients |
+| IDLE | Enabled when supported | Detect remote changes |
+| Mailbox discovery | Enabled | Discover remote mailboxes |
+| Header synchronization | Enabled | Download message headers proactively |
+| Recent-message body sync | Enabled | Download recent messages |
+| Recent-message period | 90 days | Default complete-message synchronization window |
+| Older-message body sync | Lazy | Download when requested |
+| Attachment handling | On demand for missing content | Avoid unnecessary downloads |
+| Background sync interval | 5 minutes | Fallback polling interval |
+| Full reconciliation interval | 24 hours | Periodic consistency check |
+| Local metadata retention | Indefinite | Preserve known message metadata |
+| Local message retention | Indefinite | Do not evict downloaded messages by default |
+| Maximum simultaneous upstream connections | 3 | Limit upstream resource usage |
+| Offline operation | Enabled | Serve locally available content |
+| Automatic reconnect | Enabled | Resume synchronization |
+| Local search index | Enabled | Index available message content |
+
+### 4.1 Default Synchronization Policy
+
+The default policy must:
+
+1. Discover all accessible mailboxes.
+2. Synchronize mailbox metadata.
+3. Download headers and message metadata.
+4. Download complete messages from the most recent 90 days.
+5. Download older message bodies on demand.
+6. Download missing attachments on demand.
+7. Continue synchronizing changes in the background.
+8. Preserve all downloaded messages unless the user configures a retention limit.
+
+The recent-message period must be configurable globally and, eventually, per mailbox.
+
+### 4.2 Storage Limits
+
+Storage limits must be optional.
+
+When a limit is configured, the system should use an eviction policy that prioritizes:
+
+1. Preserving mailbox metadata.
+2. Preserving message headers and envelope information.
+3. Preserving recently accessed messages.
+4. Preserving recently received messages.
+5. Evicting eligible older message bodies first.
+
+The default must not impose an arbitrary storage limit.
+
+## 5. Online, Offline and Degraded Operation
+
+The system must support three operating conditions.
+
+### 5.1 Online
+
+When upstream connectivity is available:
+
+- Serve locally cached data.
+- Retrieve missing content when necessary.
+- Synchronize remote changes.
+- Update local metadata and message storage.
+- Maintain consistency with the upstream mailbox.
+
+A cache hit should not require an upstream round trip.
+
+### 5.2 Offline
+
+When upstream connectivity is unavailable:
+
+- Continue accepting local IMAP client connections.
+- Expose locally known mailboxes.
+- Return locally available message metadata.
+- Serve complete cached messages.
+- Support local searches over indexed content.
+- Preserve local mailbox state.
+- Avoid falsely reporting cached content as unavailable merely because the upstream server is unreachable.
+
+For content that is not locally available, return an appropriate IMAP error or unavailable response. Never fabricate message content or report an uncached message as nonexistent.
+
+Offline operations that modify mailbox state must be handled according to the synchronization and operation-queue requirements.
+
+### 5.3 Degraded Connectivity
+
+When upstream connectivity is slow or intermittent:
+
+- Prefer local cached responses.
+- Avoid blocking local clients unnecessarily on upstream operations.
+- Apply configurable upstream timeouts.
+- Retry failed synchronization operations.
+- Avoid repeatedly downloading content already stored locally.
+- Maintain synchronization progress.
+- Resume incomplete operations safely.
+
+## 6. IMAP Protocol Requirements
+
+The local endpoint must implement sufficient IMAP semantics to serve existing IMAP clients reliably.
+
+It must support the relevant commands and response types, including:
+
+- CAPABILITY
+- LOGIN / AUTHENTICATE
+- LIST / LSUB
+- SELECT / EXAMINE
+- STATUS
+- SEARCH
+- FETCH
+- STORE
+- COPY
+- MOVE
+- EXPUNGE
+- UID variants of applicable commands
+- IDLE
+- CLOSE
+- LOGOUT
+
+The implementation must correctly handle:
+
+- Tagged responses.
+- Untagged responses.
+- Continuation responses.
+- Literal data.
+- Literal-plus extensions where supported.
+- Multiple commands in a session.
+- Unsolicited mailbox updates.
+- Message sequence numbers.
+- UID mapping.
+- Mailbox selection state.
+- Client session state.
+
+The implementation must not rely on line-based parsing alone because IMAP literals can contain arbitrary message data, including CRLF sequences.
+
+The proxy must correctly handle message bodies, partial FETCH requests, MIME sections, and binary-safe message content.
+
+The implementation must advertise only capabilities that it actually supports.
+
+The upstream server's capabilities must not be blindly exposed if the local endpoint cannot implement the corresponding semantics.
+
+## 7. Message Synchronization and Consistency
+
+The local mailbox must maintain a consistent representation of the upstream mailbox.
+
+### 7.1 New Messages
+
+When new messages are discovered:
+
+- Assign and store their upstream UIDs.
+- Download their metadata and headers.
+- Schedule body synchronization according to policy.
+- Update local mailbox state.
+
+### 7.2 Changed Flags
+
+Changes to flags must be synchronized in both directions where applicable.
+
+The system must avoid losing changes made by remote clients.
+
+### 7.3 Deleted Messages
+
+Remote deletions must be detected and reflected locally.
+
+Downloaded message data may be retained according to the configured retention policy, but must not be presented as an active message if it has been deleted remotely.
+
+### 7.4 UIDVALIDITY Changes
+
+A UIDVALIDITY change must be treated as a mailbox identity/reset event.
+
+The system must not assume that old UIDs remain valid after such a change.
+
+It must rebuild the affected mailbox's UID mapping safely.
+
+### 7.5 Synchronization Recovery
+
+Synchronization must be restartable.
+
+After a process crash or system reboot, the engine must recover from persisted synchronization checkpoints and resume without corrupting local state.
+
+Operations must be idempotent wherever possible.
+
+## 8. Client Operations and Offline Changes
+
+The local interface should support mailbox operations and preserve their intended semantics.
+
+Operations that modify remote mailbox state must be tracked so they can be synchronized upstream.
+
+The implementation should support a persistent operation queue for:
+
+- Flag changes.
+- Message deletion.
+- Message movement.
+- Message copying.
+- Other supported mailbox modifications.
+
+Each queued operation must have a persistent state and retry strategy.
+
+The system must handle conflicts between local pending changes and remote changes.
+
+The initial implementation may prioritize reliable read-only offline access, but the architecture must not prevent later implementation of fully synchronized offline modifications.
+
+## 9. Future SMTP and Outbox Support
+
+Sending mail is part of the planned long-term project scope.
+
+The architecture must allow a future SMTP subsystem and persistent Outbox.
+
+The intended behaviour is:
+
+1. An email client submits a message through the local sending interface.
+2. The message is stored persistently in the local Outbox.
+3. The message remains queued when upstream connectivity is unavailable.
+4. The sending engine submits it when connectivity returns.
+5. The system records delivery/submission status.
+6. Failed submissions can be retried safely.
+
+SMTP implementation is not required for the initial IMAP caching milestone.
+
+However, storage and operation-queue design should not make this future extension difficult.
+
+## 10. Process and Module Architecture
+
+The implementation should be modular.
+
+Major responsibilities should be separated into modules or services.
+
+Suggested logical modules:
+
+- `imap`: IMAP protocol handling.
+- `proxy`: client-facing connection management.
+- `upstream`: upstream IMAP connections.
+- `sync`: mailbox synchronization engine.
+- `mailbox`: mailbox metadata and state.
+- `message`: message metadata and content handling.
+- `storage`: persistent message storage.
+- `database`: persistent metadata database.
+- `search`: local search and indexing.
+- `config`: configuration loading and validation.
+- `auth`: authentication and credential management.
+- `operation`: persistent queue for pending mailbox operations.
+
+These are logical boundaries, not mandatory Rust filenames or a requirement to create a separate process for every subsystem.
+
+The implementation should avoid unnecessary process boundaries.
+
+Where a subsystem benefits from independent lifecycle management, it may be implemented as a separate service behind a well-defined interface.
+
+## 11. Security Requirements
+
+The system must:
+
+- Support secure upstream IMAP connections using TLS.
+- Verify upstream TLS certificates.
+- Avoid logging passwords or authentication tokens.
+- Protect locally stored credentials.
+- Restrict access to the local IMAP endpoint.
+- Avoid exposing the proxy to external network interfaces by default.
+- Protect local message storage through filesystem permissions.
+- Avoid leaking message content in diagnostic logs.
+- Handle authentication failures safely.
+
+The local endpoint should bind to loopback by default.
+
+## 12. Reliability and Performance
+
+The system must:
+
+- Survive process restarts.
+- Preserve downloaded messages across restarts.
+- Avoid corrupting local storage after interrupted downloads.
+- Handle simultaneous client connections.
+- Handle upstream disconnections without terminating local service.
+- Avoid duplicate message downloads.
+- Avoid unbounded memory usage.
+- Support large messages and attachments.
+- Stream large message content where practical.
+- Keep local cache-hit responses independent of upstream latency.
+- Support graceful shutdown and recovery.
+
+## 13. Observability and Diagnostics
+
+The application should provide useful diagnostic information.
+
+At minimum, expose:
+
+- Upstream connection status.
+- Last successful synchronization time.
+- Last synchronization error.
+- Number of discovered mailboxes.
+- Number of known messages.
+- Number of locally cached complete messages.
+- Number of messages with metadata only.
+- Number of pending synchronization operations.
+- Local storage usage.
+- Synchronization progress.
+
+Logs should distinguish between protocol errors, storage errors, synchronization errors, and upstream connectivity errors.
+
+## 14. Implementation Priorities
+
+Development should proceed incrementally.
+
+### Phase 1 — Persistent Local Mailbox Foundation
+
+- Establish configuration handling.
+- Establish persistent database and message storage.
+- Define mailbox and message models.
+- Implement local mailbox state.
+- Define clear boundaries between protocol, storage, and synchronization.
+
+### Phase 2 — Upstream Discovery and Metadata Synchronization
+
+- Connect to upstream IMAP.
+- Authenticate securely.
+- Discover mailboxes.
+- Synchronize mailbox metadata.
+- Synchronize UIDs, flags, and headers.
+- Persist synchronization state.
+
+### Phase 3 — Message Body Caching
+
+- Download recent messages.
+- Implement lazy body retrieval.
+- Store complete messages persistently.
+- Support MIME section retrieval.
+- Avoid duplicate downloads.
+
+### Phase 4 — Local IMAP Interface
+
+- Serve local mailbox listings.
+- Implement SELECT and EXAMINE.
+- Implement SEARCH and FETCH.
+- Implement UID semantics.
+- Serve cached content.
+- Retrieve missing content when online.
+
+### Phase 5 — Background Synchronization
+
+- Implement periodic synchronization.
+- Implement IDLE where supported.
+- Detect remote changes.
+- Implement reconnect and recovery.
+- Support degraded connectivity.
+
+### Phase 6 — Offline Read Operations
+
+- Support offline mailbox browsing.
+- Serve cached headers and bodies.
+- Provide local search.
+- Handle unavailable content correctly.
+
+### Phase 7 — Offline Modification Queue
+
+- Persist local mailbox modifications.
+- Synchronize pending operations.
+- Handle remote conflicts.
+- Recover safely after restarts.
+
+### Phase 8 — SMTP and Outbox
+
+- Implement local message submission.
+- Persist outgoing messages.
+- Retry submissions when connectivity returns.
+- Track sending status.
+
+## 15. Design Principles and Non-Goals
+
+### Design Principles
+
+1. Persistent storage is the foundation; in-memory caching alone is insufficient.
+2. Synchronization must be independent of client request handling.
+3. The local mailbox is the source of responses for locally available content.
+4. The upstream server remains the authoritative source for remote mailbox state.
+5. UID-based operations must be preferred over sequence-number-based assumptions.
+6. Offline behaviour must be an architectural property, not an afterthought.
+7. Cache policy must be configurable.
+8. Sensible defaults must make the system useful without extensive configuration.
+9. The implementation must remain independent of any particular email client.
+10. The architecture must permit future SMTP and Outbox support.
+
+### Non-Goals for the Initial Implementation
+
+- Implementing a complete replacement for every IMAP server feature.
+- Implementing SMTP immediately.
+- Implementing every possible IMAP extension.
+- Providing a webmail interface.
+- Requiring a particular desktop mail client.
+- Implementing distributed mailbox synchronization across multiple proxy instances.
+
+## 16. Acceptance Criteria
+
+The initial usable implementation should satisfy the following:
+
+1. A user can configure an upstream IMAP account.
+2. An existing IMAP client can connect to the local endpoint.
+3. Mailbox names and message metadata are available locally.
+4. Recent messages are downloaded automatically.
+5. Downloaded messages remain available after restarting the application.
+6. A client can retrieve a fully cached message without contacting upstream.
+7. A client can browse cached mail while upstream is unavailable.
+8. Missing message content can be retrieved when upstream becomes available.
+9. Synchronization resumes after connectivity returns.
+10. Message UIDs and mailbox identity remain consistent.
+11. The application can distinguish cached, partially cached, and uncached messages.
+12. Configuration controls the synchronization and caching policy.
+13. Local storage does not silently discard downloaded messages under default settings.
+
+
+
+---
+
+**Final architectural direction:** Build a local, persistent, synchronized IMAP mailbox with a client-facing IMAP interface and an independent upstream synchronization engine. Do not build the project around temporary interception and caching of individual upstream IMAP command responses.
+
+
