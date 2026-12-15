@@ -1293,7 +1293,7 @@ Download headers for all discovered messages according to configured policy.
 - Tests cover recent scheduling, restart recovery, old-message exclusion, and
   a custom window.
 - `cargo test`: 144 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 411d484.
 
 ### G46 — Implement lazy retrieval of older message bodies ⬜
 
