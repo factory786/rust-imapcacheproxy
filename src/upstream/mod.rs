@@ -9,6 +9,7 @@ pub mod connection;
 pub mod credentials;
 pub mod discovery;
 pub mod fetch;
+pub mod sync;
 pub mod tls;
 
 #[cfg(test)]
@@ -22,6 +23,10 @@ pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{fetch_and_store_message, FetchReport};
+pub use sync::{
+    sync_account, sync_configured_accounts, AccountSyncContext, AccountSyncOutcome,
+    AccountSyncReport, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
+};
 pub use tls::TlsConnectorFactory;
 
 /// Capabilities reported by an upstream IMAP server.
@@ -33,6 +38,15 @@ pub struct UpstreamCapabilities {
     pub move_support: bool,
     pub uidplus: bool,
     pub starttls: bool,
+}
+
+/// UID state reported when a mailbox is selected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpstreamMailboxStatus {
+    pub exists: u32,
+    pub uidvalidity: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub highest_modseq: Option<u64>,
 }
 
 /// A mailbox discovered on the upstream server.

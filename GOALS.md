@@ -957,7 +957,7 @@ Retrieve:
 
 # 6. Synchronization engine
 
-### G34 — Implement initial account synchronization ⬜
+### G34 — Implement initial account synchronization ✅
 
 Synchronize each newly configured account independently.
 
@@ -974,6 +974,27 @@ Synchronize each newly configured account independently.
 - Local mailbox metadata accurately represents the upstream mailbox.
 - Synchronization progress is persisted.
 - One account's synchronization does not block another.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::select_mailbox` and `search_all_uids` provide the UID
+  discovery needed after mailbox discovery.
+- `src/upstream/sync.rs` runs capabilities, mailbox discovery, UID search,
+  batched metadata/header FETCH, metadata persistence, and body-download
+  scheduling for one account.
+- `sync_configured_accounts` connects and synchronizes configured accounts
+  concurrently; one account's connection or failure does not serialize the
+  others.
+- Mailbox sync status and last-success timestamps are persisted through
+  `mark_mailbox_sync_started`, `mark_mailbox_sync_completed`, and
+  `mark_mailbox_sync_failed`.
+- Body downloads are queued once per message in `pending_operations` through
+  `enqueue_body_download`.
+- `Database::list_accounts` and `find_account` provide the account boundary
+  used by the synchronizer.
+- Tests cover concurrent synchronization of two accounts, mailbox/message
+  persistence, body scheduling, and duplicate scheduling avoidance.
+- `cargo test`: 120 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G35 — Implement incremental mailbox synchronization ⬜
 

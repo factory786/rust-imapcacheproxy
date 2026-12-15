@@ -10,6 +10,7 @@ mod eviction;
 mod mailboxes;
 mod messages;
 pub mod migrations;
+mod operations;
 mod recovery;
 mod usage;
 
@@ -20,6 +21,7 @@ use sea_orm::{ConnectOptions, Database as SeaDatabase, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
+pub use operations::PendingBodyDownload;
 
 const SQLITE_MAX_CONNECTIONS: u32 = 5;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
