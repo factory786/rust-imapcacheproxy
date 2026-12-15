@@ -625,7 +625,7 @@ Persist:
 - Migration `m20261215_000003_fix_app_metadata_timestamps` repairs legacy SQLite `app_metadata` tables whose timestamp columns were created as TEXT, preserving rows and converting timestamps to INTEGER.
 - Test `legacy_app_metadata_timestamps_are_migrated` reproduces the legacy schema and verifies the repair.
 - Message content-state persistence is added by G23; remaining repository operations are pending G97.
-- Commit: `daf0369` (merge of G21 core schema); legacy timestamp repair merged separately.
+- Commit: `daf0369` (merge of G21 core schema); legacy timestamp repair: `97b3277`.
 
 ### G22 — Implement filesystem message storage ✅
 
