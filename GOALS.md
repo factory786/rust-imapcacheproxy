@@ -55,9 +55,9 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 2 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 0 | 2 | 6 | 0 |
+| 4. Database and message storage | 0 | 2 | 7 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
-| 6. Synchronization engine | 0 | 0 | 9 | 0 |
+| 6. Synchronization engine | 0 | 0 | 10 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
 | 8. Client-facing IMAP functionality | 0 | 0 | 8 | 0 |
 | 9. Offline operation | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **2** | **14** | **76** | **2** |
+| **Total** | **2** | **14** | **78** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -616,6 +616,26 @@ Support configurable retention policies.
 
 ---
 
+### G95 — Define message section and content-status storage interface ⬜
+
+Define the storage boundary for retrieving message content by section.
+
+**Requirements:**
+- Full-message retrieval.
+- Header retrieval.
+- Body retrieval.
+- MIME-part retrieval by section identifier.
+- Explicit content status.
+- Explicit unsupported-section result.
+- No dependency on IMAP protocol types.
+
+**Acceptance criteria:**
+- The interface is project-owned and unit-tested.
+- Unsupported sections return an explicit result, not fabricated content.
+- The filesystem store implements full-message retrieval and content status.
+
+---
+
 # 5. Upstream connectivity
 
 ### G28 — Select Rust IMAP client implementation ⬜
@@ -806,6 +826,27 @@ Detect messages removed from upstream.
 - Deleted messages are no longer presented as active remote mailbox messages.
 - Retained local content is not confused with an active remote message.
 - Deletions are correctly handled after restart.
+
+---
+
+### G96 — Define upstream and synchronization interfaces ⬜
+
+Define the read-only boundary between the synchronization engine and an
+upstream IMAP source.
+
+**Requirements:**
+- Upstream capability description.
+- Remote mailbox discovery.
+- Remote message metadata retrieval.
+- Remote message content retrieval.
+- Synchronization engine entry points.
+- Project-owned request and response types.
+- No dependency on a specific IMAP client library.
+
+**Acceptance criteria:**
+- The interfaces compile and have unit tests.
+- The upstream boundary is read-only at this milestone.
+- Local modification replay remains deferred to the offline-modification goals.
 
 ---
 
