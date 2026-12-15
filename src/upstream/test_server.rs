@@ -221,10 +221,11 @@ where
 }
 
 fn login_matches(command: &str, options: &TestServerOptions) -> bool {
-    let upper = command.to_ascii_uppercase();
-    let username = options.username.to_ascii_uppercase();
-    let password = options.password.to_ascii_uppercase();
-    upper.contains(&username) && upper.contains(&password)
+    let mut parts = command.split_whitespace();
+    let _login = parts.next();
+    let username = parts.next().unwrap_or("").trim_matches('"');
+    let password = parts.next().unwrap_or("").trim_matches('"');
+    username == options.username && password == options.password
 }
 
 async fn write_fetch<S>(
