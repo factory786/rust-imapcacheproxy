@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 8 | 0 | 1 | 0 |
+| 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **11** | **12** | **72** | **2** |
+| **Total** | **12** | **12** | **71** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -726,9 +726,9 @@ Report:
 - Startup logs total bytes, complete/partial/unavailable counts, missing files, orphaned files, and growth.
 - Tests: `usage_counts_content_and_tracks_growth`, `usage_snapshot_survives_database_reopen`.
 - Growth is the delta from the previous startup snapshot, not a time-series history.
-- Commit: pending merge.
+- Commit: `3687896` (merge of G26 storage usage).
 
-### G27 — Implement configurable retention and eviction ⬜
+### G27 — Implement configurable retention and eviction ✅
 
 Support configurable retention policies.
 
@@ -741,6 +741,16 @@ Support configurable retention policies.
 - Eviction is disabled by default.
 - Configured eviction preserves metadata.
 - Evicted content is distinguishable from content never downloaded.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `RetentionConfig` defaults to no content retention and no storage limit.
+- CLI flags `--content-retention-days` and `--storage-limit-bytes` configure the policy.
+- `src/storage/eviction.rs` provides `RetentionPolicy`, `evict_content`, and `EvictionReport`.
+- `src/database/eviction.rs` selects complete messages and marks them `content_evicted` without deleting metadata.
+- Eviction removes files only after the database state changes, preserving message rows and flags.
+- Tests: `eviction_is_disabled_by_default`, `time_based_eviction_preserves_metadata`, `storage_limit_evicts_oldest_content`.
+- Metadata retention remains indefinite; eviction applies to downloaded content only.
+- Commit: pending merge.
 
 ---
 
@@ -1447,7 +1457,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 78 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 82 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡

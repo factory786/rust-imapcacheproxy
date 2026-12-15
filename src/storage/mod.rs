@@ -1,13 +1,17 @@
+mod eviction;
 mod filesystem;
 mod publish;
 mod recovery;
 mod usage;
 
+pub use eviction::{
+    evict_content, EvictionCandidate, EvictionIndex, EvictionReport, RetentionPolicy,
+};
 pub use filesystem::FilesystemMessageStore;
 pub use publish::{publish_message, ContentStateWriter};
 pub use recovery::{
     recover_storage, ContentIndex, MessageContentRecord, RecoveryReport, COMPLETE_CONTENT_STATE,
-    HEADERS_AVAILABLE_CONTENT_STATE, METADATA_ONLY_CONTENT_STATE,
+    CONTENT_EVICTED_STATE, HEADERS_AVAILABLE_CONTENT_STATE, METADATA_ONLY_CONTENT_STATE,
 };
 pub use usage::{measure_storage, StorageUsageReport, UsageSnapshotStore};
 

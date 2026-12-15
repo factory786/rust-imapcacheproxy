@@ -5,6 +5,7 @@
 
 mod content_state;
 pub mod entities;
+mod eviction;
 pub mod migrations;
 mod recovery;
 mod usage;
