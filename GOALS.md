@@ -1315,7 +1315,7 @@ Older message bodies should be downloaded when requested.
 - Tests verify one upstream body fetch followed by a cache hit, and the
   offline error mapping.
 - `cargo test`: 146 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: b2bfe7e.
 
 ### G47 — Implement attachment handling ⬜
 
