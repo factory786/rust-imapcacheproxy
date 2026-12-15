@@ -305,7 +305,7 @@ local IMAP endpoint.
 - Tests: 19 configuration tests, 3 accounts-file tests, `sync_accounts_inserts_and_updates_without_duplicates`, 2 namespace tests, and `account_failures_are_isolated`.
 - Manual verification: two accounts loaded from TOML, persisted to SQLite, and logged independently at startup.
 - Remaining: the concrete synchronization engine (Milestone 5), client-facing namespace/auth wiring (G9–G12), persisted per-account status transitions, and connection-limit enforcement.
-- Commit: pending merge.
+- Commit: `9f5b004` (merge of G97 multi-account support).
 
 ---
 
@@ -761,7 +761,7 @@ Support configurable retention policies.
 - Eviction removes files only after the database state changes, preserving message rows and flags.
 - Tests: `eviction_is_disabled_by_default`, `time_based_eviction_preserves_metadata`, `storage_limit_evicts_oldest_content`.
 - Metadata retention remains indefinite; eviction applies to downloaded content only.
-- Commit: pending merge.
+- Commit: `0cc6d23` (merge of G27 retention).
 
 ---
 
