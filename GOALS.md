@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Initial goal register
+**Status:** Active development — upstream synchronization and caching implemented through G49
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -56,9 +56,9 @@ _Last updated: 2026-12-15._
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
-| 5. Upstream connectivity | 0 | 0 | 6 | 0 |
-| 6. Synchronization engine | 1 | 0 | 9 | 0 |
-| 7. Caching and download policy | 0 | 0 | 7 | 0 |
+| 5. Upstream connectivity | 6 | 0 | 0 | 0 |
+| 6. Synchronization engine | 9 | 1 | 0 | 0 |
+| 7. Caching and download policy | 6 | 1 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 0 | 0 | 8 | 0 |
 | 9. Offline operation | 0 | 0 | 7 | 0 |
 | 10. Search and indexing | 0 | 0 | 5 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **12** | **13** | **70** | **2** |
+| **Total** | **32** | **15** | **48** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
