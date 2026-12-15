@@ -3,6 +3,7 @@
 //! SeaORM is used so the schema and repository layer can target SQLite first
 //! and add PostgreSQL or MySQL drivers without redesigning the domain model.
 
+mod accounts;
 mod content_state;
 pub mod entities;
 mod eviction;

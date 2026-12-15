@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,6 +25,14 @@ impl SecurityMode {
     pub fn is_encrypted(self) -> bool {
         matches!(self, SecurityMode::Tls | SecurityMode::StartTls)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SecurityMode::Tls => "implicit",
+            SecurityMode::StartTls => "starttls",
+            SecurityMode::Plaintext => "plaintext",
+        }
+    }
 }
 
 /// Upstream account connection settings.
@@ -49,6 +58,141 @@ impl Default for UpstreamConfig {
     }
 }
 
+/// Per-account synchronization policy overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPolicyConfig {
+    pub download_recent_days: Option<u64>,
+    pub download_on_demand: bool,
+}
+
+impl Default for SyncPolicyConfig {
+    fn default() -> Self {
+        Self {
+            download_recent_days: None,
+            download_on_demand: true,
+        }
+    }
+}
+
+/// One independently configured upstream account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountConfig {
+    /// Stable local account name used in the mailbox namespace.
+    pub name: String,
+    pub upstream: UpstreamConfig,
+    /// Opaque reference to credential material; never a secret.
+    pub auth_reference: String,
+    pub tls_server_name: Option<String>,
+    pub allow_plaintext: bool,
+    pub connection_limit: u16,
+    pub backoff: Duration,
+    /// Local users allowed to access this account. Empty means all local users.
+    pub local_users: Vec<String>,
+    pub sync_policy: SyncPolicyConfig,
+}
+
+impl Default for AccountConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            upstream: UpstreamConfig::default(),
+            auth_reference: String::new(),
+            tls_server_name: None,
+            allow_plaintext: false,
+            connection_limit: 1,
+            backoff: Duration::from_secs(30),
+            local_users: Vec::new(),
+            sync_policy: SyncPolicyConfig::default(),
+        }
+    }
+}
+
+impl AccountConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(Error::Config("account name must not be empty".to_string()));
+        }
+        if self.name.chars().any(|character| {
+            character.is_whitespace() || character == '/' || character.is_control()
+        }) {
+            return Err(Error::Config(
+                "account name must not contain whitespace, '/' or control characters".to_string(),
+            ));
+        }
+        validate_upstream(&self.upstream)?;
+
+        if self.auth_reference.trim().is_empty() {
+            return Err(Error::Config(
+                "account auth_reference must not be empty".to_string(),
+            ));
+        }
+        if self.upstream.security == SecurityMode::Plaintext && !self.allow_plaintext {
+            return Err(Error::Config(format!(
+                "account {} uses plaintext upstream security without allow_plaintext",
+                self.name
+            )));
+        }
+        if let Some(server_name) = &self.tls_server_name {
+            if server_name.trim().is_empty() {
+                return Err(Error::Config(
+                    "tls_server_name must not be blank".to_string(),
+                ));
+            }
+        }
+        if self.connection_limit == 0 {
+            return Err(Error::Config(
+                "connection_limit must be greater than zero".to_string(),
+            ));
+        }
+        if self.backoff.is_zero() {
+            return Err(Error::Config(
+                "backoff must be greater than zero".to_string(),
+            ));
+        }
+        if self.sync_policy.download_recent_days == Some(0) {
+            return Err(Error::Config(
+                "download_recent_days must be greater than zero".to_string(),
+            ));
+        }
+
+        let mut users = HashSet::new();
+        for user in &self.local_users {
+            if user.trim().is_empty() {
+                return Err(Error::Config(
+                    "local user names must not be empty".to_string(),
+                ));
+            }
+            if !users.insert(user.to_ascii_lowercase()) {
+                return Err(Error::Config(format!(
+                    "duplicate local user {} for account {}",
+                    user, self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_upstream(upstream: &UpstreamConfig) -> Result<()> {
+    if upstream.host.trim().is_empty() {
+        return Err(Error::Config("upstream host must not be empty".to_string()));
+    }
+    if upstream.host.chars().any(char::is_whitespace) {
+        return Err(Error::Config(
+            "upstream host must not contain whitespace".to_string(),
+        ));
+    }
+    if upstream.port == 0 {
+        return Err(Error::Config("upstream port must not be zero".to_string()));
+    }
+    if upstream.username.trim().is_empty() {
+        return Err(Error::Config(
+            "upstream username must not be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Retention and eviction settings. Disabled by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RetentionConfig {
@@ -64,7 +208,7 @@ pub struct Config {
     pub local_addr: SocketAddr,
     /// Required to bind the local listener to a non-loopback address.
     pub allow_external_listener: bool,
-    pub upstream: UpstreamConfig,
+    pub accounts: Vec<AccountConfig>,
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
     pub retention: RetentionConfig,
@@ -77,7 +221,7 @@ impl Default for Config {
                 .parse()
                 .expect("DEFAULT_LOCAL_ADDR is a valid socket address"),
             allow_external_listener: false,
-            upstream: UpstreamConfig::default(),
+            accounts: Vec::new(),
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
             retention: RetentionConfig::default(),
@@ -98,35 +242,44 @@ impl Config {
             )));
         }
 
-        if self.upstream.host.trim().is_empty() {
-            return Err(Error::Config("upstream host must not be empty".to_string()));
-        }
-
-        if self.upstream.host.chars().any(char::is_whitespace) {
+        if self.accounts.is_empty() {
             return Err(Error::Config(
-                "upstream host must not contain whitespace".to_string(),
+                "at least one upstream account must be configured".to_string(),
             ));
         }
 
-        if self.upstream.port == 0 {
-            return Err(Error::Config("upstream port must not be zero".to_string()));
-        }
-
-        if self.upstream.username.trim().is_empty() {
-            return Err(Error::Config(
-                "upstream username must not be empty".to_string(),
-            ));
+        let mut names = HashSet::new();
+        for account in &self.accounts {
+            account.validate()?;
+            if !names.insert(account.name.to_ascii_lowercase()) {
+                return Err(Error::Config(format!(
+                    "duplicate account name: {}",
+                    account.name
+                )));
+            }
         }
 
         if self.database_path.as_os_str().is_empty() {
             return Err(Error::Config("database path must not be empty".to_string()));
         }
-
         if self.storage_path.as_os_str().is_empty() {
             return Err(Error::Config("storage path must not be empty".to_string()));
         }
-
         Ok(())
+    }
+
+    /// Accounts visible to a local authenticated user.
+    pub fn accounts_for_local_user(&self, user: &str) -> Vec<&AccountConfig> {
+        self.accounts
+            .iter()
+            .filter(|account| {
+                account.local_users.is_empty()
+                    || account
+                        .local_users
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(user))
+            })
+            .collect()
     }
 }
 
@@ -134,14 +287,23 @@ impl Config {
 mod tests {
     use super::*;
 
-    fn valid_config() -> Config {
-        Config {
+    fn valid_account() -> AccountConfig {
+        AccountConfig {
+            name: "work".to_string(),
             upstream: UpstreamConfig {
                 host: "imap.example.com".to_string(),
                 port: 993,
                 security: SecurityMode::Tls,
                 username: "user@example.com".to_string(),
             },
+            auth_reference: "work-credentials".to_string(),
+            ..AccountConfig::default()
+        }
+    }
+
+    fn valid_config() -> Config {
+        Config {
+            accounts: vec![valid_account()],
             ..Config::default()
         }
     }
@@ -151,7 +313,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.local_addr.to_string(), DEFAULT_LOCAL_ADDR);
         assert!(config.local_addr.ip().is_loopback());
-        assert_eq!(config.upstream.security, SecurityMode::Tls);
+        assert!(config.accounts.is_empty());
+        assert_eq!(
+            AccountConfig::default().upstream.security,
+            SecurityMode::Tls
+        );
         assert!(!config.allow_external_listener);
     }
 
@@ -168,9 +334,11 @@ mod tests {
     }
 
     #[test]
-    fn default_config_is_incomplete_until_upstream_is_set() {
+    fn default_config_is_incomplete_until_an_account_is_set() {
         let err = Config::default().validate().unwrap_err();
-        assert!(matches!(err, Error::Config(message) if message.contains("upstream host")));
+        assert!(
+            matches!(err, Error::Config(message) if message.contains("at least one upstream account"))
+        );
     }
 
     #[test]
@@ -192,7 +360,7 @@ mod tests {
     #[test]
     fn zero_upstream_port_is_rejected() {
         let mut config = valid_config();
-        config.upstream.port = 0;
+        config.accounts[0].upstream.port = 0;
         assert!(matches!(
             config.validate().unwrap_err(),
             Error::Config(message) if message.contains("port")
@@ -202,7 +370,7 @@ mod tests {
     #[test]
     fn blank_username_is_rejected() {
         let mut config = valid_config();
-        config.upstream.username = "   ".to_string();
+        config.accounts[0].upstream.username = "   ".to_string();
         assert!(matches!(
             config.validate().unwrap_err(),
             Error::Config(message) if message.contains("username")
@@ -212,7 +380,7 @@ mod tests {
     #[test]
     fn host_with_whitespace_is_rejected() {
         let mut config = valid_config();
-        config.upstream.host = "imap example.com".to_string();
+        config.accounts[0].upstream.host = "imap example.com".to_string();
         assert!(matches!(
             config.validate().unwrap_err(),
             Error::Config(message) if message.contains("whitespace")
@@ -227,6 +395,65 @@ mod tests {
             config.validate().unwrap_err(),
             Error::Config(message) if message.contains("storage path")
         ));
+    }
+
+    #[test]
+    fn duplicate_account_names_are_rejected() {
+        let mut config = valid_config();
+        let mut duplicate = valid_account();
+        duplicate.name = "WORK".to_string();
+        config.accounts.push(duplicate);
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("duplicate account name")
+        ));
+    }
+
+    #[test]
+    fn account_names_cannot_contain_namespace_separator() {
+        let mut config = valid_config();
+        config.accounts[0].name = "work/archive".to_string();
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("account name")
+        ));
+    }
+
+    #[test]
+    fn incomplete_account_is_rejected() {
+        let mut config = valid_config();
+        config.accounts[0].auth_reference.clear();
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("auth_reference")
+        ));
+    }
+
+    #[test]
+    fn plaintext_requires_explicit_opt_in() {
+        let mut config = valid_config();
+        config.accounts[0].upstream.security = SecurityMode::Plaintext;
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("allow_plaintext")
+        ));
+        config.accounts[0].allow_plaintext = true;
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn local_user_maps_to_allowed_accounts() {
+        let mut config = valid_config();
+        let mut archive = valid_account();
+        archive.name = "archive".to_string();
+        archive.local_users = vec!["alice".to_string()];
+        config.accounts.push(archive);
+
+        let alice = config.accounts_for_local_user("alice");
+        assert_eq!(alice.len(), 2);
+        let bob = config.accounts_for_local_user("bob");
+        assert_eq!(bob.len(), 1);
+        assert_eq!(bob[0].name, "work");
     }
 
     #[test]

@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use imapcacheproxy::config::{Config, RetentionConfig, SecurityMode, UpstreamConfig};
+use imapcacheproxy::config::{
+    load_accounts_file, AccountConfig, Config, RetentionConfig, SecurityMode, SyncPolicyConfig,
+    UpstreamConfig,
+};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::storage::{
     evict_content, measure_storage, recover_storage, FilesystemMessageStore, RetentionPolicy,
@@ -42,9 +45,17 @@ struct Cli {
     #[arg(long)]
     allow_external_listener: bool,
 
+    /// TOML file defining multiple upstream accounts.
+    #[arg(long)]
+    accounts_file: Option<PathBuf>,
+
+    /// Stable local name for the single CLI-configured account.
+    #[arg(long, default_value = "default")]
+    account_name: String,
+
     /// Upstream IMAP host.
     #[arg(long)]
-    upstream_host: String,
+    upstream_host: Option<String>,
 
     /// Upstream IMAP port.
     #[arg(long, default_value_t = 993)]
@@ -56,7 +67,31 @@ struct Cli {
 
     /// Upstream IMAP username.
     #[arg(long)]
-    username: String,
+    username: Option<String>,
+
+    /// Opaque credential reference for the single CLI-configured account.
+    #[arg(long, default_value = "default-credentials")]
+    auth_reference: String,
+
+    /// TLS server name override for the single CLI-configured account.
+    #[arg(long)]
+    tls_server_name: Option<String>,
+
+    /// Allow plaintext upstream security for the single CLI-configured account.
+    #[arg(long)]
+    allow_plaintext: bool,
+
+    /// Maximum upstream connections for the single CLI-configured account.
+    #[arg(long, default_value_t = 1)]
+    connection_limit: u16,
+
+    /// Backoff in seconds after upstream failures for the single CLI-configured account.
+    #[arg(long, default_value_t = 30)]
+    backoff_seconds: u64,
+
+    /// Local user allowed to access the single CLI-configured account.
+    #[arg(long = "local-user")]
+    local_user: Vec<String>,
 
     /// Path to the metadata database.
     #[arg(long, default_value = "data/imapcacheproxy.db")]
@@ -76,16 +111,38 @@ struct Cli {
 }
 
 impl Cli {
-    fn into_config(self) -> Config {
-        Config {
+    fn into_config(self) -> Result<Config> {
+        let accounts = if let Some(path) = &self.accounts_file {
+            load_accounts_file(path)?
+        } else {
+            let host = self.upstream_host.ok_or_else(|| {
+                anyhow::anyhow!("--upstream-host is required when --accounts-file is not used")
+            })?;
+            let username = self.username.ok_or_else(|| {
+                anyhow::anyhow!("--username is required when --accounts-file is not used")
+            })?;
+            vec![AccountConfig {
+                name: self.account_name,
+                upstream: UpstreamConfig {
+                    host,
+                    port: self.upstream_port,
+                    security: self.security.into(),
+                    username,
+                },
+                auth_reference: self.auth_reference,
+                tls_server_name: self.tls_server_name,
+                allow_plaintext: self.allow_plaintext,
+                connection_limit: self.connection_limit,
+                backoff: Duration::from_secs(self.backoff_seconds),
+                local_users: self.local_user,
+                sync_policy: SyncPolicyConfig::default(),
+            }]
+        };
+
+        Ok(Config {
             local_addr: self.local_addr,
             allow_external_listener: self.allow_external_listener,
-            upstream: UpstreamConfig {
-                host: self.upstream_host,
-                port: self.upstream_port,
-                security: self.security.into(),
-                username: self.username,
-            },
+            accounts,
             database_path: self.database_path,
             storage_path: self.storage_path,
             retention: RetentionConfig {
@@ -94,7 +151,7 @@ impl Cli {
                     .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
                 storage_limit_bytes: self.storage_limit_bytes,
             },
-        }
+        })
     }
 }
 
@@ -102,7 +159,9 @@ impl Cli {
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let config = Cli::parse().into_config();
+    let config = Cli::parse()
+        .into_config()
+        .context("invalid configuration")?;
     config.validate().context("invalid configuration")?;
 
     if let Some(parent) = config.database_path.parent() {
@@ -128,6 +187,10 @@ async fn main() -> Result<()> {
         .context("metadata database health check failed")?;
     imapcacheproxy::database::restrict_sqlite_file_permissions(&config.database_path)
         .context("failed to restrict metadata database permissions")?;
+    let accounts = database
+        .sync_accounts(&config.accounts)
+        .await
+        .context("failed to persist upstream accounts")?;
 
     let store = FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
@@ -146,12 +209,16 @@ async fn main() -> Result<()> {
         .context("storage usage measurement failed")?;
 
     log::info!("local listener: {}", config.local_addr);
-    log::info!(
-        "upstream: {}:{} (security: {:?})",
-        config.upstream.host,
-        config.upstream.port,
-        config.upstream.security
-    );
+    for account in &accounts {
+        log::info!(
+            "account {}: {}:{} (security: {}, status: {})",
+            account.local_name,
+            account.upstream_host,
+            account.upstream_port,
+            account.tls_mode,
+            account.status
+        );
+    }
     log::info!(
         "database: {} (driver: {:?})",
         config.database_path.display(),

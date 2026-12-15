@@ -52,7 +52,7 @@ _Last updated: 2026-12-15._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 1 | 3 | 3 | 0 |
+| 1. Foundation and architecture | 1 | 4 | 2 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **12** | **12** | **71** | **2** |
+| **Total** | **12** | **13** | **70** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -140,10 +140,9 @@ normal` confirms `imap-codec` is not a production dependency.
 Still pending: persistence (Milestone 3), upstream client selection
 (Milestone 4), synchronization implementation (Milestone 5), and the
 front-facing server (Milestone 7). G13–G17, G4, and G22 remain 🟡 because
-their persistence or implementation criteria are not yet met. Multi-account
-support (G97) also remains ⬜: the account model is account-scoped, but
-multi-account configuration, persistence, namespace routing, and per-account
-synchronization are not implemented.
+their persistence or implementation criteria are not yet met. G97 is 🟡: multi-account configuration, persistence, namespace routing, and a
+failure-isolated account scheduler are implemented; runtime synchronization
+and client authentication remain pending.
 
 ---
 
@@ -269,10 +268,10 @@ Implement centralized configuration with sensible defaults.
 **Implementation evidence (2026-12-15):**
 - `Config`, `UpstreamConfig`, and `SecurityMode` in `src/config/settings.rs` with documented defaults.
 - `Config::validate` rejects non-loopback listeners unless explicitly allowed, empty hosts/usernames, zero ports, and empty paths.
-- CLI mapping in `src/main.rs`. A configuration file and the full documented setting set are not implemented yet.
-- Multiple-account configuration is required by G97 but is not implemented yet.
+- CLI mapping in `src/main.rs` and a TOML accounts file via `--accounts-file`. The full documented setting set remains incomplete.
+- Multi-account configuration is provided by G97; runtime synchronization remains pending.
 
-### G97 — Support multiple upstream IMAP accounts ⬜
+### G97 — Support multiple upstream IMAP accounts 🟡
 
 Support multiple independently configured upstream IMAP accounts through one
 local IMAP endpoint.
@@ -295,6 +294,18 @@ local IMAP endpoint.
 - One account's failure does not stop other accounts or the local listener.
 - Per-account status and errors are observable.
 - Tests cover configuration validation, identity scoping, and failure isolation.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `AccountConfig` and `Config.accounts` in `src/config/settings.rs` define independent host, port, username, auth reference, TLS, connection limit, backoff, local users, and sync-policy overrides.
+- `Config::validate` rejects duplicate account names, incomplete accounts, plaintext without opt-in, zero connection limits, zero backoff, and duplicate local users.
+- `src/config/accounts_file.rs` loads multiple accounts from TOML via `--accounts-file`; CLI flags still configure one account.
+- `src/database/accounts.rs` provides `Database::sync_accounts`, which inserts or updates accounts without duplicates and preserves runtime status.
+- `src/mailbox/namespace.rs` builds and parses account-scoped mailbox names (`account/mailbox`), preventing cross-account collisions.
+- `src/sync/mod.rs` provides `synchronize_accounts`, which runs accounts concurrently and returns per-account outcomes; one account's error does not stop the others.
+- Tests: 19 configuration tests, 3 accounts-file tests, `sync_accounts_inserts_and_updates_without_duplicates`, 2 namespace tests, and `account_failures_are_isolated`.
+- Manual verification: two accounts loaded from TOML, persisted to SQLite, and logged independently at startup.
+- Remaining: the concrete synchronization engine (Milestone 5), client-facing namespace/auth wiring (G9–G12), persisted per-account status transitions, and connection-limit enforcement.
+- Commit: pending merge.
 
 ---
 
@@ -438,7 +449,7 @@ Represent upstream accounts independently.
 - `TlsConfig::validate` rejects blank or whitespace server names and plaintext mode without `allow_plaintext`.
 - `Account::new`/`Account::validate` reject empty names, hosts, and usernames, zero ports, and invalid TLS settings.
 - Tests: `auth_reference_rejects_empty_or_control_values`, `tls_config_rejects_plaintext_without_opt_in`, `tls_config_rejects_blank_server_name`, `account_status_defaults_to_unknown`, `account_new_validates_connection_fields`.
-- The model supports multiple account instances; multi-account configuration and persistence remain pending (G97).
+- The model supports multiple account instances; multi-account configuration and persistence are provided by G97 (runtime synchronization remains pending).
 - Persistence and runtime account-status transitions remain pending (Milestone 3).
 - Commit: `f6609bb` (merge of `feature/G13-account-model`).
 
@@ -1457,7 +1468,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 82 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 94 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡

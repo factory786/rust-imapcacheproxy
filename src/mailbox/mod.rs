@@ -1,5 +1,6 @@
 mod backend;
 mod model;
+mod namespace;
 
 pub use backend::{
     DeleteRequest, ExpungeRequest, FetchItem, FetchRequest, FetchedContent, FetchedMessage,
@@ -11,3 +12,4 @@ pub use model::{
     Mailbox, MailboxAttributes, MailboxId, Message, MessageId, MessageIdentity, MessageSection,
     MimePart, MimeStructure, SyncState, SyncStatus, TlsConfig, TlsMode,
 };
+pub use namespace::{local_mailbox_name, split_local_mailbox_name, NAMESPACE_SEPARATOR};
