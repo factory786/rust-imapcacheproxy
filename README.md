@@ -22,14 +22,14 @@ with an upstream server.
 
 | Capability | Status |
 |---|---|
-| Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; TOML selected, loading not implemented) |
-| Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; no persistence) |
-| Multiple upstream IMAP accounts | ⬜ Not implemented (required; account-scoped model exists, configuration/persistence pending) |
+| Central configuration with validation | 🟡 Partial (CLI flags, TOML accounts file, defaults, validation; full setting set pending) |
+| Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
 | Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery; IMAP wiring pending) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
 | Retention and eviction | ✅ Implemented (opt-in content retention and storage limit; metadata preserved) |
+| Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, failure-isolated scheduler; sync/auth wiring pending) |
 | Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
 | IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
 | Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check; repositories pending) |
@@ -93,14 +93,17 @@ The current binary validates configuration, opens the SQLite metadata database,
 applies migrations, and prepares the message storage directory. It then reports
 that the runtime subsystems are not implemented yet.
 
-The CLI flags below configure a single transitional upstream account. The
-required target configuration is a TOML file with an `[[accounts]]` array; TOML
-loading is not implemented yet.
+The CLI flags below configure one upstream account. To configure multiple
+accounts, pass a TOML file with an `[[accounts]]` array via `--accounts-file`.
 
 ```sh
 cargo run -- \
   --upstream-host imap.example.com \
   --username user@example.com
+```
+
+```sh
+cargo run -- --accounts-file accounts.toml
 ```
 
 ### Configuration options
@@ -109,44 +112,61 @@ cargo run -- \
 |---|---|---|
 | `--local-addr` | `127.0.0.1:1143` | Address for the local IMAP listener |
 | `--allow-external-listener` | disabled | Permit binding the listener to a non-loopback address |
-| `--upstream-host` | required | Upstream IMAP host |
+| `--accounts-file` | none | TOML file defining multiple upstream accounts |
+| `--account-name` | `default` | Local name for the single CLI-configured account |
+| `--upstream-host` | required without `--accounts-file` | Upstream IMAP host |
 | `--upstream-port` | `993` | Upstream IMAP port |
 | `--security` | `tls` | Upstream transport security: `tls`, `start-tls`, or `plaintext` |
-| `--username` | required | Upstream IMAP username |
+| `--username` | required without `--accounts-file` | Upstream IMAP username |
+| `--auth-reference` | `default-credentials` | Opaque credential reference for the single account |
+| `--tls-server-name` | none | TLS server name override for the single account |
+| `--allow-plaintext` | disabled | Permit plaintext upstream security |
+| `--connection-limit` | `1` | Maximum upstream connections for the single account |
+| `--backoff-seconds` | `30` | Backoff after upstream failures |
+| `--local-user` | all users | Local user allowed to access the single account; repeatable |
 | `--database-path` | `data/imapcacheproxy.db` | Path to the metadata database |
 | `--storage-path` | `data/messages` | Directory for stored message content |
+| `--content-retention-days` | disabled | Evict complete content older than this many days |
+| `--storage-limit-bytes` | unlimited | Evict oldest content above this storage limit |
 
-TOML is the selected configuration file format. Loading is not implemented yet,
-so the current binary accepts CLI flags for one account only. Multiple-account
-configuration will use an `[[accounts]]` array; see `REQUIREMENTS.md` §4.3.
+TOML is the selected configuration file format. The current file schema covers
+upstream accounts; other settings remain CLI flags. See `REQUIREMENTS.md` §4.3.
 
 ### Multiple accounts
 
-Multiple upstream IMAP accounts are required. The target TOML shape is:
+Multiple upstream IMAP accounts are configured with a TOML `[[accounts]]`
+array:
 
 ```toml
 [[accounts]]
 name = "work"
 host = "imap.work.example"
 port = 993
+security = "tls"
 username = "alice@work.example"
-auth = "work-credentials"
-tls = "implicit"
+auth_reference = "work-credentials"
+connection_limit = 2
+backoff_seconds = 30
+local_users = ["alice"]
+
+[accounts.sync_policy]
+download_recent_days = 30
+download_on_demand = true
 
 [[accounts]]
 name = "personal"
 host = "imap.personal.example"
-port = 993
+security = "starttls"
 username = "alice@personal.example"
-auth = "personal-credentials"
-tls = "implicit"
+auth_reference = "personal-credentials"
+local_users = ["alice", "bob"]
 ```
 
-The exact schema, including credential-reference syntax, is not final. Each
-account will have independent credentials, TLS settings, synchronization
-status, and policy overrides. Local mailboxes will be exposed under an
-account-scoped namespace, initially proposed as `<account>/<remote-mailbox>`.
-This is not implemented yet.
+Each account has independent host, port, username, credential reference, TLS
+settings, connection limit, backoff, local-user mapping, and sync-policy
+overrides. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
+Configuration, persistence, and failure-isolated account scheduling are
+implemented; runtime synchronization and client authentication remain pending.
 
 ## Security notes
 

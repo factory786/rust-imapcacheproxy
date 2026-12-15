@@ -1252,15 +1252,16 @@ Date:              2026-12-15
 ```text
 Decision:          Configuration file format
 Selected technology: TOML
-Version:           Not yet added (expected: toml crate with serde)
+Version:           serde 1.0.230; toml 1.2.3
 Alternatives:      YAML, JSON, environment variables only
 Reason:            TOML is readable, has stable Rust support, expresses nested
                    account and policy settings cleanly, and avoids YAML's
                    implicit typing pitfalls.
 Constraints:       Validation remains explicit and must reject unsafe values.
                    Secrets must not be written to ordinary configuration logs.
-Known limitations: Configuration file loading is not implemented yet; the
-                   current binary accepts CLI flags only.
+Known limitations: The TOML file currently defines upstream accounts only;
+                   other settings remain CLI flags. Credentials remain opaque
+                   references.
 Date:              2026-12-15
 ```
 
@@ -1268,15 +1269,14 @@ Date:              2026-12-15
 
 ```text
 Decision:          Implementation language and async runtime
-Selected technology: Rust stable; Tokio intended
-Version:           Rust stable (verified on 1.100.1); Tokio version to be pinned
-                   when networking is added
+Selected technology: Rust stable; Tokio 1.x
+Version:           Rust stable (verified on 1.100.1); Tokio 1.x
 Alternatives:      async-std
 Reason:            Tokio is the de-facto standard for async networking in Rust
                    and is supported by the selected IMAP crates.
-Constraints:       The dependency is not added until a runtime subsystem needs
-                   it, to avoid unused dependencies.
-Known limitations: No runtime subsystem exists yet.
+Constraints:       Async tasks must have explicit lifecycle and failure handling.
+Known limitations: Networking and the concrete synchronization runtime are not
+                   implemented yet.
 Date:              2026-12-15
 ```
 
