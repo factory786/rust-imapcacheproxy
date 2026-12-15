@@ -118,6 +118,19 @@ impl MessageStore for FilesystemMessageStore {
         cleanup_temp_dir(&self.temp_dir)
     }
 
+    fn content_size(&self, reference: &StorageReference) -> Result<Option<u64>> {
+        let path = self.path_for(reference);
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Ok(Some(metadata.len())),
+            Ok(_) => Err(Error::Storage(format!(
+                "inspect message {}: not a regular file",
+                path.display()
+            ))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage_error("inspect message size", &path, error)),
+        }
+    }
+
     fn read_range(
         &self,
         reference: &StorageReference,

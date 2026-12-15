@@ -7,6 +7,7 @@ mod content_state;
 pub mod entities;
 pub mod migrations;
 mod recovery;
+mod usage;
 
 use std::path::Path;
 use std::time::Duration;

@@ -9,6 +9,7 @@ use super::{MessageStore, StorageReference};
 
 pub const COMPLETE_CONTENT_STATE: &str = "complete";
 pub const METADATA_ONLY_CONTENT_STATE: &str = "metadata_only";
+pub const HEADERS_AVAILABLE_CONTENT_STATE: &str = "headers_available";
 
 /// Message content state read from the metadata database.
 #[derive(Debug, Clone, PartialEq, Eq)]

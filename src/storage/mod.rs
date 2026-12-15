@@ -1,13 +1,15 @@
 mod filesystem;
 mod publish;
 mod recovery;
+mod usage;
 
 pub use filesystem::FilesystemMessageStore;
 pub use publish::{publish_message, ContentStateWriter};
 pub use recovery::{
     recover_storage, ContentIndex, MessageContentRecord, RecoveryReport, COMPLETE_CONTENT_STATE,
-    METADATA_ONLY_CONTENT_STATE,
+    HEADERS_AVAILABLE_CONTENT_STATE, METADATA_ONLY_CONTENT_STATE,
 };
+pub use usage::{measure_storage, StorageUsageReport, UsageSnapshotStore};
 
 use std::io::Read;
 
@@ -88,6 +90,11 @@ pub trait MessageStore: Send + Sync {
     /// Remove temporary files left by interrupted writes.
     fn cleanup_temporary_files(&self) -> Result<usize> {
         Ok(0)
+    }
+
+    /// Report the size of stored content, or `None` when it is absent.
+    fn content_size(&self, reference: &StorageReference) -> Result<Option<u64>> {
+        Ok(self.load(reference)?.map(|content| content.len() as u64))
     }
 
     /// Read a byte range from complete content.

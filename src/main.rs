@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{Config, SecurityMode, UpstreamConfig};
 use imapcacheproxy::database::{Database, DatabaseConfig};
-use imapcacheproxy::storage::{recover_storage, FilesystemMessageStore};
+use imapcacheproxy::storage::{measure_storage, recover_storage, FilesystemMessageStore};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SecurityModeArg {
@@ -117,6 +117,9 @@ async fn main() -> Result<()> {
     let recovery = recover_storage(&store, &database)
         .await
         .context("storage recovery failed")?;
+    let usage = measure_storage(&store, &database, &database)
+        .await
+        .context("storage usage measurement failed")?;
 
     log::info!("local listener: {}", config.local_addr);
     log::info!(
@@ -138,6 +141,16 @@ async fn main() -> Result<()> {
         recovery.cleared_references,
         recovery.inconsistent_records,
         recovery.orphaned_files
+    );
+    log::info!(
+        "storage usage: {} bytes ({} complete, {} partial, {} unavailable, {} missing files, {} orphaned files, growth: {:?})",
+        usage.total_bytes,
+        usage.complete_messages,
+        usage.partial_messages,
+        usage.unavailable_messages,
+        usage.missing_files,
+        usage.orphaned_files,
+        usage.growth_bytes
     );
 
     println!(
