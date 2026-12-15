@@ -1048,7 +1048,7 @@ Use QRESYNC and CONDSTORE when supported.
 - `cargo test`: 124 unit tests and 4 protocol integration tests pass.
 - Commit: b481a5f.
 
-### G37 — Implement UID-based fallback synchronization ⬜
+### G37 — Implement UID-based fallback synchronization ✅
 
 Provide fallback synchronization using UID-based operations.
 
@@ -1057,6 +1057,19 @@ Provide fallback synchronization using UID-based operations.
 - Deletions are detected.
 - Flag changes are reconciled.
 - UIDVALIDITY changes trigger mailbox reconciliation.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- New messages are discovered with `UID SEARCH UID <cursor+1>:*` through
+  `ImapUpstream::search_uids_since`.
+- Deletions are detected by comparing `UID SEARCH ALL` with local UIDs and
+  removing stale rows and cached content.
+- Flag changes are reconciled with `UID FETCH ... (UID FLAGS)`, used both as
+  the non-CONDSTORE fallback and for initial flag state.
+- UIDVALIDITY changes delete the previous message generation and cursor,
+  forcing a full mailbox reconciliation.
+- Tests cover each acceptance criterion, including a no-CONDSTORE server.
+- `cargo test`: 124 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G38 — Implement IDLE-based change detection ⬜
 
