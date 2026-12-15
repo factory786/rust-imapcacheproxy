@@ -53,6 +53,7 @@ pub struct TestServerOptions {
     pub uids: Vec<u32>,
     pub idle_events: Vec<String>,
     pub close_on_idle: bool,
+    pub close_on_fetch: bool,
     pub flags: String,
     pub internal_date: String,
     pub header: Vec<u8>,
@@ -77,6 +78,7 @@ impl Default for TestServerOptions {
             uids: vec![101],
             idle_events: Vec::new(),
             close_on_idle: false,
+            close_on_fetch: false,
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
             header,
@@ -281,6 +283,9 @@ where
             write_line(stream, &format!("* SEARCH {list}")).await?;
             write_line(stream, &format!("{tag} OK SEARCH completed")).await?;
         } else if upper.starts_with("UID FETCH ") {
+            if options.close_on_fetch {
+                return Ok(ConnectionAction::Continue);
+            }
             write_fetch(stream, tag, command, options, body_fetches).await?;
         } else if upper.starts_with("LOGOUT") {
             write_line(stream, "* BYE logging out").await?;

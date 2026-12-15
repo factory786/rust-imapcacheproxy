@@ -1295,7 +1295,7 @@ Download headers for all discovered messages according to configured policy.
 - `cargo test`: 144 unit tests and 4 protocol integration tests pass.
 - Commit: 411d484.
 
-### G46 — Implement lazy retrieval of older message bodies ⬜
+### G46 — Implement lazy retrieval of older message bodies ✅
 
 Older message bodies should be downloaded when requested.
 
@@ -1304,6 +1304,18 @@ Older message bodies should be downloaded when requested.
 - Missing content is fetched online.
 - Retrieved content is persisted.
 - Offline cache misses return appropriate errors.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `load_cached_content` reads complete content from the message store without
+  an upstream call.
+- `get_or_fetch_message_content` returns cached content first and otherwise
+  fetches, persists, and returns the missing body.
+- A network failure during a cache miss becomes `Error::Unavailable`, which
+  distinguishes an offline miss from a nonexistent message.
+- Tests verify one upstream body fetch followed by a cache hit, and the
+  offline error mapping.
+- `cargo test`: 146 unit tests and 4 protocol integration tests pass.
+- Commit: b2bfe7e.
 
 ### G47 — Implement attachment handling ⬜
 
