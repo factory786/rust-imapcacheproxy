@@ -826,6 +826,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_survives_restart_and_resumes_sync() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        sync_one(&db, &store, &account, &server).await;
+
+        let mailbox = inbox(&db, &account).await;
+        let checkpoint = db.load_mailbox_checkpoint(mailbox.id).await.unwrap();
+        assert_eq!(checkpoint.cursor.last_uid_checked, Some(101));
+        assert_eq!(checkpoint.cursor.highest_modseq, Some(7));
+        assert_eq!(checkpoint.sync_status.as_deref(), Some("idle"));
+        assert!(checkpoint.last_successful_sync.is_some());
+        assert!(checkpoint.last_attempted_sync.is_some());
+        db.close().await.unwrap();
+
+        let reopened = database(&dir).await;
+        let restored = reopened.load_mailbox_checkpoint(mailbox.id).await.unwrap();
+        assert_eq!(restored.cursor, checkpoint.cursor);
+        let report = sync_one(&reopened, &store, &account, &server).await;
+        assert_eq!(report.messages, 0);
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_checkpoint_preserves_last_success_and_error() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        sync_one(&db, &store, &account, &server).await;
+
+        let mailbox = inbox(&db, &account).await;
+        let successful = db.load_mailbox_checkpoint(mailbox.id).await.unwrap();
+        db.save_mailbox_cursor(mailbox.id, successful.cursor, "failed", Some("boom"))
+            .await
+            .unwrap();
+        let failed = db.load_mailbox_checkpoint(mailbox.id).await.unwrap();
+        assert_eq!(failed.sync_status.as_deref(), Some("failed"));
+        assert_eq!(failed.last_error.as_deref(), Some("boom"));
+        assert_eq!(failed.last_successful_sync, successful.last_successful_sync);
+
+        db.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn idle_connection_failure_is_reported() {
         let server = spawn_tls(TestServerOptions {
             close_on_idle: true,
