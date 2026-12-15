@@ -858,7 +858,7 @@ Implement:
 - `cargo test`: 103 unit tests and 4 protocol integration tests pass.
 - Commit: pending.
 
-### G30 — Implement upstream authentication ⬜
+### G30 — Implement upstream authentication ✅
 
 Support the authentication mechanisms required by selected providers.
 
@@ -866,6 +866,20 @@ Support the authentication mechanisms required by selected providers.
 - Credentials are handled securely.
 - Authentication errors are distinguished from network failures.
 - Credentials are not logged.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `src/upstream/credentials.rs` provides `CredentialProvider` and
+  `EnvironmentCredentialProvider`; environment keys are derived from the opaque
+  account `auth_reference`.
+- Passwords are wrapped in `secrecy::SecretString`, which redacts debug output
+  and zeroizes on drop.
+- `src/upstream/client.rs` authenticates with `async-imap` LOGIN, applies the
+  connection timeout, and maps authentication failures to
+  `Error::Authentication`.
+- Tests verify successful login, authentication failure, environment-key
+  normalization, and that error text does not contain the supplied password.
+- `cargo test`: 108 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G31 — Implement upstream capability discovery ⬜
 
