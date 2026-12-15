@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{Config, SecurityMode, UpstreamConfig};
 use imapcacheproxy::database::{Database, DatabaseConfig};
-use imapcacheproxy::storage::FilesystemMessageStore;
+use imapcacheproxy::storage::{recover_storage, FilesystemMessageStore};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SecurityModeArg {
@@ -112,8 +112,11 @@ async fn main() -> Result<()> {
     imapcacheproxy::database::restrict_sqlite_file_permissions(&config.database_path)
         .context("failed to restrict metadata database permissions")?;
 
-    FilesystemMessageStore::open(&config.storage_path)
+    let store = FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
+    let recovery = recover_storage(&store, &database)
+        .await
+        .context("storage recovery failed")?;
 
     log::info!("local listener: {}", config.local_addr);
     log::info!(
@@ -128,6 +131,14 @@ async fn main() -> Result<()> {
         database_config.driver
     );
     log::info!("message storage: {}", config.storage_path.display());
+    log::info!(
+        "storage recovery: {} temporary files removed, {} missing files, {} references cleared, {} inconsistent records repaired, {} orphaned files",
+        recovery.temporary_files_removed,
+        recovery.missing_files,
+        recovery.cleared_references,
+        recovery.inconsistent_records,
+        recovery.orphaned_files
+    );
 
     println!(
         "imapcacheproxy: configuration valid; metadata database and message storage are ready."

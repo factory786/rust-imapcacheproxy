@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filesystem commit; stale temporary files are removed at startup.
 - Header, body, MIME-part/attachment, and byte-range retrieval from stored
   messages.
+- Startup storage recovery reconciles database references with filesystem
+  content, clears missing references, and reports orphaned files.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.

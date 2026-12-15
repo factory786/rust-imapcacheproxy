@@ -1,8 +1,13 @@
 mod filesystem;
 mod publish;
+mod recovery;
 
 pub use filesystem::FilesystemMessageStore;
 pub use publish::{publish_message, ContentStateWriter};
+pub use recovery::{
+    recover_storage, ContentIndex, MessageContentRecord, RecoveryReport, COMPLETE_CONTENT_STATE,
+    METADATA_ONLY_CONTENT_STATE,
+};
 
 use std::io::Read;
 
@@ -72,6 +77,18 @@ pub trait MessageStore: Send + Sync {
     /// Open complete content as a streaming reader, or `None` when the
     /// reference is not present.
     fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>>;
+
+    /// List stored content references.
+    fn list_references(&self) -> Result<Vec<StorageReference>> {
+        Err(Error::Unsupported(
+            "list stored content references".to_string(),
+        ))
+    }
+
+    /// Remove temporary files left by interrupted writes.
+    fn cleanup_temporary_files(&self) -> Result<usize> {
+        Ok(0)
+    }
 
     /// Read a byte range from complete content.
     ///
