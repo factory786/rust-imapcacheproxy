@@ -1,11 +1,14 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use imapcacheproxy::config::{Config, SecurityMode, UpstreamConfig};
+use imapcacheproxy::config::{Config, RetentionConfig, SecurityMode, UpstreamConfig};
 use imapcacheproxy::database::{Database, DatabaseConfig};
-use imapcacheproxy::storage::{measure_storage, recover_storage, FilesystemMessageStore};
+use imapcacheproxy::storage::{
+    evict_content, measure_storage, recover_storage, FilesystemMessageStore, RetentionPolicy,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SecurityModeArg {
@@ -62,6 +65,14 @@ struct Cli {
     /// Directory for stored message content.
     #[arg(long, default_value = "data/messages")]
     storage_path: PathBuf,
+
+    /// Evict complete message content older than this many days.
+    #[arg(long)]
+    content_retention_days: Option<u64>,
+
+    /// Evict oldest complete content when storage exceeds this many bytes.
+    #[arg(long)]
+    storage_limit_bytes: Option<u64>,
 }
 
 impl Cli {
@@ -77,6 +88,12 @@ impl Cli {
             },
             database_path: self.database_path,
             storage_path: self.storage_path,
+            retention: RetentionConfig {
+                content_retention: self
+                    .content_retention_days
+                    .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
+                storage_limit_bytes: self.storage_limit_bytes,
+            },
         }
     }
 }
@@ -117,6 +134,13 @@ async fn main() -> Result<()> {
     let recovery = recover_storage(&store, &database)
         .await
         .context("storage recovery failed")?;
+    let policy = RetentionPolicy {
+        content_retention: config.retention.content_retention,
+        storage_limit_bytes: config.retention.storage_limit_bytes,
+    };
+    let eviction = evict_content(&store, &database, &policy)
+        .await
+        .context("storage eviction failed")?;
     let usage = measure_storage(&store, &database, &database)
         .await
         .context("storage usage measurement failed")?;
@@ -141,6 +165,11 @@ async fn main() -> Result<()> {
         recovery.cleared_references,
         recovery.inconsistent_records,
         recovery.orphaned_files
+    );
+    log::info!(
+        "storage eviction: {} messages, {} bytes freed",
+        eviction.evicted_messages,
+        eviction.bytes_freed
     );
     log::info!(
         "storage usage: {} bytes ({} complete, {} partial, {} unavailable, {} missing files, {} orphaned files, growth: {:?})",

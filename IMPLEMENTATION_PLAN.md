@@ -659,7 +659,9 @@ Implement the following initial defaults:
 | Downloaded message retention | Indefinite |
 | Storage limit | Unlimited unless configured |
 
-The configuration layer must allow users to change these policies.
+The configuration layer must allow users to change these policies. The current
+CLI exposes `--content-retention-days` and `--storage-limit-bytes`; metadata
+retention remains indefinite.
 
 ## 9.2 Cache State
 
@@ -1239,9 +1241,9 @@ Reason:            Simple, portable, and streamable. Atomic publication uses a
                    temporary file, flush, and rename. Content is kept separate
                    from metadata.
 Constraints:       Storage references are path-safe opaque names. Database
-                   linkage and retention are not implemented yet.
-Known limitations: No streaming read API and no directory-permission hardening
-                   yet.
+                   linkage, recovery, usage reporting, and retention/eviction
+                   are implemented.
+Known limitations: Directory-permission hardening remains G83.
 Date:              2026-12-15
 ```
 

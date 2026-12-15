@@ -1,3 +1,3 @@
 mod settings;
 
-pub use settings::{Config, SecurityMode, UpstreamConfig};
+pub use settings::{Config, RetentionConfig, SecurityMode, UpstreamConfig};

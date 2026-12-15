@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content, clears missing references, and reports orphaned files.
 - Storage usage reporting with complete/partial/unavailable counts, orphan
   counts, total bytes, and persisted growth snapshots.
+- Opt-in retention and eviction with content age and storage-limit policies;
+  eviction preserves metadata and marks content as evicted.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.

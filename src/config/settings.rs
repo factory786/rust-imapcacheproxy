@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 
@@ -48,6 +49,15 @@ impl Default for UpstreamConfig {
     }
 }
 
+/// Retention and eviction settings. Disabled by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetentionConfig {
+    /// Evict complete message content older than this duration.
+    pub content_retention: Option<Duration>,
+    /// Evict oldest complete content when total storage exceeds this limit.
+    pub storage_limit_bytes: Option<u64>,
+}
+
 /// Application configuration with documented defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -57,6 +67,7 @@ pub struct Config {
     pub upstream: UpstreamConfig,
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
+    pub retention: RetentionConfig,
 }
 
 impl Default for Config {
@@ -69,6 +80,7 @@ impl Default for Config {
             upstream: UpstreamConfig::default(),
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
+            retention: RetentionConfig::default(),
         }
     }
 }
@@ -141,6 +153,13 @@ mod tests {
         assert!(config.local_addr.ip().is_loopback());
         assert_eq!(config.upstream.security, SecurityMode::Tls);
         assert!(!config.allow_external_listener);
+    }
+
+    #[test]
+    fn retention_defaults_to_disabled() {
+        let config = Config::default();
+        assert_eq!(config.retention.content_retention, None);
+        assert_eq!(config.retention.storage_limit_bytes, None);
     }
 
     #[test]
