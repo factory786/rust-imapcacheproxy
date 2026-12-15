@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   eviction preserves metadata and marks content as evicted.
 - Multiple upstream accounts with TOML configuration, validation, persistence,
   account-scoped mailbox names, and failure-isolated concurrent scheduling.
+- Repair legacy SQLite `app_metadata` timestamp columns during migration so
+  existing databases upgrade without a type-decoding failure.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.
