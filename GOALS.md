@@ -368,9 +368,13 @@ Represent upstream accounts independently.
 - Mailboxes can be associated with an account.
 - Internal identifiers are independent of upstream usernames.
 
-**Implementation evidence (2026-12-15):**
-- `Account` and `AccountId` in `src/mailbox/model.rs`; the internal ID is independent of the upstream username.
-- Persistence and account status are not implemented yet.
+**Implementation evidence (2026-12-15, Milestone 2):**
+- `Account`, `AccountId`, `AuthReference`, `TlsConfig`/`TlsMode`, and `AccountStatus` in `src/mailbox/model.rs`.
+- `AuthReference` is an opaque, validated credential reference; it does not contain secret material.
+- `TlsConfig::validate` rejects blank or whitespace server names and plaintext mode without `allow_plaintext`.
+- `Account::new`/`Account::validate` reject empty names, hosts, and usernames, zero ports, and invalid TLS settings.
+- Tests: `auth_reference_rejects_empty_or_control_values`, `tls_config_rejects_plaintext_without_opt_in`, `tls_config_rejects_blank_server_name`, `account_status_defaults_to_unknown`, `account_new_validates_connection_fields`.
+- Persistence and runtime account-status transitions remain pending (Milestone 3).
 
 ### G14 — Implement mailbox model 🟡
 
@@ -1315,7 +1319,7 @@ Test:
 - Sequence number calculation.
 
 **Implementation evidence (2026-12-15):**
-- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, and sync-state defaults.
+- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, and account/TLS/auth-reference validation.
 - UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
 
 ### G88 — Implement storage and database tests ⬜
