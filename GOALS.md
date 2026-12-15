@@ -1252,13 +1252,25 @@ Synchronize mailbox and message metadata proactively.
 - `cargo test`: 142 unit tests and 4 protocol integration tests pass.
 - Commit: 2458744.
 
-### G44 — Implement proactive header synchronization ⬜
+### G44 — Implement proactive header synchronization ✅
 
 Download headers for all discovered messages according to configured policy.
 
 **Acceptance criteria:**
 - Headers remain available offline.
 - Repeated synchronization does not download unchanged headers unnecessarily.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `fetch_metadata` requests `BODY.PEEK[HEADER]` together with envelope,
+  flags, size, and MIME structure.
+- `upsert_message_metadata` persists headers and advances the message to the
+  headers-available content state.
+- Incremental synchronization searches only UIDs above the cursor, so
+  unchanged headers are not fetched again; the repeated-sync test asserts
+  zero new messages on the second pass.
+- Headers are served from the local database after restart.
+- `cargo test`: 142 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G45 — Implement recent-message body synchronization ⬜
 
