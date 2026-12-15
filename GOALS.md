@@ -57,7 +57,7 @@ _Last updated: 2026-12-15._
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 1 | 2 | 6 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
-| 6. Synchronization engine | 0 | 0 | 10 | 0 |
+| 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
 | 8. Client-facing IMAP functionality | 0 | 0 | 8 | 0 |
 | 9. Offline operation | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **3** | **14** | **77** | **2** |
+| **Total** | **4** | **14** | **76** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -160,9 +160,9 @@ Create a modular Rust application with clear subsystem responsibilities.
 - Modules have independently testable responsibilities.
 
 **Implementation evidence (2026-12-15):**
-- `src/lib.rs` exposes `config`, `error`, `mailbox`, and `storage` modules.
-- `src/config/`, `src/error.rs`, `src/mailbox/`, and `src/storage/` implement their documented responsibilities.
-- `imap_server`, `upstream`, `sync`, `search`, `operation`, and `auth` modules are not implemented yet.
+- `src/lib.rs` exposes `config`, `error`, `mailbox`, `storage`, `sync`, and `upstream` modules.
+- `src/config/`, `src/error.rs`, `src/mailbox/`, `src/storage/`, `src/sync/`, and `src/upstream/` define their documented responsibilities.
+- `sync` and `upstream` currently contain interfaces only; `imap_server`, `search`, `operation`, and `auth` are not implemented yet.
 
 ### G3 — Separate client serving from upstream synchronization ⬜
 
@@ -846,7 +846,7 @@ Detect messages removed from upstream.
 
 ---
 
-### G96 — Define upstream and synchronization interfaces ⬜
+### G96 — Define upstream and synchronization interfaces ✅
 
 Define the read-only boundary between the synchronization engine and an
 upstream IMAP source.
@@ -864,6 +864,13 @@ upstream IMAP source.
 - The interfaces compile and have unit tests.
 - The upstream boundary is read-only at this milestone.
 - Local modification replay remains deferred to the offline-modification goals.
+
+**Implementation evidence (2026-12-15, Milestone 2):**
+- `src/upstream/mod.rs`: `UpstreamSource` trait and `UpstreamCapabilities`, `RemoteMailbox`, `RemoteMessageMetadata`, `RemoteMessageContent`.
+- `src/sync/mod.rs`: `SynchronizationEngine` trait and `SyncReport`, `SynchronizationStatus`.
+- Both boundaries use project-owned mailbox models and have no IMAP client dependency.
+- Tests: `upstream_capabilities_default_to_disabled`, `upstream_source_is_object_safe`, `sync_report_defaults_to_empty`, `synchronization_engine_is_object_safe`.
+- The upstream boundary is read-only; local modification replay remains deferred to G70–G74.
 
 ---
 
