@@ -1094,7 +1094,7 @@ Use upstream IDLE where supported.
 - `cargo test`: 127 unit tests and 4 protocol integration tests pass.
 - Commit: b18085f.
 
-### G39 — Implement synchronization scheduler ⬜
+### G39 — Implement synchronization scheduler ✅
 
 Schedule:
 - Initial synchronization.
@@ -1112,6 +1112,19 @@ Schedule:
 - Duplicate jobs are prevented.
 - Metadata synchronization has priority over bulk downloads.
 - Each account is scheduled independently.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `src/upstream/scheduler.rs` defines initial, incremental, full
+  reconciliation, IDLE, manual, and body-download job kinds.
+- Defaults are 300-second polling and 86,400-second full reconciliation,
+  verified by test.
+- Queued and active jobs are tracked per `(account, kind)`, so duplicate jobs
+  are rejected until completion.
+- `next_job` orders metadata jobs before `BodyDownload` jobs.
+- Per-account schedules track independent polling and full-reconciliation
+  deadlines.
+- `cargo test`: 133 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G40 — Implement reconnect and retry strategy ⬜
 
