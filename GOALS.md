@@ -1124,7 +1124,7 @@ Schedule:
 - Per-account schedules track independent polling and full-reconciliation
   deadlines.
 - `cargo test`: 133 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 099a4c9.
 
 ### G40 — Implement reconnect and retry strategy ⬜
 
