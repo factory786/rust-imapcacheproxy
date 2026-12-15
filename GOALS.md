@@ -64,10 +64,10 @@ _Last updated: 2026-12-15._
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
 | 11. Offline modifications | 4 | 1 | 0 | 0 |
 | 12. Reliability and recovery | 5 | 1 | 0 | 0 |
-| 13. Security | 0 | 1 | 4 | 0 |
+| 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **64** | **17** | **13** | **2** |
+| **Total** | **69** | **16** | **9** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1995,45 +1995,65 @@ These goals follow the initial offline-read milestone. The architecture must acc
 
 # 13. Security
 
-### G81 — Implement secure upstream TLS ⬜
+### G81 — Implement secure upstream TLS ✅
 
-**Acceptance criteria:**
-- TLS certificate verification is enabled.
-- Invalid certificates are rejected.
-- TLS configuration is explicit.
+**Implementation evidence (2026-12-15, Milestone 13):**
+- `TlsConnectorFactory` builds rustls client configuration with safe protocol
+  versions and root certificates from the operating-system store plus optional
+  explicit CA roots.
+- Certificate and hostname verification use rustls defaults; no dangerous
+  verifier or certificate-acceptance switch exists.
+- `SecurityMode` requires explicit `tls`, `starttls`, or `plaintext` selection;
+  plaintext requires `allow_plaintext`.
+- Tests: `upstream::tls::tests::rejects_missing_ca_file`,
+  `rejects_empty_server_name`, and `accepts_dns_and_ip_names`.
 
-### G82 — Protect credentials ⬜
+### G82 — Protect credentials ✅
 
-**Acceptance criteria:**
-- Credentials are not stored in ordinary plaintext configuration unless explicitly protected by the chosen deployment policy.
-- Credentials are not logged.
-- Authentication tokens are handled securely.
+**Implementation evidence:**
+- Configuration stores only an `auth_reference`; passwords are read from
+  environment variables by `EnvironmentCredentialProvider` and wrapped in
+  `SecretString`.
+- Account logs contain names, hosts, ports, TLS mode, and status only. No log
+  statement prints a password, token, or credential reference value.
+- Upstream authentication uses the configured username and secret without
+  writing either to the database.
 
-### G83 — Protect local message storage ⬜
+### G83 — Protect local message storage ✅
 
-**Acceptance criteria:**
-- Storage directory permissions restrict access.
-- Database permissions restrict access.
-- Temporary downloads are protected.
+**Implementation evidence:**
+- On Unix, message storage root and temporary directories are restricted to
+  `0700`; message files and temporary files are restricted to `0600`.
+- SQLite database files are restricted to `0600` and their parent directory to
+  `0700`.
+- Temporary downloads are written inside the protected `tmp` directory,
+  flushed, synced, and atomically renamed into place.
+- Tests: `storage::filesystem::tests::storage_directories_and_files_are_private`
+  and `database::tests::sqlite_database_file_is_private`.
 
-### G84 — Restrict local listener exposure 🟡
+### G84 — Restrict local listener exposure ✅
 
-**Acceptance criteria:**
-- Default listener binds to loopback.
-- External exposure requires explicit configuration.
-- Local authentication policy is enforced.
+**Implementation evidence:**
+- Default listener binds to `127.0.0.1:1143`. `Config::validate` and
+  `ServerConfig::validate` reject non-loopback addresses unless
+  `allow_external_listener` is set.
+- The listener enforces local authentication with
+  `EnvPasswordAuthenticator`; only accounts allowed for the configured local
+  user are visible.
+- Tests: `external_listener_is_rejected_by_default`,
+  `external_listener_is_allowed_when_explicit`, `defaults_bind_loopback_on_imap_port`,
+  `authentication_failure_and_read_only_select_are_reported`, and
+  `non_loopback_listener_is_rejected_by_default`.
 
-**Implementation evidence (2026-12-15):**
-- `Config::validate` rejects non-loopback `local_addr` unless `allow_external_listener` is set.
-- Tests: `external_listener_is_rejected_by_default`, `external_listener_is_allowed_when_explicit`, `defaults_bind_loopback_on_imap_port`.
-- The actual listener and local authentication policy are not implemented yet.
+### G85 — Implement safe diagnostic logging ✅
 
-### G85 — Implement safe diagnostic logging ⬜
-
-**Acceptance criteria:**
-- Passwords and authentication tokens are never logged.
-- Message bodies are not logged.
-- Errors provide useful diagnostic information without exposing private data.
+**Implementation evidence:**
+- Logging covers lifecycle, synchronization outcomes, listener errors, TLS
+  trust warnings, and storage/search recovery.
+- No code path logs passwords, authentication tokens, message bodies, or raw
+  message content. Server disconnect logging records only the peer address and
+  protocol error.
+- Errors retain component and operation context for diagnosis.
 
 ---
 

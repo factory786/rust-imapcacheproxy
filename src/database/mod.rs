@@ -220,6 +220,19 @@ pub(crate) fn now_epoch() -> i64 {
 pub fn restrict_sqlite_file_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty() && *parent != Path::new("."))
+    {
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(
+            |error| {
+                Error::Database(format!(
+                    "set database directory permissions {}: {error}",
+                    parent.display()
+                ))
+            },
+        )?;
+    }
     match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -347,6 +360,8 @@ mod tests {
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        let dir_mode = fs::metadata(&dir.0).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
         database.close().await.unwrap();
     }
 
