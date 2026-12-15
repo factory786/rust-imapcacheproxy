@@ -10,6 +10,29 @@ use super::{MessageStore, StorageReference, StoredContent, StoredContentStatus};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(unix)]
+fn restrict_directory(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| storage_error("restrict storage directory", path, error))
+}
+
+#[cfg(not(unix))]
+fn restrict_directory(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Filesystem-backed message store.
 ///
 /// Content is written to a temporary file, flushed, then renamed into place so
@@ -26,6 +49,8 @@ impl FilesystemMessageStore {
         let temp_dir = root.join("tmp");
         fs::create_dir_all(&temp_dir)
             .map_err(|error| storage_error("create storage directory", &temp_dir, error))?;
+        restrict_directory(&root)?;
+        restrict_directory(&temp_dir)?;
         let _ = cleanup_temp_dir(&temp_dir)?;
         Ok(Self { root, temp_dir })
     }
@@ -64,6 +89,7 @@ impl MessageStore for FilesystemMessageStore {
 
         let result = (|| -> io::Result<()> {
             let mut file = File::create(&temp_path)?;
+            restrict_file(&temp_path)?;
             file.write_all(content)?;
             file.sync_all()?;
             fs::rename(&temp_path, &final_path)?;
@@ -580,5 +606,28 @@ mod tests {
             store.content_status(&reference).unwrap(),
             StoredContentStatus::Missing
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn storage_directories_and_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let reference = store.store(MessageId::new(7), b"private").unwrap();
+        let root_mode = fs::metadata(store.root()).unwrap().permissions().mode() & 0o777;
+        let temp_mode = fs::metadata(store.root().join("tmp"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(store.root().join(reference.as_str()))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(root_mode, 0o700);
+        assert_eq!(temp_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
     }
 }

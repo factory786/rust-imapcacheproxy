@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Background synchronization scheduler with lifecycle-managed shutdown.
 - Offline flag changes, copy, move, and expunge backed by a persistent
   operation queue, upstream replay, retry states, and flag conflict detection.
+- Graceful listener and scheduler shutdown with database close on Ctrl-C.
+- Per-account health and synchronization status reporting, including a JSON
+  `--health` CLI mode and storage usage.
+- Documented backup and restore procedure with post-restore health checks.
+- Unix permissions of `0700` for storage/database directories and `0600` for
+  message and database files.
 
 ### Changed
 

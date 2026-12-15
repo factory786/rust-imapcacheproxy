@@ -43,6 +43,7 @@ APPEND remain incomplete.
 | Offline modification queue | 🟡 Partial (persistent flag/delete/copy/move operations, replay, retry, permanent failures, and flag conflicts; APPEND and broader conflict detection pending) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
+| Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, safe logging) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
