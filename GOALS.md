@@ -1046,7 +1046,7 @@ Use QRESYNC and CONDSTORE when supported.
   expose QRESYNC response data, so the implementation does not claim QRESYNC
   support; deletion reconciliation uses UID comparison instead.
 - `cargo test`: 124 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: b481a5f.
 
 ### G37 — Implement UID-based fallback synchronization ⬜
 
