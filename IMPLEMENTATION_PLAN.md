@@ -1321,7 +1321,8 @@ Constraints:       Domain models remain project-owned and are mapped at the
                    are supplied through environment references, not inline
                    TOML passwords.
 Known limitations: Only SQLite is enabled. Core schema is implemented (G21);
-                   repository operations remain pending G23/G97. Database
+                   message content-state persistence is implemented (G23);
+                   remaining repository operations are pending G97. Database
                    directory permissions remain G83.
 Date:              2026-12-15
 ```

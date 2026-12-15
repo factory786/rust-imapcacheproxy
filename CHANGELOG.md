@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check, WAL/foreign-key settings, and private database file permissions.
 - Core metadata schema for accounts, mailboxes, messages, sync state, and
   pending operations with foreign keys and uniqueness constraints.
+- Atomic message publication now updates database availability after the
+  filesystem commit; stale temporary files are removed at startup.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.

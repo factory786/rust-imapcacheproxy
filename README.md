@@ -25,7 +25,7 @@ with an upstream server.
 | Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; TOML selected, loading not implemented) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; no persistence) |
 | Multiple upstream IMAP accounts | ⬜ Not implemented (required; account-scoped model exists, configuration/persistence pending) |
-| Content availability model | 🟡 Partial (states and predicates; not persisted) |
+| Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
 | Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
 | Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
 | Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |

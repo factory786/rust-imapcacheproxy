@@ -55,7 +55,7 @@ _Last updated: 2026-12-15._
 | 1. Foundation and architecture | 1 | 3 | 3 | 0 |
 | 2. IMAP server integration | 1 | 1 | 4 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
-| 4. Database and message storage | 4 | 1 | 4 | 0 |
+| 4. Database and message storage | 5 | 0 | 4 | 0 |
 | 5. Upstream connectivity | 0 | 0 | 6 | 0 |
 | 6. Synchronization engine | 1 | 0 | 9 | 0 |
 | 7. Caching and download policy | 0 | 0 | 7 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **7** | **13** | **75** | **2** |
+| **Total** | **8** | **12** | **75** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -611,8 +611,8 @@ Persist:
 - Unique constraints cover account local names, mailbox names per account, message identity `(mailbox_id, uidvalidity, uid)`, and one sync-state row per mailbox.
 - `src/database/entities/` defines SeaORM entities for every table.
 - Tests: `core_schema_tables_exist`, `foreign_keys_are_enforced`, `unique_account_name_is_enforced`, `unique_message_identity_is_enforced`, `core_records_survive_reopen`.
-- Repository operations are not implemented yet; G23 and G97 add targeted persistence methods.
-- Commit: pending merge.
+- Message content-state persistence is added by G23; remaining repository operations are pending G97.
+- Commit: `daf0369` (merge of G21 core schema).
 
 ### G22 — Implement filesystem message storage ✅
 
@@ -636,9 +636,9 @@ Implement persistent storage of raw messages.
 - `content_status` reports `Complete`/`Missing` from filesystem metadata; header, body, and MIME-part extraction are not implemented yet.
 - `MessageStore::open` provides a streaming `Read` reader; `FilesystemMessageStore` returns a buffered file reader.
 - Tests: `open_streams_large_message_in_chunks` (1 MiB read in 8 KiB chunks), `open_missing_content_returns_none`, `stored_message_survives_store_reopen`.
-- Database linkage remains pending in Milestone 3.
+- Database linkage is provided by G23: `publish_message` updates content availability after filesystem publication.
 
-### G23 — Implement atomic message publication 🟡
+### G23 — Implement atomic message publication ✅
 
 Ensure interrupted downloads cannot appear as complete messages.
 
@@ -652,10 +652,18 @@ Ensure interrupted downloads cannot appear as complete messages.
 - Failed downloads do not appear as complete messages.
 - Crash recovery handles temporary content safely.
 
-**Implementation evidence (2026-12-15):**
+**Implementation evidence (2026-12-15, Milestone 2):**
 - `FilesystemMessageStore::store` writes to `tmp/`, calls `sync_all`, then renames into place.
 - Test: `store_and_load_preserve_binary_content` also asserts the temporary directory is empty after publication.
-- Database availability update after commit is not implemented yet.
+
+**Implementation evidence (2026-12-15, Milestone 3):**
+- `FilesystemMessageStore::store` rejects empty content and keeps the temporary-file, `sync_all`, and rename publication sequence.
+- `FilesystemMessageStore::open` removes stale temporary files left by interrupted writes.
+- `publish_message` stores content first, then calls `ContentStateWriter::mark_content_available`.
+- `Database` implements `ContentStateWriter`, updating `content_state = complete` and `storage_reference` only after publication succeeds.
+- Tests: `store_rejects_empty_content`, `open_removes_stale_temporary_files`, `publish_updates_database_after_store`, `publish_missing_message_returns_not_found`, `publish_rejects_empty_content`.
+- Full content validation beyond non-empty content and orphaned published-file recovery remain G25.
+- Commit: pending merge.
 
 ### G24 — Implement message section retrieval ⬜
 
@@ -1413,7 +1421,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 66 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 71 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡

@@ -1,6 +1,8 @@
 mod filesystem;
+mod publish;
 
 pub use filesystem::FilesystemMessageStore;
+pub use publish::{publish_message, ContentStateWriter};
 
 use std::io::Read;
 

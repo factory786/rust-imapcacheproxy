@@ -26,6 +26,7 @@ impl FilesystemMessageStore {
         let temp_dir = root.join("tmp");
         fs::create_dir_all(&temp_dir)
             .map_err(|error| storage_error("create storage directory", &temp_dir, error))?;
+        cleanup_temp_dir(&temp_dir)?;
         Ok(Self { root, temp_dir })
     }
 
@@ -40,6 +41,11 @@ impl FilesystemMessageStore {
 
 impl MessageStore for FilesystemMessageStore {
     fn store(&self, id: MessageId, content: &[u8]) -> Result<StorageReference> {
+        if content.is_empty() {
+            return Err(Error::InvalidData(
+                "message content must not be empty".to_string(),
+            ));
+        }
         let reference = StorageReference::new(format!("{}.eml", id.get()))?;
         let final_path = self.path_for(&reference);
         let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -106,6 +112,24 @@ impl MessageStore for FilesystemMessageStore {
     }
 }
 
+fn cleanup_temp_dir(temp_dir: &Path) -> Result<()> {
+    let entries = fs::read_dir(temp_dir)
+        .map_err(|error| storage_error("read temporary directory", temp_dir, error))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| storage_error("read temporary entry", temp_dir, error))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| storage_error("inspect temporary entry", &path, error))?;
+        if file_type.is_file() {
+            fs::remove_file(&path)
+                .map_err(|error| storage_error("remove stale temporary file", &path, error))?;
+        }
+    }
+    Ok(())
+}
+
 fn storage_error(action: &str, path: &Path, error: io::Error) -> Error {
     Error::Storage(format!("{action} {}: {error}", path.display()))
 }
@@ -160,6 +184,31 @@ mod tests {
         let reference = store.store(MessageId::new(7), &content).unwrap();
 
         assert_eq!(store.load(&reference).unwrap(), Some(content));
+        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn store_rejects_empty_content() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        assert!(matches!(
+            store.store(MessageId::new(6), b""),
+            Err(Error::InvalidData(_))
+        ));
+        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn open_removes_stale_temporary_files() {
+        let dir = TestDir::new();
+        let first = store(&dir);
+        let stale = dir.0.join("tmp/stale.tmp");
+        fs::write(&stale, b"incomplete").unwrap();
+        assert!(stale.exists());
+
+        drop(first);
+        let _reopened = store(&dir);
+        assert!(!stale.exists());
         assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
     }
 
