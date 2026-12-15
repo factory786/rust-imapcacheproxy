@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, Mailbox, MailboxAttributes, MailboxId, SyncState, SyncStatus};
 use crate::upstream::RemoteMailbox;
 
-use super::entities::mailbox;
+use super::entities::{mailbox, message, sync_state};
 use super::{db_error, now_epoch, Database};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,6 +42,23 @@ impl Database {
             .one(self.connection())
             .await
             .map_err(db_error)?;
+
+        if let Some(existing) = &existing {
+            if let (Some(previous), Some(current)) = (existing.uidvalidity, remote.uidvalidity) {
+                if previous != i64::from(current) {
+                    message::Entity::delete_many()
+                        .filter(message::Column::MailboxId.eq(existing.id))
+                        .exec(self.connection())
+                        .await
+                        .map_err(db_error)?;
+                    sync_state::Entity::delete_many()
+                        .filter(sync_state::Column::MailboxId.eq(existing.id))
+                        .exec(self.connection())
+                        .await
+                        .map_err(db_error)?;
+                }
+            }
+        }
 
         let model = if let Some(existing) = existing {
             let mut active: mailbox::ActiveModel = existing.into();

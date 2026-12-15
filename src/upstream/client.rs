@@ -17,8 +17,8 @@ use crate::mailbox::{
     AuthReference, Envelope, Flags, MailboxAttributes, MessageSection, MimePart, MimeStructure,
 };
 use crate::upstream::{
-    RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata, UpstreamCapabilities,
-    UpstreamMailboxStatus,
+    RemoteFlagUpdate, RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata,
+    UpstreamCapabilities, UpstreamMailboxStatus,
 };
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
@@ -159,15 +159,73 @@ impl ImapUpstream {
 
     /// Return every message UID in the selected mailbox.
     pub async fn search_all_uids(&mut self) -> Result<Vec<u32>> {
+        self.search_uids_since(None).await
+    }
+
+    /// Return UIDs greater than `after_uid`, or all UIDs when absent.
+    pub async fn search_uids_since(&mut self, after_uid: Option<u32>) -> Result<Vec<u32>> {
+        let query = match after_uid {
+            Some(uid) => format!("UID {}:*", uid.saturating_add(1)),
+            None => "ALL".to_string(),
+        };
         let mut uids = self
             .session
-            .uid_search("ALL")
+            .uid_search(query)
             .await
             .map_err(map_imap_error)?
             .into_iter()
             .collect::<Vec<_>>();
         uids.sort_unstable();
         Ok(uids)
+    }
+
+    /// Fetch flags for specific UIDs.
+    pub async fn fetch_flags(&mut self, uids: &[u32]) -> Result<Vec<RemoteFlagUpdate>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uid_set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        self.fetch_flag_query(uid_set, "(UID FLAGS)").await
+    }
+
+    /// Fetch flags changed since a CONDSTORE mod-sequence.
+    pub async fn fetch_flags_changed_since(
+        &mut self,
+        modseq: u64,
+    ) -> Result<Vec<RemoteFlagUpdate>> {
+        self.fetch_flag_query("1:*", &format!("(UID FLAGS) (CHANGEDSINCE {modseq})"))
+            .await
+    }
+
+    async fn fetch_flag_query(
+        &mut self,
+        uid_set: impl AsRef<str>,
+        query: &str,
+    ) -> Result<Vec<RemoteFlagUpdate>> {
+        let fetches = self
+            .session
+            .uid_fetch(uid_set, query)
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+        fetches
+            .into_iter()
+            .map(|fetch| {
+                let uid = fetch.uid.ok_or_else(|| {
+                    Error::Protocol("FETCH response did not include UID".to_string())
+                })?;
+                Ok(RemoteFlagUpdate {
+                    uid,
+                    flags: map_flags(&fetch),
+                })
+            })
+            .collect()
     }
 
     /// Fetch metadata, flags, headers, envelope, and MIME structure.

@@ -1,11 +1,13 @@
-//! Initial synchronization for one upstream account.
+//! Account synchronization for upstream accounts.
+
+use std::collections::BTreeSet;
 
 use futures_util::future::join_all;
 
 use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{Account, AccountId};
-use crate::storage::MessageStore;
+use crate::storage::{MessageStore, StorageReference};
 
 use super::credentials::CredentialProvider;
 use super::discovery::discover_and_persist_mailboxes;
@@ -43,6 +45,8 @@ pub struct AccountSyncReport {
     pub mailboxes: usize,
     pub messages: usize,
     pub scheduled_downloads: usize,
+    pub flags_updated: usize,
+    pub deleted: usize,
 }
 
 /// Result of one account in a multi-account synchronization run.
@@ -123,6 +127,8 @@ pub async fn sync_account(
         mailboxes: 0,
         messages: 0,
         scheduled_downloads: 0,
+        flags_updated: 0,
+        deleted: 0,
     };
 
     for mailbox in mailboxes
@@ -133,21 +139,33 @@ pub async fn sync_account(
             .database
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
-        match sync_mailbox(source, context, account.id, mailbox).await {
-            Ok((messages, scheduled, status)) => {
+        match sync_mailbox(source, context, account.id, mailbox, capabilities).await {
+            Ok(result) => {
                 context
                     .database
-                    .mark_mailbox_sync_completed(mailbox.id, status.uidnext, status.highest_modseq)
+                    .mark_mailbox_sync_completed(
+                        mailbox.id,
+                        result.status.uidnext,
+                        result.status.highest_modseq,
+                    )
                     .await?;
                 report.mailboxes += 1;
-                report.messages += messages;
-                report.scheduled_downloads += scheduled;
+                report.messages += result.messages;
+                report.scheduled_downloads += result.scheduled;
+                report.flags_updated += result.flags_updated;
+                report.deleted += result.deleted;
             }
             Err(error) => {
                 context
                     .database
                     .mark_mailbox_sync_failed(mailbox.id, &error.to_string())
                     .await?;
+                if let Ok(cursor) = context.database.load_mailbox_cursor(mailbox.id).await {
+                    let _ = context
+                        .database
+                        .save_mailbox_cursor(mailbox.id, cursor, "failed", Some(&error.to_string()))
+                        .await;
+                }
                 return Err(error);
             }
         }
@@ -155,25 +173,41 @@ pub async fn sync_account(
     Ok(report)
 }
 
+struct MailboxSyncResult {
+    messages: usize,
+    scheduled: usize,
+    flags_updated: usize,
+    deleted: usize,
+    status: super::UpstreamMailboxStatus,
+}
+
 async fn sync_mailbox(
     source: &mut ImapUpstream,
     context: &AccountSyncContext<'_>,
     account: AccountId,
     mailbox: &crate::mailbox::Mailbox,
-) -> Result<(usize, usize, super::UpstreamMailboxStatus)> {
+    capabilities: UpstreamCapabilities,
+) -> Result<MailboxSyncResult> {
     let status = source.select_mailbox(&mailbox.remote_name).await?;
-    if status.uidvalidity.is_none() {
-        return Err(Error::Protocol(format!(
+    let uidvalidity = status.uidvalidity.ok_or_else(|| {
+        Error::Protocol(format!(
             "mailbox {} did not report UIDVALIDITY",
             mailbox.remote_name
-        )));
+        ))
+    })?;
+    let mut cursor = context.database.load_mailbox_cursor(mailbox.id).await?;
+    if cursor.last_uid_checked.is_none() {
+        cursor.last_uid_checked = context
+            .database
+            .max_message_uid(mailbox, uidvalidity)
+            .await?;
     }
-    let uids = source.search_all_uids().await?;
+
+    let new_uids = source.search_uids_since(cursor.last_uid_checked).await?;
     let mut messages = 0;
     let mut scheduled = 0;
     let batch_size = context.batch_size.max(1);
-
-    for chunk in uids.chunks(batch_size) {
+    for chunk in new_uids.chunks(batch_size) {
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
             let message = context
@@ -191,7 +225,73 @@ async fn sync_mailbox(
             messages += 1;
         }
     }
-    Ok((messages, scheduled, status))
+
+    let upstream_uids = source.search_all_uids().await?;
+    let flag_updates = if capabilities.condstore {
+        match cursor.highest_modseq {
+            Some(modseq) => source.fetch_flags_changed_since(modseq).await?,
+            None => source.fetch_flags(&upstream_uids).await?,
+        }
+    } else {
+        source.fetch_flags(&upstream_uids).await?
+    };
+    let mut flags_updated = 0;
+    for update in flag_updates {
+        if context
+            .database
+            .update_message_flags(mailbox, uidvalidity, update.uid, &update.flags)
+            .await?
+        {
+            flags_updated += 1;
+        }
+    }
+
+    let upstream_set: BTreeSet<u32> = upstream_uids.iter().copied().collect();
+    let local_uids = context
+        .database
+        .list_message_uids(mailbox, uidvalidity)
+        .await?;
+    let mut deleted = 0;
+    for uid in local_uids {
+        if upstream_set.contains(&uid) {
+            continue;
+        }
+        if let Some(message) = context
+            .database
+            .find_message_in_mailbox(mailbox, uidvalidity, uid)
+            .await?
+        {
+            if let Some(reference) = message.storage_reference {
+                let reference = StorageReference::new(reference)?;
+                context.store.remove(&reference)?;
+            }
+            if context
+                .database
+                .delete_message_by_uid(mailbox, uidvalidity, uid)
+                .await?
+                .is_some()
+            {
+                deleted += 1;
+            }
+        }
+    }
+
+    let next_cursor = crate::database::MailboxSyncCursor {
+        last_uid_checked: upstream_uids.last().copied().or(cursor.last_uid_checked),
+        highest_modseq: status.highest_modseq.or(cursor.highest_modseq),
+    };
+    context
+        .database
+        .save_mailbox_cursor(mailbox.id, next_cursor, "idle", None)
+        .await?;
+
+    Ok(MailboxSyncResult {
+        messages,
+        scheduled,
+        flags_updated,
+        deleted,
+        status,
+    })
 }
 
 #[cfg(test)]
@@ -376,7 +476,7 @@ mod tests {
         let repeated = sync_account(&mut work_source, &context, &work)
             .await
             .unwrap();
-        assert_eq!(repeated.messages, 2);
+        assert_eq!(repeated.messages, 0);
         assert_eq!(repeated.scheduled_downloads, 0);
         assert_eq!(
             database
@@ -430,6 +530,172 @@ mod tests {
                 1
             );
         }
+
+        database.close().await.unwrap();
+    }
+
+    async fn sync_one(
+        database: &Database,
+        store: &FilesystemMessageStore,
+        account: &Account,
+        server: &TestServer,
+    ) -> AccountSyncReport {
+        let mut source = connect(server).await;
+        let context = AccountSyncContext::new(database, store);
+        sync_account(&mut source, &context, account).await.unwrap()
+    }
+
+    async fn inbox(database: &Database, account: &Account) -> crate::mailbox::Mailbox {
+        database
+            .list_mailboxes(account.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn incremental_sync_adds_only_new_messages() {
+        let first_server = spawn_tls(TestServerOptions {
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let second_server = spawn_tls(TestServerOptions {
+            uids: vec![101, 102],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        let first = sync_one(&database, &store, &account, &first_server).await;
+        assert_eq!(first.messages, 1);
+        let second = sync_one(&database, &store, &account, &second_server).await;
+        assert_eq!(second.messages, 1);
+        assert_eq!(second.scheduled_downloads, 1);
+        let mailbox = inbox(&database, &account).await;
+        assert_eq!(
+            database
+                .list_message_uids(&mailbox, mailbox.uidvalidity.unwrap())
+                .await
+                .unwrap(),
+            vec![101, 102]
+        );
+
+        let repeated = sync_one(&database, &store, &account, &second_server).await;
+        assert_eq!(repeated.messages, 0);
+        assert_eq!(
+            database
+                .list_message_uids(&mailbox, mailbox.uidvalidity.unwrap())
+                .await
+                .unwrap(),
+            vec![101, 102]
+        );
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn incremental_sync_updates_flags_and_removes_deleted_messages() {
+        let first_server = spawn_tls(TestServerOptions {
+            uids: vec![101, 102],
+            flags: "\\Seen".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let second_server = spawn_tls(TestServerOptions {
+            uids: vec![101],
+            flags: "\\Seen \\Flagged".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        sync_one(&database, &store, &account, &first_server).await;
+        let second = sync_one(&database, &store, &account, &second_server).await;
+        assert_eq!(second.messages, 0);
+        assert_eq!(second.deleted, 1);
+        assert!(second.flags_updated >= 1);
+
+        let mailbox = inbox(&database, &account).await;
+        let uidvalidity = mailbox.uidvalidity.unwrap();
+        let kept = database
+            .find_message_in_mailbox(&mailbox, uidvalidity, 101)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(kept.flags.flagged);
+        assert!(database
+            .find_message_in_mailbox(&mailbox, uidvalidity, 102)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            database
+                .pending_body_downloads(account.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uidvalidity_change_invalidates_local_generation() {
+        let first_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new(
+                "INBOX",
+                "\\HasNoChildren",
+                1,
+                102,
+                Some(7),
+            )],
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let second_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new(
+                "INBOX",
+                "\\HasNoChildren",
+                2,
+                202,
+                Some(8),
+            )],
+            uids: vec![201],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let (account, _) = accounts(&database, 993, 993).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        sync_one(&database, &store, &account, &first_server).await;
+        let second = sync_one(&database, &store, &account, &second_server).await;
+        assert_eq!(second.messages, 1);
+
+        let mailbox = inbox(&database, &account).await;
+        assert_eq!(mailbox.uidvalidity, Some(2));
+        assert!(database
+            .find_message_in_mailbox(&mailbox, 1, 101)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(database
+            .find_message_in_mailbox(&mailbox, 2, 201)
+            .await
+            .unwrap()
+            .is_some());
 
         database.close().await.unwrap();
     }

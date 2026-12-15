@@ -50,7 +50,7 @@ pub struct TestServerOptions {
     pub password: String,
     pub capabilities: String,
     pub mailboxes: Vec<TestMailbox>,
-    pub uid: u32,
+    pub uids: Vec<u32>,
     pub flags: String,
     pub internal_date: String,
     pub header: Vec<u8>,
@@ -72,7 +72,7 @@ impl Default for TestServerOptions {
                 102,
                 Some(7),
             )],
-            uid: 101,
+            uids: vec![101],
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
             header,
@@ -247,7 +247,13 @@ where
             }
             write_line(stream, &format!("{tag} OK [READ-ONLY] EXAMINE completed")).await?;
         } else if upper.starts_with("UID SEARCH ") {
-            write_line(stream, &format!("* SEARCH {}", options.uid)).await?;
+            let uids = searched_uids(&upper, options);
+            let list = uids
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            write_line(stream, &format!("* SEARCH {list}")).await?;
             write_line(stream, &format!("{tag} OK SEARCH completed")).await?;
         } else if upper.starts_with("UID FETCH ") {
             write_fetch(stream, tag, command, options, body_fetches).await?;
@@ -298,41 +304,90 @@ where
     let query = command.to_ascii_uppercase();
     let section = requested_section(&query);
     let body_len = options.body.len();
-    let mut attributes = format!(
-        "UID {} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {} ENVELOPE (\"{}\" \"test message\" ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) NIL NIL NIL \"<msg@example.com>\") BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {body_len} 1 NIL NIL NIL NIL)",
-        options.uid,
-        options.flags,
-        options.internal_date,
-        body_len,
-        options.internal_date
-    );
-
     let payload = section.as_deref().map(|section| match section {
         "HEADER" => options.header.as_slice(),
         _ => options.body.as_slice(),
     });
-    if let Some(payload) = payload {
-        let section = section.as_deref().unwrap_or("");
-        if section.is_empty()
-            || section == "TEXT"
-            || section
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == '.')
-        {
-            body_fetches.fetch_add(1, Ordering::Relaxed);
+
+    for uid in requested_uids(&query, options) {
+        let mut attributes = format!(
+            "UID {uid} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {} ENVELOPE (\"{}\" \"test message\" ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) NIL NIL NIL \"<msg@example.com>\") BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {body_len} 1 NIL NIL NIL NIL)",
+            options.flags, options.internal_date, body_len, options.internal_date
+        );
+        if let Some(payload) = payload {
+            let section = section.as_deref().unwrap_or("");
+            if section.is_empty()
+                || section == "TEXT"
+                || section
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '.')
+            {
+                body_fetches.fetch_add(1, Ordering::Relaxed);
+            }
+            attributes.push_str(&format!(" BODY[{section}] {{{}}}\r\n", payload.len()));
+            stream.write_all(b"* 1 FETCH (").await?;
+            stream.write_all(attributes.as_bytes()).await?;
+            stream.write_all(payload).await?;
+            stream.write_all(b")\r\n").await?;
+        } else {
+            stream.write_all(b"* 1 FETCH (").await?;
+            stream.write_all(attributes.as_bytes()).await?;
+            stream.write_all(b")\r\n").await?;
         }
-        attributes.push_str(&format!(" BODY[{section}] {{{}}}\r\n", payload.len()));
-        stream.write_all(b"* 1 FETCH (").await?;
-        stream.write_all(attributes.as_bytes()).await?;
-        stream.write_all(payload).await?;
-        stream.write_all(b")\r\n").await?;
-    } else {
-        stream.write_all(b"* 1 FETCH (").await?;
-        stream.write_all(attributes.as_bytes()).await?;
-        stream.write_all(b")\r\n").await?;
     }
     write_line(stream, &format!("{tag} OK FETCH completed")).await?;
     Ok(())
+}
+
+fn requested_uids(query: &str, options: &TestServerOptions) -> Vec<u32> {
+    let Some(rest) = query.strip_prefix("UID FETCH ") else {
+        return Vec::new();
+    };
+    let set = rest.split_whitespace().next().unwrap_or("");
+    parse_uid_set(set, &options.uids)
+}
+
+fn searched_uids(query: &str, options: &TestServerOptions) -> Vec<u32> {
+    let Some(rest) = query.strip_prefix("UID SEARCH ") else {
+        return options.uids.clone();
+    };
+    let rest = rest.trim();
+    if rest.eq_ignore_ascii_case("ALL") {
+        return options.uids.clone();
+    }
+    if let Some(set) = rest.strip_prefix("UID ") {
+        return parse_uid_set(set, &options.uids);
+    }
+    options.uids.clone()
+}
+
+fn parse_uid_set(set: &str, available: &[u32]) -> Vec<u32> {
+    let mut uids = Vec::new();
+    for part in set.split(',') {
+        if part == "*" || part == "1:*" {
+            uids.extend_from_slice(available);
+        } else if let Some((start, end)) = part.split_once(':') {
+            let start = start.parse::<u32>().unwrap_or(1);
+            let end = if end == "*" {
+                u32::MAX
+            } else {
+                end.parse::<u32>().unwrap_or(0)
+            };
+            uids.extend(
+                available
+                    .iter()
+                    .copied()
+                    .filter(|uid| *uid >= start && *uid <= end),
+            );
+        } else if let Ok(uid) = part.parse::<u32>() {
+            if available.contains(&uid) {
+                uids.push(uid);
+            }
+        }
+    }
+    uids.sort_unstable();
+    uids.dedup();
+    uids
 }
 
 fn requested_section(query: &str) -> Option<String> {

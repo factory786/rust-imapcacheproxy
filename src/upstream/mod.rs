@@ -61,6 +61,13 @@ pub struct RemoteMailbox {
     pub highest_modseq: Option<u64>,
 }
 
+/// Flags retrieved for a remote message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFlagUpdate {
+    pub uid: u32,
+    pub flags: Flags,
+}
+
 /// Metadata retrieved for a remote message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMessageMetadata {
