@@ -471,6 +471,25 @@ Upstream connection management should include:
 - Authentication failure handling.
 - Connection health tracking.
 
+### Milestone 4 connection implementation
+
+The upstream client uses `async-imap` 0.12 with Tokio. TLS is provided by
+`tokio-rustls` and `rustls`; trust roots come from the operating-system store,
+with an optional `IMAPCACHEPROXY_CA_FILE` for private or test CAs. Certificate
+and hostname verification are mandatory. Implicit TLS and STARTTLS are
+supported. Plaintext-only upstream connections are rejected in Milestone 4.
+
+Credentials are obtained from environment variables keyed by the account's
+opaque `auth_reference`. The account record stores only that reference.
+Secrets are wrapped in a redacted, zeroizing type and must never be logged or
+persisted. Authentication failures are reported separately from network and
+TLS failures.
+
+The project-owned upstream boundary is asynchronous and independent of the
+client crate. The concrete client buffers message literals, so it checks the
+message size before download and rejects oversized content. Full synchronization
+state remains the responsibility of the synchronization engine.
+
 ---
 
 ## 2.6 Synchronization Scheduler
@@ -1066,6 +1085,8 @@ The architecture must enforce the following boundaries:
 - Database and storage access must be restricted to the application account.
 
 Credential storage and encryption details are implementation decisions.
+Milestone 4 uses environment variables keyed by `auth_reference`; secrets are
+not written to the account record, database, logs, or test fixtures.
 
 ---
 

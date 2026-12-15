@@ -798,7 +798,7 @@ Define the storage boundary for retrieving message content by section.
 
 # 5. Upstream connectivity
 
-### G28 — Select Rust IMAP client implementation ⬜
+### G28 — Select Rust IMAP client implementation ✅
 
 Evaluate existing Rust IMAP client libraries.
 
@@ -817,6 +817,18 @@ Evaluate existing Rust IMAP client libraries.
 - Candidate selection is documented.
 - Actual crate APIs are verified.
 - The selected library can perform required synchronization operations.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- Selected `async-imap` 0.12.0 with the `runtime-tokio` feature; decision
+  recorded in `IMPLEMENTATION_PLAN.md` §4.2 and D7.
+- Added `async-imap`, `tokio-rustls`, `rustls`, `rustls-native-certs`,
+  `rustls-pemfile`, `futures-util`, and `secrecy` to `Cargo.toml`.
+- Verified the 0.12.0 source APIs for LOGIN, CAPABILITY, LIST, EXAMINE,
+  UID FETCH/SEARCH, IDLE, literals, and partial FETCH.
+- `cargo check` passes with the selected dependencies.
+- Known limitation: `async-imap` buffers message literals; oversized messages
+  are rejected by the client instead of being streamed.
+- Commit: pending.
 
 ### G29 — Implement upstream connection management ⬜
 
