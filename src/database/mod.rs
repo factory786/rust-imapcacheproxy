@@ -7,6 +7,7 @@ mod accounts;
 mod content_state;
 pub mod entities;
 mod eviction;
+mod mailboxes;
 pub mod migrations;
 mod recovery;
 mod usage;

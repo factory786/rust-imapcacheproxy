@@ -1,0 +1,149 @@
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::mailbox::{AccountId, Mailbox, MailboxAttributes, MailboxId, SyncState, SyncStatus};
+use crate::upstream::RemoteMailbox;
+
+use super::entities::mailbox;
+use super::{db_error, now_epoch, Database};
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredMailboxAttributes {
+    attributes: MailboxAttributes,
+    delimiter: Option<String>,
+}
+
+impl Database {
+    /// Insert or update a mailbox discovered on the upstream server.
+    ///
+    /// Synchronization status and last-sync timestamps are preserved so that
+    /// mailbox discovery does not reset progress.
+    pub async fn upsert_mailbox(
+        &self,
+        account_id: AccountId,
+        remote: &RemoteMailbox,
+    ) -> Result<Mailbox> {
+        let account_id = i64::try_from(account_id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "account id {} does not fit in the database",
+                account_id.get()
+            ))
+        })?;
+        let attributes = serde_json::to_string(&StoredMailboxAttributes {
+            attributes: remote.attributes,
+            delimiter: remote.delimiter.clone(),
+        })
+        .map_err(|error| Error::Database(format!("serialize mailbox attributes: {error}")))?;
+
+        let existing = mailbox::Entity::find()
+            .filter(mailbox::Column::AccountId.eq(account_id))
+            .filter(mailbox::Column::RemoteName.eq(&remote.remote_name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+
+        let model = if let Some(existing) = existing {
+            let mut active: mailbox::ActiveModel = existing.into();
+            active.attributes = Set(attributes);
+            active.uidvalidity = Set(remote.uidvalidity.map(i64::from));
+            active.uidnext = Set(remote.uidnext.map(i64::from));
+            active.highest_modseq = Set(remote
+                .highest_modseq
+                .and_then(|value| i64::try_from(value).ok()));
+            active.updated_at = Set(now_epoch());
+            active.update(self.connection()).await.map_err(db_error)?
+        } else {
+            mailbox::ActiveModel {
+                account_id: Set(account_id),
+                remote_name: Set(remote.remote_name.clone()),
+                attributes: Set(attributes),
+                uidvalidity: Set(remote.uidvalidity.map(i64::from)),
+                uidnext: Set(remote.uidnext.map(i64::from)),
+                highest_modseq: Set(remote
+                    .highest_modseq
+                    .and_then(|value| i64::try_from(value).ok())),
+                last_sync_at: Set(None),
+                sync_status: Set("never_synced".to_string()),
+                created_at: Set(now_epoch()),
+                updated_at: Set(now_epoch()),
+                ..Default::default()
+            }
+            .insert(self.connection())
+            .await
+            .map_err(db_error)?
+        };
+
+        Ok(mailbox_from_model(model))
+    }
+
+    /// List the mailboxes persisted for an account.
+    pub async fn list_mailboxes(&self, account_id: AccountId) -> Result<Vec<Mailbox>> {
+        let account_id = i64::try_from(account_id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "account id {} does not fit in the database",
+                account_id.get()
+            ))
+        })?;
+        let rows = mailbox::Entity::find()
+            .filter(mailbox::Column::AccountId.eq(account_id))
+            .order_by_asc(mailbox::Column::RemoteName)
+            .all(self.connection())
+            .await
+            .map_err(db_error)?;
+        Ok(rows.into_iter().map(mailbox_from_model).collect())
+    }
+
+    /// Load one persisted mailbox.
+    pub async fn find_mailbox(&self, id: MailboxId) -> Result<Mailbox> {
+        let id = i64::try_from(id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "mailbox id {} does not fit in the database",
+                id.get()
+            ))
+        })?;
+        let model = mailbox::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
+        Ok(mailbox_from_model(model))
+    }
+}
+
+fn mailbox_from_model(model: mailbox::Model) -> Mailbox {
+    let stored = serde_json::from_str::<StoredMailboxAttributes>(&model.attributes).ok();
+    let attributes = stored
+        .as_ref()
+        .map(|stored| stored.attributes)
+        .unwrap_or_default();
+    Mailbox {
+        id: MailboxId::new(model.id as u64),
+        account: AccountId::new(model.account_id as u64),
+        remote_name: model.remote_name,
+        delimiter: stored.and_then(|stored| stored.delimiter),
+        attributes,
+        uidvalidity: model
+            .uidvalidity
+            .and_then(|value| u32::try_from(value).ok()),
+        uidnext: model.uidnext.and_then(|value| u32::try_from(value).ok()),
+        highest_modseq: model
+            .highest_modseq
+            .and_then(|value| u64::try_from(value).ok()),
+        sync_state: SyncState {
+            last_successful: model.last_sync_at,
+            last_attempted: None,
+            status: parse_sync_status(&model.sync_status),
+            last_error: None,
+        },
+    }
+}
+
+fn parse_sync_status(value: &str) -> SyncStatus {
+    match value {
+        "idle" => SyncStatus::Idle,
+        "in_progress" => SyncStatus::InProgress,
+        "failed" => SyncStatus::Failed,
+        _ => SyncStatus::NeverSynced,
+    }
+}

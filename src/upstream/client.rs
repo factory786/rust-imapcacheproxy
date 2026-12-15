@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
+use async_imap::types::NameAttribute;
 use async_imap::Session;
+use futures_util::TryStreamExt;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::error::{Error, Result};
-use crate::mailbox::AuthReference;
-use crate::upstream::UpstreamCapabilities;
+use crate::mailbox::{AuthReference, MailboxAttributes};
+use crate::upstream::{RemoteMailbox, UpstreamCapabilities};
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
 use super::credentials::CredentialProvider;
@@ -73,10 +75,86 @@ impl ImapUpstream {
         })
     }
 
+    /// List all mailboxes and read their current UID state.
+    ///
+    /// Non-selectable hierarchy nodes are returned without UID state. Each
+    /// selectable mailbox is examined in turn; EXAMINE does not alter message
+    /// state.
+    pub async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>> {
+        let names = self
+            .session
+            .list(None, Some("*"))
+            .await
+            .map_err(map_imap_error)?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+
+        let mut mailboxes = Vec::with_capacity(names.len());
+        for name in names {
+            let remote_name = name.name().to_string();
+            validate_mailbox_name(&remote_name)?;
+            let delimiter = name.delimiter().map(str::to_string);
+            let mut attributes = MailboxAttributes::default();
+            for attribute in name.attributes() {
+                match attribute {
+                    NameAttribute::NoSelect => attributes.no_select = true,
+                    NameAttribute::Marked => attributes.marked = true,
+                    NameAttribute::NoInferiors => attributes.has_no_children = true,
+                    NameAttribute::Extension(value)
+                        if value.eq_ignore_ascii_case("\\HasChildren") =>
+                    {
+                        attributes.has_children = true;
+                    }
+                    NameAttribute::Extension(value)
+                        if value.eq_ignore_ascii_case("\\HasNoChildren") =>
+                    {
+                        attributes.has_no_children = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            let (uidvalidity, uidnext, highest_modseq) = if attributes.no_select {
+                (None, None, None)
+            } else {
+                let status = self
+                    .session
+                    .examine(&remote_name)
+                    .await
+                    .map_err(map_imap_error)?;
+                (status.uid_validity, status.uid_next, status.highest_modseq)
+            };
+
+            mailboxes.push(RemoteMailbox {
+                remote_name,
+                delimiter,
+                attributes,
+                uidvalidity,
+                uidnext,
+                highest_modseq,
+            });
+        }
+        Ok(mailboxes)
+    }
+
     /// Log out and close the connection.
     pub async fn logout(mut self) -> Result<()> {
         self.session.logout().await.map_err(map_imap_error)
     }
+}
+
+fn validate_mailbox_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|character| matches!(character, '\0' | '\r' | '\n'))
+    {
+        return Err(Error::Protocol(format!(
+            "upstream returned an invalid mailbox name: {name:?}"
+        )));
+    }
+    Ok(())
 }
 
 async fn login(
@@ -201,5 +279,14 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, Error::Authentication(_)), "{error:?}");
         assert!(!error.to_string().contains("wrong-secret"));
+    }
+
+    #[test]
+    fn rejects_unsafe_mailbox_names() {
+        assert!(validate_mailbox_name("INBOX").is_ok());
+        assert!(validate_mailbox_name("Archive/2026").is_ok());
+        assert!(validate_mailbox_name("").is_err());
+        assert!(validate_mailbox_name("bad\nname").is_err());
+        assert!(validate_mailbox_name("bad\0name").is_err());
     }
 }
