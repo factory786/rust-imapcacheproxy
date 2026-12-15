@@ -1,5 +1,8 @@
 //! Fetch message metadata and content from upstream.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, Mailbox, Message};
@@ -15,6 +18,32 @@ pub struct FetchReport {
     pub content_stored: bool,
     /// True when complete content was already cached and not downloaded.
     pub content_skipped: bool,
+}
+
+type ContentKey = (u64, u32, u32);
+
+/// Coordinates concurrent requests for the same uncached message.
+#[derive(Default)]
+pub struct ContentFetchCoordinator {
+    locks: Mutex<HashMap<ContentKey, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl ContentFetchCoordinator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock_for(&self, key: ContentKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
 }
 
 /// Result of reading or fetching one message's complete content.
@@ -89,6 +118,29 @@ pub async fn get_or_fetch_message_content(
         content,
         from_cache: false,
     })
+}
+
+/// Return cached content or fetch it once while coordinating concurrent callers.
+///
+/// Callers waiting on the same message re-check the cache after the first
+/// caller completes, so only one upstream FETCH is needed.
+pub async fn get_or_fetch_message_content_coordinated(
+    source: &mut ImapUpstream,
+    database: &Database,
+    store: &dyn MessageStore,
+    coordinator: &ContentFetchCoordinator,
+    mailbox: &Mailbox,
+    uid: u32,
+) -> Result<RetrievedContent> {
+    let uidvalidity = mailbox.uidvalidity.ok_or_else(|| {
+        Error::InvalidData(format!(
+            "mailbox {} has no UIDVALIDITY",
+            mailbox.remote_name
+        ))
+    })?;
+    let lock = coordinator.lock_for((mailbox.id.get(), uidvalidity, uid));
+    let _guard = lock.lock().await;
+    get_or_fetch_message_content(source, database, store, mailbox, uid).await
 }
 
 /// Summary of processing queued body downloads.
@@ -406,6 +458,45 @@ mod tests {
             .unwrap();
         assert!(second.from_cache);
         assert_eq!(second.content, first.content);
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_share_one_upstream_fetch() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut first_source = connect(&server).await;
+        let mut second_source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let mailbox = mailbox(&mut first_source, &database, account).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let coordinator = ContentFetchCoordinator::new();
+
+        let (first, second) = tokio::join!(
+            get_or_fetch_message_content_coordinated(
+                &mut first_source,
+                &database,
+                &store,
+                &coordinator,
+                &mailbox,
+                101,
+            ),
+            get_or_fetch_message_content_coordinated(
+                &mut second_source,
+                &database,
+                &store,
+                &coordinator,
+                &mailbox,
+                101,
+            ),
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_eq!(first.content, second.content);
+        assert!(first.from_cache || second.from_cache);
         assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
 
         database.close().await.unwrap();

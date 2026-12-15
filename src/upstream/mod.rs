@@ -25,14 +25,16 @@ pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{
-    fetch_and_store_message, get_or_fetch_message_content, load_cached_content,
-    process_pending_body_downloads, BodyDownloadReport, FetchReport, RetrievedContent,
+    fetch_and_store_message, get_or_fetch_message_content,
+    get_or_fetch_message_content_coordinated, load_cached_content, process_pending_body_downloads,
+    BodyDownloadReport, ContentFetchCoordinator, FetchReport, RetrievedContent,
 };
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts, AccountSyncContext,
-    AccountSyncOutcome, AccountSyncReport, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
+    AccountSyncOutcome, AccountSyncReport, CachePolicy, DEFAULT_BODY_DOWNLOAD_WINDOW,
+    DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
 };
 pub use tls::TlsConnectorFactory;
 

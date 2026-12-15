@@ -1317,7 +1317,7 @@ Older message bodies should be downloaded when requested.
 - `cargo test`: 146 unit tests and 4 protocol integration tests pass.
 - Commit: b2bfe7e.
 
-### G47 — Implement attachment handling ⬜
+### G47 — Implement attachment handling 🟡
 
 Preserve attachments with complete downloaded messages.
 
@@ -1328,7 +1328,20 @@ Fetch missing content on demand when online.
 - Missing attachments are not fabricated.
 - Large attachment retrieval is handled efficiently.
 
-### G48 — Implement duplicate-download prevention ⬜
+**Implementation evidence (2026-12-15, Milestone 4):**
+- Complete downloads store the raw MIME message, so attachment bytes are
+  preserved with the body.
+- `MessageStore::read_section` serves headers, body, and MIME-part sections
+  from cached content and returns `NotCached` or `Unsupported` instead of
+  fabricating missing data.
+- Oversized messages are rejected with `Unavailable` while metadata remains
+  usable.
+- Remaining work: client-facing streaming of large attachment sections and
+  persistence of individually fetched sections.
+- `cargo test`: 148 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
+
+### G48 — Implement duplicate-download prevention ✅
 
 Coordinate concurrent requests for the same uncached content.
 
@@ -1336,7 +1349,18 @@ Coordinate concurrent requests for the same uncached content.
 - Multiple clients requesting the same missing content do not cause unnecessary duplicate upstream FETCH operations.
 - All waiting clients receive the resulting content or a clear error.
 
-### G49 — Implement configurable caching policies ⬜
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ContentFetchCoordinator` keeps one async lock per mailbox generation and
+  UID, releasing unused entries as callers finish.
+- `get_or_fetch_message_content_coordinated` serializes cache misses and
+  re-checks the cache after acquiring the lock, so waiting callers reuse the
+  first result.
+- A concurrent two-session test confirms both callers receive identical
+  content with exactly one upstream body fetch.
+- `cargo test`: 148 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
+
+### G49 — Implement configurable caching policies ✅
 
 Support:
 - Lazy.
@@ -1349,6 +1373,18 @@ Support:
 - Global policy is configurable.
 - Default behaviour follows `REQUIREMENTS.md`.
 - Future per-mailbox overrides can be added without redesigning the cache subsystem.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `CachePolicy` models Lazy, Recent(window), Background, Full, and
+  Hybrid(window) policies.
+- `AccountSyncContext::with_cache_policy` configures the global policy; the
+  default is Hybrid with the 90-day recent window required by
+  `REQUIREMENTS.md`.
+- Policy selection is isolated in `should_download_body`, so a future
+  per-mailbox override only needs to supply a mailbox-specific policy.
+- Tests cover every policy variant and the default.
+- `cargo test`: 148 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ---
 
