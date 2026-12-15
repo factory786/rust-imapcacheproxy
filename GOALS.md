@@ -1234,13 +1234,23 @@ upstream IMAP source.
 
 # 7. Caching and download policy
 
-### G43 — Implement metadata-first caching ⬜
+### G43 — Implement metadata-first caching ✅
 
 Synchronize mailbox and message metadata proactively.
 
 **Acceptance criteria:**
 - Mailbox listings are available locally.
 - Message summaries can be displayed without downloading bodies.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- Mailbox discovery persists every selectable mailbox locally, and
+  `Database::list_mailboxes` serves listings without upstream access.
+- Message metadata, envelopes, flags, sizes, and headers are persisted during
+  synchronization while complete bodies are only queued.
+- The concurrency synchronization test verifies local mailbox listings and
+  message summaries with `content.is_complete() == false`.
+- `cargo test`: 142 unit tests and 4 protocol integration tests pass.
+- Commit: 2458744.
 
 ### G44 — Implement proactive header synchronization ⬜
 
