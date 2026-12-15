@@ -118,6 +118,10 @@ struct Cli {
     /// Evict oldest complete content when storage exceeds this many bytes.
     #[arg(long)]
     storage_limit_bytes: Option<u64>,
+
+    /// Print a health report for the database and storage, then exit.
+    #[arg(long)]
+    health: bool,
 }
 
 impl Cli {
@@ -261,13 +265,87 @@ async fn start_sync_scheduler(
     Ok(Some(SyncSchedulerRuntime { handle, shutdown }))
 }
 
+async fn print_health(database_path: PathBuf, storage_path: PathBuf) -> Result<()> {
+    if let Some(parent) = database_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create database directory {}", parent.display())
+            })?;
+        }
+    }
+    let database = Database::connect(
+        &DatabaseConfig::sqlite(&database_path).context("invalid database configuration")?,
+    )
+    .await
+    .context("failed to open metadata database")?;
+    database
+        .run_migrations()
+        .await
+        .context("failed to apply database migrations")?;
+    database
+        .health_check()
+        .await
+        .context("metadata database health check failed")?;
+    let store =
+        FilesystemMessageStore::open(&storage_path).context("failed to prepare message storage")?;
+    let report = database
+        .health_report()
+        .await
+        .context("failed to build health report")?;
+    let usage = measure_storage(&store, &database, &database)
+        .await
+        .context("storage usage measurement failed")?;
+    let accounts = report
+        .accounts
+        .iter()
+        .map(|account| {
+            serde_json::json!({
+                "name": account.name,
+                "status": format!("{:?}", account.status),
+                "last_successful_sync": account.last_successful_sync,
+                "last_attempted_sync": account.last_attempted_sync,
+                "last_error": account.last_error,
+                "mailboxes": account.mailboxes,
+                "known_messages": account.known_messages,
+                "cached_messages": account.cached_messages,
+                "pending_downloads": account.pending_downloads,
+                "pending_operations": account.pending_operations,
+            })
+        })
+        .collect::<Vec<_>>();
+    let output = serde_json::json!({
+        "accounts": accounts,
+        "totals": {
+            "accounts": report.totals.accounts,
+            "mailboxes": report.totals.mailboxes,
+            "known_messages": report.totals.known_messages,
+            "cached_messages": report.totals.cached_messages,
+            "pending_downloads": report.totals.pending_downloads,
+            "pending_operations": report.totals.pending_operations,
+        },
+        "storage": {
+            "total_bytes": usage.total_bytes,
+            "complete_messages": usage.complete_messages,
+            "partial_messages": usage.partial_messages,
+            "unavailable_messages": usage.unavailable_messages,
+            "missing_files": usage.missing_files,
+            "orphaned_files": usage.orphaned_files,
+        },
+    });
+    println!("{output}");
+    database.close().await.context("failed to close database")?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let config = Cli::parse()
-        .into_config()
-        .context("invalid configuration")?;
+    let cli = Cli::parse();
+    if cli.health {
+        return print_health(cli.database_path.clone(), cli.storage_path.clone()).await;
+    }
+    let config = cli.into_config().context("invalid configuration")?;
     config.validate().context("invalid configuration")?;
 
     if let Some(parent) = config.database_path.parent() {
@@ -362,7 +440,7 @@ async fn main() -> Result<()> {
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let backend = Arc::new(LocalBackend::new(Arc::clone(&database), Arc::clone(&store)));
-    let _sync_scheduler = start_sync_scheduler(Arc::clone(&database), Arc::clone(&store)).await?;
+    let sync_scheduler = start_sync_scheduler(Arc::clone(&database), Arc::clone(&store)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
         .ok()
         .filter(|user| !user.trim().is_empty())
@@ -408,6 +486,11 @@ async fn main() -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
-    server.wait().await?;
+    server.wait_for_shutdown().await?;
+    if let Some(runtime) = sync_scheduler {
+        runtime.request_shutdown();
+    }
+    database.close().await.context("failed to close database")?;
+    log::info!("shutdown complete");
     Ok(())
 }

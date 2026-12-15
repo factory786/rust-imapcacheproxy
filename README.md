@@ -41,6 +41,8 @@ APPEND remain incomplete.
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
 | Offline modification queue | 🟡 Partial (persistent flag/delete/copy/move operations, replay, retry, permanent failures, and flag conflicts; APPEND and broader conflict detection pending) |
+| Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
+| Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
@@ -191,6 +193,31 @@ failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
+
+## Backup and restore
+
+The authoritative state is the metadata database (`--database-path`), the
+message content directory (`--storage-path`), and the account configuration
+file (`--accounts-file`) when one is used. Credentials referenced by
+`auth_reference` are environment variables and are not part of the backup.
+
+1. Stop the service cleanly so SQLite checkpoints its WAL and queued operations
+   are no longer being written. Do not copy a live SQLite database file alone.
+2. Copy the database, the entire message storage directory, and the account
+   configuration file to the backup location.
+3. Restore all three to the same paths, or pass the restored paths on the next
+   start. Preserve file permissions.
+4. Start the service normally. Startup runs migrations, storage recovery,
+   search-index recovery, and retention eviction.
+5. Run `imapcacheproxy --health --database-path <db> --storage-path <messages>`
+   and check that missing and orphaned file counts are zero. Missing references
+   are cleared automatically; orphaned files are reported and can be removed
+   manually.
+
+SQLite backups created with the SQLite backup API or `VACUUM INTO` are also
+safe while the service is stopped. A restored database whose message files are
+missing remains usable for metadata-only access; affected messages are reported
+as unavailable until their content is downloaded again.
 
 ## Security notes
 

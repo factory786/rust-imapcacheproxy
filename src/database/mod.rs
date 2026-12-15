@@ -7,6 +7,7 @@ mod accounts;
 mod content_state;
 pub mod entities;
 mod eviction;
+mod health;
 mod mailboxes;
 mod messages;
 pub mod migrations;
@@ -25,6 +26,7 @@ use sea_orm::{ConnectOptions, Database as SeaDatabase, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
+pub use health::{AccountHealth, HealthReport, HealthTotals};
 pub use operations::{MailboxOperation, PendingBodyDownload};
 pub use sync_state::{MailboxSyncCheckpoint, MailboxSyncCursor};
 
@@ -197,8 +199,8 @@ impl Database {
     }
 
     /// Close the connection pool.
-    pub async fn close(self) -> Result<()> {
-        self.connection.close().await.map_err(db_error)
+    pub async fn close(&self) -> Result<()> {
+        self.connection.clone().close().await.map_err(db_error)
     }
 }
 
