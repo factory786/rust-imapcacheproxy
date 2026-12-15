@@ -1149,7 +1149,7 @@ Schedule:
 - Tests cover backoff growth and capping, transient recovery, authentication
   short-circuiting, and attempt limits.
 - `cargo test`: 139 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 0a3e1a5.
 
 ### G41 — Implement synchronization checkpoint persistence ⬜
 
