@@ -90,6 +90,7 @@ counts are crates.io totals and are only a rough maturity signal.
 | `imap-types` | 2.0.0-alpha.8 | MIT OR Apache-2.0 | 1,078,328 | Select with `imap-codec`: misuse-resistant IMAP data types. |
 | `imap-next` | 0.3.4 | MIT OR Apache-2.0 | 126,229 | Select for the session-flow layer: sans-I/O handling of literals, AUTHENTICATE, and IDLE. |
 | `imap-proto` | 0.17.0 | MIT OR Apache-2.0 | 5,616,835 | Fallback codec: lower-level parser used by `async-imap`; less type-safe than `imap-codec`. |
+| `async-imap` | 0.12.0 | MIT OR Apache-2.0 | 2,828,594 | Select for the upstream client: Tokio-compatible async session API with UID FETCH/SEARCH, IDLE, literals, and TLS-capable streams. |
 
 Verified source details:
 
@@ -240,6 +241,38 @@ Candidate evaluation must include:
 The client implementation must not be confused with the front-facing server implementation.
 
 They may use different crates.
+
+## 4.2 Selected upstream client (G28)
+
+Selected technology: `async-imap` 0.12.0 with the `runtime-tokio` feature.
+
+TLS is provided by `tokio-rustls` 0.26 with `rustls` 0.23 and the `ring`
+cryptographic provider. Root certificates are loaded from the operating system
+through `rustls-native-certs` 0.8. An explicit CA file may be supplied through
+`IMAPCACHEPROXY_CA_FILE` for private or test CAs. Certificate and hostname
+verification remain mandatory; there is no insecure bypass.
+
+The following `async-imap` APIs were verified against the 0.12.0 source:
+
+- `Client::new`, `Client::read_response`, and `Client::login`.
+- `Session::capabilities`, `Session::list`, and `Session::examine`.
+- `Session::uid_fetch`, `Session::uid_search`, and `Session::idle`.
+- `Fetch::flags`, `Fetch::internal_date`, `Fetch::envelope`, `Fetch::header`,
+  `Fetch::body`, `Fetch::section`, and `Fetch::bodystructure`.
+- `Session::logout`.
+
+The implementation supports implicit TLS and STARTTLS. A plaintext-only
+upstream connection is rejected in Milestone 4; the configuration still
+requires an explicit opt-in for that mode.
+
+`async-imap` buffers a message literal before exposing it through
+`Fetch::body`. The client therefore enforces a maximum message size and rejects
+oversized content before downloading it. Streaming literal-to-storage downloads
+are deferred until a lower-level client is justified by measured need.
+
+Credentials are supplied through environment variables derived from the
+account's opaque `auth_reference`. The secret itself is never stored in TOML,
+the database, logs, or test fixtures. See decision record D8.
 
 # 5. Internal Application Interfaces
 
@@ -1193,14 +1226,14 @@ Date:
 | Rust | Selected |
 | Tokio-based asynchronous architecture | Intended; not yet added to the dependency set |
 | Front-facing IMAP protocol foundation | Selected: `imap-codec` + `imap-types` + `imap-next` |
-| Upstream Rust IMAP client | Evaluation required |
+| Upstream Rust IMAP client | Selected: `async-imap` 0.12.0 with `runtime-tokio` |
 | Database | Selected: SQLite via SeaORM 2.0.4; PostgreSQL/MySQL deferred |
 | ORM | Selected: SeaORM 2.0.4 |
 | Message storage | Selected: filesystem with atomic publication |
 | Search engine | Not selected |
 | Configuration format | Selected: TOML; loading not yet implemented |
 | Multiple upstream accounts | Required; design accepted (D5) |
-| Credential storage | Not selected |
+| Credential storage | Environment variables keyed by `auth_reference`; secrets are not persisted |
 | SMTP implementation | Deferred |
 
 ## 18.2 Decision records
@@ -1326,6 +1359,61 @@ Known limitations: Only SQLite is enabled. Core schema is implemented (G21);
                    message content-state persistence is implemented (G23);
                    remaining repository operations are pending G97. Database
                    directory permissions remain G83.
+Date:              2026-12-15
+```
+
+### D7 — Upstream IMAP client
+
+```text
+Decision:          Upstream IMAP client
+Selected technology: async-imap 0.12.0 with runtime-tokio
+Version:           async-imap 0.12.0; tokio-rustls 0.26; rustls 0.23;
+                   rustls-native-certs 0.8
+Alternatives:      imap 3.0.0-alpha.15; imap-next 0.3.4 client flow;
+                   imap-proto plus a custom session layer
+Reason:            async-imap is actively maintained, licensed MIT OR
+                   Apache-2.0, and provides the required Tokio-compatible
+                   session operations: LOGIN, CAPABILITY, LIST, EXAMINE,
+                   UID FETCH, UID SEARCH, IDLE, literals, and partial FETCH.
+                   imap-next is lower-level and would require a larger custom
+                   client flow; the synchronous imap crate does not match the
+                   Tokio runtime.
+Constraints:       The client uses rustls with mandatory certificate and
+                   hostname verification. Message literals are buffered by
+                   async-imap, so a maximum message size is enforced before
+                   download. Plaintext-only upstream connections are rejected
+                   in Milestone 4. The project-owned UpstreamSource boundary
+                   remains async and library-independent.
+Known limitations: Large-message streaming is not provided by async-imap;
+                   oversized messages are rejected rather than partially
+                   downloaded. A lower-level streaming client can be added
+                   later without changing the domain model.
+Date:              2026-12-15
+```
+
+### D8 — Upstream credential and TLS handling
+
+```text
+Decision:          Credential references and TLS trust
+Selected approach: Environment variables keyed by auth_reference; rustls
+                   native certificate store; optional IMAPCACHEPROXY_CA_FILE
+Alternatives:      Plaintext TOML passwords; OS keyring; custom credential
+                   database
+Reason:            Environment references avoid persisting secrets in the
+                   repository or metadata database, keep the account record
+                   safe to log, and work in containers and service managers.
+                   Native roots respect the host trust store. An optional CA
+                   file supports private and test servers without weakening
+                   verification.
+Constraints:       The normalized environment key is
+                   IMAPCACHEPROXY_PASSWORD_<AUTH_REFERENCE>. Secrets are wrapped
+                   in a redacted, zeroizing type. Authentication failures must
+                   be distinguishable from network and TLS failures. No
+                   insecure certificate bypass is allowed. Credentials must
+                   never appear in logs or error messages.
+Known limitations: OS keyring integration is not implemented. The environment
+                   must be protected by the service manager or container
+                   runtime.
 Date:              2026-12-15
 ```
 
