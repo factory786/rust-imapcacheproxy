@@ -3,6 +3,7 @@
 //! SeaORM is used so the schema and repository layer can target SQLite first
 //! and add PostgreSQL or MySQL drivers without redesigning the domain model.
 
+mod content_state;
 pub mod entities;
 pub mod migrations;
 
@@ -188,8 +189,15 @@ impl Database {
     }
 }
 
-fn db_error(error: sea_orm::DbErr) -> Error {
+pub(crate) fn db_error(error: sea_orm::DbErr) -> Error {
     Error::Database(error.to_string())
+}
+
+pub(crate) fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// Restrict a SQLite database file to its owner on Unix.
