@@ -19,6 +19,14 @@ pub enum Error {
     Storage(String),
     /// A metadata database operation failed.
     Database(String),
+    /// A network operation failed or timed out.
+    Network(String),
+    /// Upstream authentication failed.
+    Authentication(String),
+    /// TLS negotiation or certificate verification failed.
+    Tls(String),
+    /// The upstream server returned an invalid or unexpected response.
+    Protocol(String),
     /// The requested operation is not supported by this implementation.
     Unsupported(String),
 }
@@ -32,6 +40,10 @@ impl fmt::Display for Error {
             Error::Unavailable(message) => write!(f, "unavailable: {message}"),
             Error::Storage(message) => write!(f, "storage error: {message}"),
             Error::Database(message) => write!(f, "database error: {message}"),
+            Error::Network(message) => write!(f, "network error: {message}"),
+            Error::Authentication(message) => write!(f, "authentication error: {message}"),
+            Error::Tls(message) => write!(f, "TLS error: {message}"),
+            Error::Protocol(message) => write!(f, "protocol error: {message}"),
             Error::Unsupported(message) => write!(f, "unsupported: {message}"),
         }
     }

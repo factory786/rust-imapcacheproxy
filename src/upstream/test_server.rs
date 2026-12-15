@@ -1,0 +1,292 @@
+//! Minimal in-process IMAP server for upstream client tests.
+//!
+//! This server implements only the commands exercised by the client tests. It
+//! is not a protocol conformance implementation and is never compiled into the
+//! production binary.
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use rcgen::generate_simple_self_signed;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::ServerConfig;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+
+#[derive(Debug, Clone)]
+pub struct TestServerOptions {
+    pub username: String,
+    pub password: String,
+    pub capabilities: String,
+    pub mailbox: String,
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub highest_modseq: Option<u64>,
+    pub uid: u32,
+    pub flags: String,
+    pub internal_date: String,
+    pub header: Vec<u8>,
+    pub body: Vec<u8>,
+}
+
+impl Default for TestServerOptions {
+    fn default() -> Self {
+        let header = b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\n".to_vec();
+        let body = b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n".to_vec();
+        Self {
+            username: "user@example.com".to_string(),
+            password: "secret".to_string(),
+            capabilities: "IMAP4rev1 IDLE MOVE UIDPLUS CONDSTORE QRESYNC STARTTLS".to_string(),
+            mailbox: "INBOX".to_string(),
+            uidvalidity: 1,
+            uidnext: 102,
+            highest_modseq: Some(7),
+            uid: 101,
+            flags: "\\Seen".to_string(),
+            internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
+            header,
+            body,
+        }
+    }
+}
+
+pub struct TestServer {
+    pub addr: SocketAddr,
+    pub certificate: CertificateDer<'static>,
+    handle: JoinHandle<()>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub async fn spawn_tls(options: TestServerOptions) -> TestServer {
+    spawn(options, true).await
+}
+
+pub async fn spawn_starttls(options: TestServerOptions) -> TestServer {
+    spawn(options, false).await
+}
+
+async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
+    let certified = generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let certificate = certified.cert.der().clone();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let server_config =
+        ServerConfig::builder_with_provider(crate::upstream::tls::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key)
+            .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let options = options.clone();
+            tokio::spawn(async move {
+                if implicit_tls {
+                    if let Ok(mut stream) = acceptor.accept(stream).await {
+                        let _ = serve_connection(&mut stream, &options).await;
+                    }
+                } else {
+                    let mut stream = stream;
+                    if let Ok(ConnectionAction::StartTls) =
+                        serve_connection(&mut stream, &options).await
+                    {
+                        if let Ok(mut stream) = acceptor.accept(stream).await {
+                            let _ = serve_connection(&mut stream, &options).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    TestServer {
+        addr,
+        certificate,
+        handle,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionAction {
+    Continue,
+    StartTls,
+}
+
+async fn serve_connection<S>(
+    stream: &mut S,
+    options: &TestServerOptions,
+) -> io::Result<ConnectionAction>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    write_line(
+        stream,
+        &format!(
+            "* OK [CAPABILITY {}] test server ready",
+            options.capabilities
+        ),
+    )
+    .await?;
+
+    let mut authenticated = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if read_line(stream, &mut line).await? == 0 {
+            return Ok(ConnectionAction::Continue);
+        }
+        let line = String::from_utf8_lossy(&line).trim_end().to_string();
+        let Some((tag, command)) = line.split_once(' ') else {
+            continue;
+        };
+        let command = command.trim();
+        let upper = command.to_ascii_uppercase();
+
+        if upper.starts_with("CAPABILITY") {
+            write_line(stream, &format!("* CAPABILITY {}", options.capabilities)).await?;
+            write_line(stream, &format!("{tag} OK CAPABILITY completed")).await?;
+        } else if upper.starts_with("STARTTLS") {
+            write_line(stream, &format!("{tag} OK Begin TLS negotiation now")).await?;
+            return Ok(ConnectionAction::StartTls);
+        } else if upper.starts_with("LOGIN ") {
+            if login_matches(command, options) {
+                authenticated = true;
+                write_line(stream, &format!("{tag} OK LOGIN completed")).await?;
+            } else {
+                write_line(
+                    stream,
+                    &format!("{tag} NO [AUTHENTICATIONFAILED] invalid credentials"),
+                )
+                .await?;
+            }
+        } else if !authenticated {
+            write_line(stream, &format!("{tag} NO Not authenticated")).await?;
+        } else if upper.starts_with("LIST ") {
+            write_line(
+                stream,
+                &format!("* LIST (\\HasNoChildren) \"/\" \"{}\"", options.mailbox),
+            )
+            .await?;
+            write_line(stream, &format!("{tag} OK LIST completed")).await?;
+        } else if upper.starts_with("EXAMINE ") || upper.starts_with("SELECT ") {
+            write_line(stream, "* 1 EXISTS").await?;
+            write_line(stream, "* 0 RECENT").await?;
+            write_line(
+                stream,
+                &format!("* OK [UIDVALIDITY {}] UIDs valid", options.uidvalidity),
+            )
+            .await?;
+            write_line(
+                stream,
+                &format!("* OK [UIDNEXT {}] predicted next UID", options.uidnext),
+            )
+            .await?;
+            if let Some(modseq) = options.highest_modseq {
+                write_line(
+                    stream,
+                    &format!("* OK [HIGHESTMODSEQ {modseq}] highest modseq"),
+                )
+                .await?;
+            }
+            write_line(stream, &format!("{tag} OK [READ-ONLY] EXAMINE completed")).await?;
+        } else if upper.starts_with("UID FETCH ") {
+            write_fetch(stream, tag, command, options).await?;
+        } else if upper.starts_with("LOGOUT") {
+            write_line(stream, "* BYE logging out").await?;
+            write_line(stream, &format!("{tag} OK LOGOUT completed")).await?;
+            return Ok(ConnectionAction::Continue);
+        } else if upper.starts_with("NOOP") {
+            write_line(stream, &format!("{tag} OK NOOP completed")).await?;
+        } else {
+            write_line(stream, &format!("{tag} BAD unsupported test command")).await?;
+        }
+    }
+}
+
+fn login_matches(command: &str, options: &TestServerOptions) -> bool {
+    let upper = command.to_ascii_uppercase();
+    let username = options.username.to_ascii_uppercase();
+    let password = options.password.to_ascii_uppercase();
+    upper.contains(&username) && upper.contains(&password)
+}
+
+async fn write_fetch<S>(
+    stream: &mut S,
+    tag: &str,
+    command: &str,
+    options: &TestServerOptions,
+) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    let query = command.to_ascii_uppercase();
+    let wants_body = query.contains("BODY.PEEK[]") || query.contains("BODY[]");
+    let body_len = options.body.len();
+    let header_len = options.header.len();
+    let mut attributes = format!(
+        "UID {} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {} ENVELOPE (\"{}\" \"test message\" ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) NIL NIL NIL \"<msg@example.com>\")",
+        options.uid,
+        options.flags,
+        options.internal_date,
+        body_len,
+        options.internal_date
+    );
+    if !wants_body {
+        attributes.push_str(&format!(" BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {body_len} 1 NIL NIL NIL NIL) BODY[HEADER] {{{header_len}}}\r\n"));
+        stream.write_all(b"* 1 FETCH (").await?;
+        stream.write_all(attributes.as_bytes()).await?;
+        stream.write_all(&options.header).await?;
+        stream.write_all(b")\r\n").await?;
+    } else {
+        attributes.push_str(&format!(" BODY[] {{{body_len}}}\r\n"));
+        stream.write_all(b"* 1 FETCH (").await?;
+        stream.write_all(attributes.as_bytes()).await?;
+        stream.write_all(&options.body).await?;
+        stream.write_all(b")\r\n").await?;
+    }
+    write_line(stream, &format!("{tag} OK FETCH completed")).await?;
+    Ok(())
+}
+
+async fn write_line<S>(stream: &mut S, line: &str) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    stream.write_all(line.as_bytes()).await?;
+    stream.write_all(b"\r\n").await?;
+    stream.flush().await
+}
+
+async fn read_line<S>(stream: &mut S, buffer: &mut Vec<u8>) -> io::Result<usize>
+where
+    S: AsyncRead + Unpin,
+{
+    let mut byte = [0u8; 1];
+    loop {
+        let count = stream.read(&mut byte).await?;
+        if count == 0 {
+            return Ok(0);
+        }
+        buffer.push(byte[0]);
+        if byte[0] == b'\n' {
+            return Ok(buffer.len());
+        }
+    }
+}
