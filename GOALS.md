@@ -1026,7 +1026,7 @@ Detect:
 - `cargo test`: 123 unit tests and 4 protocol integration tests pass.
 - Commit: 64acb84.
 
-### G36 — Implement QRESYNC/CONDSTORE synchronization ⬜
+### G36 — Implement QRESYNC/CONDSTORE synchronization 🟡 Partial
 
 Use QRESYNC and CONDSTORE when supported.
 
@@ -1034,6 +1034,19 @@ Use QRESYNC and CONDSTORE when supported.
 - Changed messages and flags can be detected efficiently.
 - Highest known MODSEQ is persisted.
 - Fallback behaviour works when extensions are unavailable.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- CONDSTORE is used when advertised: changed flags are fetched with
+  `CHANGEDSINCE`, and the highest MODSEQ is persisted per mailbox in
+  `sync_state`.
+- Without CONDSTORE, flag reconciliation falls back to fetching flags for the
+  upstream UID set; this path is covered by a dedicated test.
+- UID-based search remains the fallback for message discovery and deletion.
+- QRESYNC `VANISHED` parsing is not implemented. `async-imap` 0.12 does not
+  expose QRESYNC response data, so the implementation does not claim QRESYNC
+  support; deletion reconciliation uses UID comparison instead.
+- `cargo test`: 124 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ### G37 — Implement UID-based fallback synchronization ⬜
 
