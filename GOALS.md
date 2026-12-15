@@ -1199,7 +1199,7 @@ Detect messages removed from upstream.
 - A restart test synchronizes two messages, reopens the database, synchronizes
   a server with one message, and confirms the deleted message is absent.
 - `cargo test`: 142 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: 1b1d5f6.
 
 ---
 
