@@ -1,0 +1,126 @@
+# imapcacheproxy
+
+A persistent, synchronization-based local IMAP mailbox cache written in Rust.
+
+Existing IMAP clients connect to a local IMAP endpoint. The proxy keeps a
+persistent local representation of one or more upstream IMAP mailboxes so that
+previously synchronized mail remains available, including while the upstream
+server is unreachable.
+
+This is **not** a transparent TCP proxy that intercepts and caches individual
+IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
+[`DESIGN.md`](DESIGN.md) for the authoritative architecture.
+
+## Project status
+
+The repository is at an **early foundation stage**. It compiles, is tested, and
+provides configuration, project-owned domain models, the mailbox backend
+interface, and atomic filesystem message storage. It does **not** yet serve
+IMAP to clients or synchronize with an upstream server.
+
+| Capability | Status |
+|---|---|
+| Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; no config file yet) |
+| Account / mailbox / message models | 🟡 Partial (models and identity rules; no persistence) |
+| Content availability model | 🟡 Partial (states and predicates; not persisted) |
+| Protocol-independent mailbox backend interface | 🟡 Partial (trait defined; no implementation) |
+| Filesystem message storage | 🟡 Partial (atomic write/read/remove; not linked to a database) |
+| Metadata database | ⬜ Not implemented |
+| Front-facing IMAP server | ⬜ Not implemented |
+| Upstream connectivity and synchronization | ⬜ Not implemented |
+| Search and indexing | ⬜ Not implemented |
+| Offline modification queue | ⬜ Not implemented |
+
+The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
+detailed status and implementation evidence.
+
+## Documentation
+
+| Document | Responsibility |
+|---|---|
+| [`AGENTS.md`](AGENTS.md) | Engineering principles, architectural constraints, security, and agent responsibilities |
+| [`WORKFLOW.md`](WORKFLOW.md) | Day-to-day development workflow and Git procedures |
+| [`REQUIREMENTS.md`](REQUIREMENTS.md) | Required behavior |
+| [`DESIGN.md`](DESIGN.md) | System architecture and component interactions |
+| [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) | Implementation strategy, technology decisions, and milestones |
+| [`GOALS.md`](GOALS.md) | Goal register, progress, and implementation evidence |
+
+## Building
+
+The project uses stable Rust (edition 2021). No system libraries are required for
+the current dependency set.
+
+```sh
+cargo build
+```
+
+Run the validation checks required by `WORKFLOW.md`:
+
+```sh
+cargo fmt --check
+cargo check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+```
+
+## Usage
+
+The current binary validates configuration and prepares the message storage
+directory. It then reports that the runtime subsystems are not implemented yet.
+
+```sh
+cargo run -- \
+  --upstream-host imap.example.com \
+  --username user@example.com
+```
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| `--local-addr` | `127.0.0.1:1143` | Address for the local IMAP listener |
+| `--allow-external-listener` | disabled | Permit binding the listener to a non-loopback address |
+| `--upstream-host` | required | Upstream IMAP host |
+| `--upstream-port` | `993` | Upstream IMAP port |
+| `--security` | `tls` | Upstream transport security: `tls`, `start-tls`, or `plaintext` |
+| `--username` | required | Upstream IMAP username |
+| `--database-path` | `data/imapcacheproxy.db` | Path to the metadata database |
+| `--storage-path` | `data/messages` | Directory for stored message content |
+
+A configuration file format has not been selected yet.
+
+## Security notes
+
+- The local listener binds to loopback by default. Binding elsewhere requires
+  the explicit `--allow-external-listener` flag.
+- Upstream TLS is the default transport security mode.
+- Credentials are not part of the current configuration and are never logged.
+  Credential storage is a separate, not-yet-decided security boundary.
+- Message content is stored under `--storage-path` and written atomically
+  (temporary file, flush, rename) so interrupted downloads are not published as
+  complete messages.
+
+## Repository layout
+
+```text
+src/
+├── main.rs              # CLI entry point and configuration validation
+├── lib.rs               # Crate root
+├── error.rs             # Project-owned error type
+├── config/
+│   ├── mod.rs
+│   └── settings.rs      # Configuration, defaults, and validation
+├── mailbox/
+│   ├── mod.rs
+│   ├── model.rs         # Account, mailbox, message, identity, availability
+│   └── backend.rs       # Protocol-independent MailboxBackend trait
+└── storage/
+    ├── mod.rs           # MessageStore trait and StorageReference
+    └── filesystem.rs    # Atomic filesystem message store
+```
+
+## Contributing
+
+Follow [`WORKFLOW.md`](WORKFLOW.md) and the engineering rules in
+[`AGENTS.md`](AGENTS.md). Do not implement feature work directly on
+`agent/master`.

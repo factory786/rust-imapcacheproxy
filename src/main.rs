@@ -1,133 +1,108 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
 
+use anyhow::{Context, Result};
+use clap::{Parser, ValueEnum};
+use imapcacheproxy::config::{Config, SecurityMode, UpstreamConfig};
+use imapcacheproxy::storage::FilesystemMessageStore;
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SecurityModeArg {
+    Tls,
+    StartTls,
+    Plaintext,
+}
 
-use clap::Parser;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio_native_tls::TlsConnector;
-use native_tls::TlsConnector as NativeTlsConnector;
-use tokio_native_tls::TlsStream;
-use anyhow::Result;
+impl From<SecurityModeArg> for SecurityMode {
+    fn from(value: SecurityModeArg) -> Self {
+        match value {
+            SecurityModeArg::Tls => SecurityMode::Tls,
+            SecurityModeArg::StartTls => SecurityMode::StartTls,
+            SecurityModeArg::Plaintext => SecurityMode::Plaintext,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
-#[command(author, version, about = "IMAP Proxy with TLS/plain upstream")]
-struct Args {
-    /// Address to listen on (e.g., 127.0.0.1:1143)
-    #[arg(short, long, default_value = "127.0.0.1:1143")]
-    proxy_addr: String,
+#[command(
+    author,
+    version,
+    about = "Persistent, synchronization-based local IMAP mailbox cache"
+)]
+struct Cli {
+    /// Address for the local IMAP listener.
+    #[arg(long, default_value = "127.0.0.1:1143")]
+    local_addr: SocketAddr,
 
-    /// Upstream IMAP server address (e.g., imap.gmail.com:993)
-    #[arg(short, long, default_value = "imap.gmail.com:993")]
-    upstream_addr: String,
+    /// Allow binding the local listener to a non-loopback address.
+    #[arg(long)]
+    allow_external_listener: bool,
 
-    /// Use TLS for upstream connection
-    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
-    tls: bool,
+    /// Upstream IMAP host.
+    #[arg(long)]
+    upstream_host: String,
+
+    /// Upstream IMAP port.
+    #[arg(long, default_value_t = 993)]
+    upstream_port: u16,
+
+    /// Upstream transport security.
+    #[arg(long, value_enum, default_value_t = SecurityModeArg::Tls)]
+    security: SecurityModeArg,
+
+    /// Upstream IMAP username.
+    #[arg(long)]
+    username: String,
+
+    /// Path to the metadata database.
+    #[arg(long, default_value = "data/imapcacheproxy.db")]
+    database_path: PathBuf,
+
+    /// Directory for stored message content.
+    #[arg(long, default_value = "data/messages")]
+    storage_path: PathBuf,
 }
 
-
-enum Upstream {
-    Plain(TcpStream),
-    Tls(TlsStream<TcpStream>),
-}
-
-impl Upstream {
-    fn split(self) -> (Box<dyn AsyncRead + Send + Unpin>, Box<dyn AsyncWrite + Send + Unpin>) {
-        match self {
-            Upstream::Plain(s) => {
-                let (r, w) = tokio::io::split(s);
-                (Box::new(r), Box::new(w))
+impl Cli {
+    fn into_config(self) -> Config {
+        Config {
+            local_addr: self.local_addr,
+            allow_external_listener: self.allow_external_listener,
+            upstream: UpstreamConfig {
+                host: self.upstream_host,
+                port: self.upstream_port,
+                security: self.security.into(),
+                username: self.username,
             },
-            Upstream::Tls(s) => {
-                let (r, w) = tokio::io::split(s);
-                (Box::new(r), Box::new(w))
-            }
+            database_path: self.database_path,
+            storage_path: self.storage_path,
         }
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    env_logger::init();
-    let args = Args::parse();
-    let proxy_addr = args.proxy_addr;
-    let upstream_addr = args.upstream_addr;
-    let use_tls = args.tls;
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let listener = TcpListener::bind(&proxy_addr).await?;
-    println!("IMAP proxy with TLS/plain upstream listening on {}", proxy_addr);
+    let config = Cli::parse().into_config();
+    config.validate().context("invalid configuration")?;
 
-    loop {
-        let (client, addr) = listener.accept().await?;
-        println!("New connection from {}", addr);
-        let upstream_addr = upstream_addr.to_string();
+    FilesystemMessageStore::open(&config.storage_path)
+        .context("failed to prepare message storage")?;
 
-        tokio::spawn(async move {
-            if let Err(e) = handle_connection(client, &upstream_addr, use_tls).await {
-                eprintln!("Connection error: {:?}", e);
-            }
-        });
-    }
-}
+    log::info!("local listener: {}", config.local_addr);
+    log::info!(
+        "upstream: {}:{} (security: {:?})",
+        config.upstream.host,
+        config.upstream.port,
+        config.upstream.security
+    );
+    log::info!("database: {}", config.database_path.display());
+    log::info!("message storage: {}", config.storage_path.display());
 
-async fn handle_connection(client: TcpStream, upstream_addr: &str, use_tls: bool) -> Result<()> {
-    let upstream_tcp = TcpStream::connect(upstream_addr).await?;
-
-    let upstream = if use_tls {
-        let connector = TlsConnector::from(NativeTlsConnector::new()?);
-        let domain = upstream_addr.split(':').next().unwrap();
-        let tls_stream = connector.connect(domain, upstream_tcp).await?;
-        println!("Connected with TLS to {}", upstream_addr);
-        Upstream::Tls(tls_stream)
-    } else {
-        println!("Connected in plaintext to {}", upstream_addr);
-        Upstream::Plain(upstream_tcp)
-    };
-
-
-    // let (mut upstream_read, mut upstream_write): (
-    //     Box<dyn AsyncRead + Send + Unpin>,
-    //     Box<dyn AsyncWrite + Send + Unpin>
-    // ) = upstream.split();
-    let (mut client_read, mut client_write) = client.into_split();
-    let (mut upstream_read, mut upstream_write) = upstream.split();
-
-    let c2u = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = match client_read.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    eprintln!("Client read error: {:?}", e);
-                    break;
-                }
-            };
-            if let Err(e) = upstream_write.write_all(&buf[..n]).await {
-                eprintln!("Write to upstream error: {:?}", e);
-                break;
-            }
-        }
-    });
-
-    let u2c = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = match upstream_read.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    eprintln!("Upstream read error: {:?}", e);
-                    break;
-                }
-            };
-            if let Err(e) = client_write.write_all(&buf[..n]).await {
-                eprintln!("Write to client error: {:?}", e);
-                break;
-            }
-        }
-    });
-
-    let _ = tokio::try_join!(c2u, u2c);
+    println!("imapcacheproxy: configuration valid; message storage is ready.");
+    println!(
+        "Runtime subsystems (front-facing IMAP server, metadata database, \
+         synchronization engine) are not implemented yet."
+    );
     Ok(())
 }

@@ -1,8 +1,8 @@
 # IMAP Caching Proxy — Implementation Plan
 
-**Document:** `IMPLEMENTATION.md`  
+**Document:** `IMPLEMENTATION_PLAN.md`  
 **Status:** Proposed implementation strategy  
-**Parent documents:** `REQUIREMENT.md`, `DESIGN.md`
+**Parent documents:** `REQUIREMENTS.md`, `DESIGN.md`
 
 ---
 
@@ -26,7 +26,7 @@ This document is also the place to record concrete technology decisions as they 
 
 A technology mentioned as a candidate is not considered selected.
 
-Implementation must follow the architectural decisions established in `REQUIREMENT.md` and `DESIGN.md`.
+Implementation must follow the architectural decisions established in `REQUIREMENTS.md` and `DESIGN.md`.
 
 # 2. Confirmed Implementation Direction
 
@@ -610,7 +610,7 @@ IDLE notifications should trigger synchronization work, not directly modify clie
 
 Periodic polling must remain available as a fallback.
 
-The default polling interval is five minutes, as established in `REQUIREMENT.md`.
+The default polling interval is five minutes, as established in `REQUIREMENTS.md`.
 
 ## 8.5 Retry Strategy
 
@@ -988,9 +988,9 @@ Development must proceed in small, verifiable milestones.
 ## Milestone 0 — Repository Preparation
 
 - Establish `README.md`.
-- Establish `REQUIREMENT.md`.
+- Establish `REQUIREMENTS.md`.
 - Establish `DESIGN.md`.
-- Establish `IMPLEMENTATION.md`.
+- Establish `IMPLEMENTATION_PLAN.md`.
 - Remove or isolate obsolete implementation assumptions.
 - Establish the new module boundaries.
 - Ensure the repository is ready for development.
@@ -1130,8 +1130,8 @@ If no candidate satisfies this condition, document the alternatives before decid
 
 Any coding agent working on this repository must follow these rules.
 
-1. Read `README.md`, `REQUIREMENT.md`, `DESIGN.md`, and `IMPLEMENTATION.md` before making architectural changes.
-2. Treat `REQUIREMENT.md` as the authoritative source of functional requirements.
+1. Read `README.md`, `REQUIREMENTS.md`, `DESIGN.md`, and `IMPLEMENTATION_PLAN.md` before making architectural changes.
+2. Treat `REQUIREMENTS.md` as the authoritative source of functional requirements.
 3. Treat `DESIGN.md` as the authoritative source of architecture.
 4. Treat this document as the implementation strategy and technology decision record.
 5. Do not revive obsolete command-interception designs unless explicitly requested.

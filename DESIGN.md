@@ -2,7 +2,7 @@
 
 **Document:** `DESIGN.md`  
 **Status:** Proposed Architecture  
-**Parent document:** `REQUIREMENT.md`
+**Parent document:** `REQUIREMENTS.md`
 
 ---
 
@@ -158,7 +158,7 @@ The chosen implementation must be evaluated for:
 
 The selected implementation may be used as a library, embedded component, or adapted/forked implementation.
 
-This choice is deferred to `IMPLEMENTATION.md`.
+This choice is deferred to `IMPLEMENTATION_PLAN.md`.
 
 ---
 
@@ -1073,7 +1073,7 @@ Their logical interfaces should make this possible without requiring it initiall
 | Future sending | Persistent Outbox and SMTP support |
 | Process architecture | Logical modularity; process separation optional |
 
-## 12.2 Decisions Deferred to IMPLEMENTATION.md
+## 12.2 Decisions Deferred to IMPLEMENTATION_PLAN.md
 
 The following are intentionally not decided here:
 
@@ -1122,7 +1122,7 @@ The synchronization engine will independently maintain consistency with the remo
 
 The system must serve cached content locally, retrieve missing content when online, and continue providing access to locally available mail when offline.
 
-The specific Rust server, database, storage technology, and implementation details remain subject to evaluation and documentation in `IMPLEMENTATION.md`.
+The specific Rust server, database, storage technology, and implementation details remain subject to evaluation and documentation in `IMPLEMENTATION_PLAN.md`.
 
 **The fundamental design decision is to synchronize mail into a local mailbox and serve that mailbox through IMAP, rather than intercepting and caching individual upstream IMAP commands.**
 

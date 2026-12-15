@@ -1,7 +1,7 @@
 # IMAP Caching Proxy — Requirements
 
 **Status:** Initial authoritative requirements  
-**Document:** `REQUIREMENT.md`
+**Document:** `REQUIREMENTS.md`
 
 ---
 
@@ -56,7 +56,7 @@ mailbox operations, UID semantics, and offline access.
 
 The choice of a specific Rust IMAP server, its integration strategy, and any
 required modifications are implementation decisions and must be documented
-separately in `IMPLEMENTATION.md`.
+separately in `IMPLEMENTATION_PLAN.md`.
 
 Reusing an existing server must not constrain the project's core mailbox,
 synchronization, and storage architecture unnecessarily.
