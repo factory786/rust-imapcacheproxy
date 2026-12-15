@@ -487,6 +487,10 @@ A local embedded database is preferred initially unless requirements demonstrate
 
 The database must support durable transactions.
 
+**Selected (2026-12-15):** SQLite via SeaORM 2.0.4 (D6). PostgreSQL and MySQL
+drivers are deferred until their feature flags and test infrastructure are
+enabled.
+
 # 7. Message Storage Implementation
 
 ## 7.1 Storage Responsibilities
@@ -1188,7 +1192,8 @@ Date:
 | Tokio-based asynchronous architecture | Intended; not yet added to the dependency set |
 | Front-facing IMAP protocol foundation | Selected: `imap-codec` + `imap-types` + `imap-next` |
 | Upstream Rust IMAP client | Evaluation required |
-| Database | Not selected |
+| Database | Selected: SQLite via SeaORM 2.0.4; PostgreSQL/MySQL deferred |
+| ORM | Selected: SeaORM 2.0.4 |
 | Message storage | Selected: filesystem with atomic publication |
 | Search engine | Not selected |
 | Configuration format | Selected: TOML; loading not yet implemented |
@@ -1294,6 +1299,29 @@ Constraints:       Account local names are unique and stable. Every mailbox and
                    per account. The initial namespace is `<account>/<remote-mailbox>`.
 Known limitations: Namespace syntax and local authentication policy are not
                    final. Advanced per-mailbox policies remain deferred to G94.
+Date:              2026-12-15
+```
+
+
+### D6 — Metadata database and ORM
+
+```text
+Decision:          Metadata database and ORM
+Selected technology: SQLite default; SeaORM 2.0.4 + sea-orm-migration 2.0.4
+Alternatives:      Diesel 2.4.1; SQLx 0.9.1 (query library, not an ORM);
+                   custom embedded storage
+Reason:            SeaORM is async, supports SQLite, PostgreSQL, and MySQL,
+                   provides migrations and entity mapping, and matches the
+                   project's Tokio direction. SQLite is the default embedded
+                   database; PostgreSQL and MySQL are deferred until their
+                   driver features and test infrastructure are enabled.
+Constraints:       Domain models remain project-owned and are mapped at the
+                   database boundary. SQLite uses WAL, foreign_keys = ON,
+                   busy_timeout = 5s, and five connections. Database credentials
+                   are supplied through environment references, not inline
+                   TOML passwords.
+Known limitations: Only SQLite is enabled. Domain schema and repositories are
+                   pending G21/G97. Database directory permissions remain G83.
 Date:              2026-12-15
 ```
 

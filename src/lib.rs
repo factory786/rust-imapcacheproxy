@@ -6,6 +6,7 @@
 //! backend interface, and atomic filesystem message storage.
 
 pub mod config;
+pub mod database;
 pub mod error;
 pub mod mailbox;
 pub mod storage;

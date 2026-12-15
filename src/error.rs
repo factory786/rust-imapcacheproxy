@@ -17,6 +17,8 @@ pub enum Error {
     Unavailable(String),
     /// A persistent storage operation failed.
     Storage(String),
+    /// A metadata database operation failed.
+    Database(String),
     /// The requested operation is not supported by this implementation.
     Unsupported(String),
 }
@@ -29,6 +31,7 @@ impl fmt::Display for Error {
             Error::NotFound(message) => write!(f, "not found: {message}"),
             Error::Unavailable(message) => write!(f, "unavailable: {message}"),
             Error::Storage(message) => write!(f, "storage error: {message}"),
+            Error::Database(message) => write!(f, "database error: {message}"),
             Error::Unsupported(message) => write!(f, "unsupported: {message}"),
         }
     }
