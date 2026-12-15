@@ -115,6 +115,33 @@ command decode/encode round trip, UID FETCH decoding, binary-safe literal
 handling in a FETCH response, and rejection of incomplete input. All 4 tests
 pass. Configuration format TOML was also selected (decision D3).
 
+### Milestone 2 delivery — 2026-12-15
+
+Milestone 2 defined and unit-tested the project-owned core models and
+interfaces. The exit condition is met: the models and interfaces compile and
+have unit tests without a production dependency on a specific IMAP server.
+
+- `src/mailbox/model.rs` — completed `Account` (opaque auth reference, TLS
+  settings, status), `Message` MIME structure, and `MessageSection`.
+- `src/mailbox/backend.rs` — full `MailboxBackend` operation surface:
+  selection, search, fetch, flags, copy, move, delete, and expunge, with
+  validated project-owned request/response types.
+- `src/storage/` — `MessageStore::read_section` and `content_status`, explicit
+  `StoredContent::Unsupported`, and filesystem content-status reporting.
+- `src/upstream/` — read-only `UpstreamSource` interface and remote models.
+- `src/sync/` — `SynchronizationEngine` interface and run/status types.
+- `src/error.rs` — `Error::Unsupported` for explicit unsupported operations.
+
+Validation: `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+all pass (50 unit tests + 4 protocol integration tests). `cargo tree --edges
+normal` confirms `imap-codec` is not a production dependency.
+
+Still pending: persistence (Milestone 3), upstream client selection
+(Milestone 4), synchronization implementation (Milestone 5), and the
+front-facing server (Milestone 7). G13–G17, G4, and G22 remain 🟡 because
+their persistence or implementation criteria are not yet met.
+
 ---
 
 # 1. Foundation and architecture
@@ -140,7 +167,7 @@ Maintain the project's documentation as the authoritative source of requirements
 **Implementation evidence (2026-12-15):**
 - `README.md` created with overview, project status, build, usage, and documentation map.
 - Stale references reconciled: `REQUIREMENT.md` → `REQUIREMENTS.md` and `IMPLEMENTATION.md` → `IMPLEMENTATION_PLAN.md` in `GOALS.md`, `DESIGN.md`, `REQUIREMENTS.md`, and `IMPLEMENTATION_PLAN.md`.
-- Status summary table corrected to cover all 94 goals.
+- Status summary table corrected to cover all 96 goals.
 - `WORKFLOW.md` now defines Interactive Mode (default) and Bulk Goal Stack
   Mode, including goal selection, merge/sync, and stop conditions.
 
@@ -199,6 +226,7 @@ Create a project-owned mailbox API.
 - Validation rejects empty, zero, or duplicate UIDs; blank search text; invalid MIME sections; and empty add/remove flag sets.
 - Tests: `uid_range_validates_and_contains`, `search_query_rejects_empty_filters_and_blank_text`, `fetch_request_rejects_empty_zero_and_duplicate_uids`, `flag_update_requires_flags_for_add_and_remove`, `transfer_and_delete_requests_reject_empty_uids`, `message_section_validates_mime_part_ids`.
 - No backend implementation exists yet; the trait is exercised only through type-level tests.
+- Commit: `00edc23` (merge of `feature/G4-backend-interface`).
 
 ### G5 — Maintain replaceable technology boundaries ⬜
 
@@ -377,6 +405,7 @@ Represent upstream accounts independently.
 - `Account::new`/`Account::validate` reject empty names, hosts, and usernames, zero ports, and invalid TLS settings.
 - Tests: `auth_reference_rejects_empty_or_control_values`, `tls_config_rejects_plaintext_without_opt_in`, `tls_config_rejects_blank_server_name`, `account_status_defaults_to_unknown`, `account_new_validates_connection_fields`.
 - Persistence and runtime account-status transitions remain pending (Milestone 3).
+- Commit: `f6609bb` (merge of `feature/G13-account-model`).
 
 ### G14 — Implement mailbox model 🟡
 
@@ -428,6 +457,7 @@ Represent messages independently of IMAP server types.
 - `MimeStructure` validates section identifiers, rejects duplicate sections, and enforces parent/child section relationships.
 - Tests: `mime_part_rejects_invalid_sections_and_media_tokens`, `mime_structure_finds_nested_parts`, `mime_structure_rejects_duplicate_sections`, `mime_structure_rejects_child_outside_parent`, `mime_structure_requires_empty_root_section`.
 - MIME parsing and persistence remain pending.
+- Commit: `86df6cd` (merge of `feature/G15-message-model`).
 
 ### G16 — Implement UID and UIDVALIDITY identity management 🟡
 
@@ -650,6 +680,7 @@ Define the storage boundary for retrieving message content by section.
 - `Error::Unsupported` added for explicit unsupported operations.
 - Tests: `read_section_full_returns_stored_content`, `read_section_reports_unsupported_sections`, `read_section_missing_full_returns_not_cached`, `content_status_reports_complete_and_missing`, `unsupported_error_reports_context`.
 - Header, body, and MIME-part extraction remain unsupported until MIME parsing is implemented.
+- Commit: `abd0562` (merge of `feature/G95-storage-interface`).
 
 ---
 
@@ -871,6 +902,7 @@ upstream IMAP source.
 - Both boundaries use project-owned mailbox models and have no IMAP client dependency.
 - Tests: `upstream_capabilities_default_to_disabled`, `upstream_source_is_object_safe`, `sync_report_defaults_to_empty`, `synchronization_engine_is_object_safe`.
 - The upstream boundary is read-only; local modification replay remains deferred to G70–G74.
+- Commit: `fb22fc0` (merge of `feature/G96-sync-interfaces`).
 
 ---
 
@@ -1326,7 +1358,7 @@ Provide a documented method for backing up and restoring:
 Create unit, integration, and system test infrastructure.
 
 **Implementation evidence (2026-12-15):**
-- `cargo test` runs 25 unit tests plus 4 protocol integration tests.
+- `cargo test` runs 50 unit tests plus 4 protocol integration tests.
 - End-to-end and real-client test infrastructure is not implemented yet.
 
 ### G87 — Implement mailbox and identity unit tests 🟡

@@ -13,19 +13,21 @@ IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
 
 ## Project status
 
-The repository is at an **early foundation stage**. It compiles, is tested, and
-provides configuration, project-owned domain models, the mailbox backend
-interface, atomic filesystem message storage, and a verified IMAP protocol
-foundation. It does **not** yet serve IMAP to clients or synchronize with an
-upstream server.
+The repository is at the **core models and interfaces stage**. It compiles, is
+tested, and provides configuration, project-owned domain models, a complete
+mailbox backend interface, atomic filesystem message storage, a storage section
+interface, read-only upstream/synchronization boundaries, and a verified IMAP
+protocol foundation. It does **not** yet serve IMAP to clients or synchronize
+with an upstream server.
 
 | Capability | Status |
 |---|---|
 | Central configuration with validation | 🟡 Partial (CLI flags, defaults, validation; TOML selected, loading not implemented) |
-| Account / mailbox / message models | 🟡 Partial (models and identity rules; no persistence) |
+| Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; no persistence) |
 | Content availability model | 🟡 Partial (states and predicates; not persisted) |
-| Protocol-independent mailbox backend interface | 🟡 Partial (trait defined; no implementation) |
-| Filesystem message storage | 🟡 Partial (atomic write/read/remove; not linked to a database) |
+| Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
+| Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, section interface; not linked to a database) |
+| Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
 | IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
 | Metadata database | ⬜ Not implemented |
 | Front-facing IMAP server | ⬜ Not implemented |
@@ -38,6 +40,12 @@ can be embedded with a custom mailbox backend under a compatible license. The
 project therefore builds the front-facing session layer on `imap-codec`,
 `imap-types`, and `imap-next` (all MIT OR Apache-2.0). See
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) §3.5 and decision D1.
+
+Milestone 2 defined the project-owned core models and interfaces: account
+authentication/TLS/status, message MIME structure, the full mailbox backend
+operation surface, storage section and content-status access, and read-only
+upstream and synchronization boundaries. All are unit-tested; persistence and
+implementations remain future milestones.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.

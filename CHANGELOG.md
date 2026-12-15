@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Modular mailbox foundation: validated configuration, account/mailbox/message
   models, a protocol-independent `MailboxBackend`, and atomic filesystem
   message storage.
+- Core models and interfaces: account authentication/TLS/status, message MIME
+  structure, expanded mailbox backend, storage section/content-status access,
+  and read-only upstream/synchronization boundaries.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.

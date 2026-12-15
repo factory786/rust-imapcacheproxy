@@ -1007,6 +1007,9 @@ If no candidate satisfies this condition, document the alternatives before decid
 
 **Exit condition:** Internal models and interfaces compile and have unit tests without depending on a specific IMAP server's internal types.
 
+**Delivery note (2026-12-15):** Models and interfaces are implemented and
+unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
+
 ## Milestone 3 — Persistent Metadata and Message Storage
 
 - Select database.
