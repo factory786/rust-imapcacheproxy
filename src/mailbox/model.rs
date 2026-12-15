@@ -493,6 +493,32 @@ fn validate_media_token(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// A requested message section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageSection {
+    /// The complete RFC 5322 message.
+    Full,
+    /// The header block.
+    Headers,
+    /// The body, excluding headers.
+    Body,
+    /// A MIME part identified by its IMAP section id (`"1"`, `"1.2"`).
+    MimePart(String),
+}
+
+impl MessageSection {
+    pub fn mime_part(section: impl Into<String>) -> Result<Self> {
+        let section = section.into();
+        if section.is_empty() {
+            return Err(Error::InvalidData(
+                "MIME part section must not be empty".to_string(),
+            ));
+        }
+        validate_section(&section)?;
+        Ok(Self::MimePart(section))
+    }
+}
+
 /// A message known to the local mailbox.
 ///
 /// Metadata and content are separate concerns: a message may be known and

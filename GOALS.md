@@ -193,10 +193,12 @@ Create a project-owned mailbox API.
 - The backend can be tested without starting the IMAP server.
 - The backend can be used by both the IMAP adapter and synchronization engine.
 
-**Implementation evidence (2026-12-15):**
-- `MailboxBackend` trait defined in `src/mailbox/backend.rs` with `list_mailboxes`, `mailbox_status`, `message_metadata`, and `message_content`.
-- `MessageContent::NotCached` distinguishes a cache miss from a missing message.
-- No backend implementation or independent backend test exists yet.
+**Implementation evidence (2026-12-15, Milestone 2):**
+- `MailboxBackend` in `src/mailbox/backend.rs` now covers listing, status, selection, search, metadata, fetch, content, flag updates, copy, move, delete, and expunge.
+- Project-owned request/response types: `MailboxSelection`, `SearchQuery`/`SearchFilter`/`SearchResult`, `UidRange`, `FetchRequest`/`FetchItem`/`FetchedMessage`/`FetchedContent`, `FlagUpdate`/`FlagUpdateMode`, `TransferRequest`, `DeleteRequest`, `ExpungeRequest`, and `MessageSection`.
+- Validation rejects empty, zero, or duplicate UIDs; blank search text; invalid MIME sections; and empty add/remove flag sets.
+- Tests: `uid_range_validates_and_contains`, `search_query_rejects_empty_filters_and_blank_text`, `fetch_request_rejects_empty_zero_and_duplicate_uids`, `flag_update_requires_flags_for_add_and_remove`, `transfer_and_delete_requests_reject_empty_uids`, `message_section_validates_mime_part_ids`.
+- No backend implementation exists yet; the trait is exercised only through type-level tests.
 
 ### G5 — Maintain replaceable technology boundaries ⬜
 
@@ -1321,7 +1323,7 @@ Test:
 - Sequence number calculation.
 
 **Implementation evidence (2026-12-15):**
-- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, account/TLS/auth-reference validation, and MIME section/structure validation.
+- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, account/TLS/auth-reference validation, MIME section/structure validation, and backend request validation.
 - UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
 
 ### G88 — Implement storage and database tests ⬜
