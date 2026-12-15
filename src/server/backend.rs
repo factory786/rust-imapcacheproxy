@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
+use serde_json::json;
+
 use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    local_mailbox_name, split_local_mailbox_name, AccountId, Mailbox, Message, MessageSection,
-    SearchQuery, SearchResult,
+    local_mailbox_name, split_local_mailbox_name, AccountId, FlagUpdate, FlagUpdateMode, Flags,
+    Mailbox, Message, MessageSection, SearchQuery, SearchResult,
 };
-use crate::storage::{MessageStore, StorageReference, StoredContent};
+use crate::storage::{publish_message, MessageStore, StorageReference, StoredContent};
+use crate::upstream::RemoteMessageMetadata;
 
 /// A mailbox addressable by its account-scoped local name.
 #[derive(Debug, Clone)]
@@ -26,7 +29,7 @@ pub struct MailboxSnapshot {
     pub unseen: u32,
 }
 
-/// Read-only local mailbox backend used by the client-facing server.
+/// Local mailbox backend used by the client-facing server.
 pub struct LocalBackend {
     database: Arc<Database>,
     store: Arc<dyn MessageStore>,
@@ -127,6 +130,190 @@ impl LocalBackend {
         })
     }
 
+    /// Apply a local flag change and queue it for upstream replay.
+    pub async fn update_flags(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        update: &FlagUpdate,
+    ) -> Result<Vec<Message>> {
+        let mut updated = Vec::new();
+        for uid in &update.uids {
+            let Some(message) = self
+                .database
+                .find_message_in_mailbox(&scoped.mailbox, uidvalidity, *uid)
+                .await?
+            else {
+                continue;
+            };
+            let base = message.flags.clone();
+            let flags = apply_flag_update(&base, update.mode, &update.flags);
+            if !self
+                .database
+                .update_message_flags(&scoped.mailbox, uidvalidity, *uid, &flags)
+                .await?
+            {
+                continue;
+            }
+            self.database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    Some(message.id),
+                    "set_flags",
+                    &json!({
+                        "uid": uid,
+                        "mode": flag_mode_name(update.mode),
+                        "flags": flags,
+                        "base_flags": base,
+                    }),
+                )
+                .await?;
+            updated.push(Message { flags, ..message });
+        }
+        Ok(updated)
+    }
+
+    /// Delete messages locally and queue the upstream expunge.
+    pub async fn expunge(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        uids: Option<Vec<u32>>,
+    ) -> Result<Vec<u32>> {
+        let explicit = uids.is_some();
+        let candidates = match uids {
+            Some(uids) => uids,
+            None => self
+                .database
+                .list_messages(&scoped.mailbox, uidvalidity)
+                .await?
+                .into_iter()
+                .filter(|message| message.flags.deleted)
+                .map(|message| message.identity.uid())
+                .collect(),
+        };
+        let mut removed = Vec::new();
+        for uid in candidates {
+            if explicit {
+                let Some(message) = self
+                    .database
+                    .find_message_in_mailbox(&scoped.mailbox, uidvalidity, uid)
+                    .await?
+                else {
+                    continue;
+                };
+                if !message.flags.deleted {
+                    continue;
+                }
+            }
+            if let Some(message) = self
+                .database
+                .delete_message_by_uid(&scoped.mailbox, uidvalidity, uid)
+                .await?
+            {
+                if let Some(reference) = message.storage_reference.as_deref() {
+                    let reference = StorageReference::new(reference)?;
+                    self.store.remove(&reference)?;
+                }
+                removed.push(uid);
+            }
+        }
+        if !removed.is_empty() {
+            self.database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    None,
+                    "expunge",
+                    &json!({ "uids": removed }),
+                )
+                .await?;
+        }
+        Ok(removed)
+    }
+
+    /// Copy or move messages to another local mailbox and queue the upstream operation.
+    pub async fn transfer(
+        &self,
+        source: &ScopedMailbox,
+        source_uidvalidity: u32,
+        destination: &ScopedMailbox,
+        uids: &[u32],
+        move_messages: bool,
+    ) -> Result<()> {
+        let mut copied_uids = Vec::new();
+        for uid in uids {
+            let Some(message) = self
+                .database
+                .find_message_in_mailbox(&source.mailbox, source_uidvalidity, *uid)
+                .await?
+            else {
+                continue;
+            };
+            let new_uid = self
+                .database
+                .allocate_local_uid(&destination.mailbox)
+                .await?;
+            let copied = self
+                .database
+                .upsert_message_metadata(
+                    &destination.mailbox,
+                    &RemoteMessageMetadata {
+                        uid: new_uid,
+                        flags: message.flags.clone(),
+                        internal_date: message.internal_date,
+                        size: message.size,
+                        envelope: message.envelope.clone(),
+                        headers: message.headers.clone(),
+                        mime: message.mime.clone(),
+                    },
+                )
+                .await?;
+            if let Some(reference) = message.storage_reference.as_deref() {
+                let reference = StorageReference::new(reference)?;
+                if let Some(content) = self.store.load(&reference)? {
+                    publish_message(
+                        self.store.as_ref(),
+                        self.database.as_ref(),
+                        copied.id,
+                        &content,
+                    )
+                    .await?;
+                }
+            }
+            copied_uids.push(*uid);
+            if move_messages {
+                let removed = self
+                    .database
+                    .delete_message_by_uid(&source.mailbox, source_uidvalidity, *uid)
+                    .await?;
+                if let Some(reference) = removed
+                    .as_ref()
+                    .and_then(|message| message.storage_reference.as_deref())
+                {
+                    let reference = StorageReference::new(reference)?;
+                    self.store.remove(&reference)?;
+                }
+            }
+        }
+        if !copied_uids.is_empty() {
+            self.database
+                .enqueue_mailbox_operation(
+                    source.mailbox.account,
+                    source.mailbox.id,
+                    None,
+                    if move_messages { "move" } else { "copy" },
+                    &json!({
+                        "uids": copied_uids,
+                        "destination": destination.mailbox.remote_name,
+                    }),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn search_messages(
         &self,
         scoped: &ScopedMailbox,
@@ -148,5 +335,41 @@ impl LocalBackend {
         };
         let reference = StorageReference::new(reference)?;
         self.store.read_section(&reference, section)
+    }
+}
+
+fn apply_flag_update(base: &Flags, mode: FlagUpdateMode, update: &Flags) -> Flags {
+    let mut flags = base.clone();
+    match mode {
+        FlagUpdateMode::Replace => flags = update.clone(),
+        FlagUpdateMode::Add => {
+            flags.seen |= update.seen;
+            flags.answered |= update.answered;
+            flags.flagged |= update.flagged;
+            flags.deleted |= update.deleted;
+            flags.draft |= update.draft;
+            flags.recent |= update.recent;
+            flags.keywords.extend(update.keywords.iter().cloned());
+        }
+        FlagUpdateMode::Remove => {
+            flags.seen &= !update.seen;
+            flags.answered &= !update.answered;
+            flags.flagged &= !update.flagged;
+            flags.deleted &= !update.deleted;
+            flags.draft &= !update.draft;
+            flags.recent &= !update.recent;
+            for keyword in &update.keywords {
+                flags.keywords.remove(keyword);
+            }
+        }
+    }
+    flags
+}
+
+fn flag_mode_name(mode: FlagUpdateMode) -> &'static str {
+    match mode {
+        FlagUpdateMode::Add => "add",
+        FlagUpdateMode::Remove => "remove",
+        FlagUpdateMode::Replace => "replace",
     }
 }

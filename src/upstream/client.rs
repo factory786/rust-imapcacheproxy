@@ -15,7 +15,8 @@ use tokio_rustls::client::TlsStream;
 
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    AuthReference, Envelope, Flags, MailboxAttributes, MessageSection, MimePart, MimeStructure,
+    AuthReference, Envelope, FlagUpdateMode, Flags, MailboxAttributes, MessageSection, MimePart,
+    MimeStructure,
 };
 use crate::upstream::{
     RemoteFlagUpdate, RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata,
@@ -398,6 +399,99 @@ impl ImapUpstream {
         })
     }
 
+    /// Select a mailbox for modification.
+    pub async fn select_mailbox_read_write(&mut self, name: &str) -> Result<UpstreamMailboxStatus> {
+        let status = self.session.select(name).await.map_err(map_imap_error)?;
+        Ok(UpstreamMailboxStatus {
+            exists: status.exists,
+            uidvalidity: status.uid_validity,
+            uidnext: status.uid_next,
+            highest_modseq: status.highest_modseq,
+        })
+    }
+
+    /// Apply a flag change to specific UIDs.
+    pub async fn store_flags(
+        &mut self,
+        uids: &[u32],
+        mode: FlagUpdateMode,
+        flags: &Flags,
+    ) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let uid_set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let operation = match mode {
+            FlagUpdateMode::Add => "+FLAGS.SILENT",
+            FlagUpdateMode::Remove => "-FLAGS.SILENT",
+            FlagUpdateMode::Replace => "FLAGS.SILENT",
+        };
+        let query = format!("{operation} {}", format_flags(flags));
+        let stream = self
+            .session
+            .uid_store(&uid_set, &query)
+            .await
+            .map_err(map_imap_error)?;
+        stream
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(map_imap_error)?;
+        Ok(())
+    }
+
+    /// Copy specific UIDs to another mailbox.
+    pub async fn copy_messages(&mut self, uids: &[u32], destination: &str) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let uid_set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        self.session
+            .uid_copy(&uid_set, destination)
+            .await
+            .map_err(map_imap_error)
+    }
+
+    /// Expunge specific UIDs, or every message marked `\Deleted`.
+    pub async fn expunge_messages(&mut self, uids: Option<&[u32]>) -> Result<()> {
+        match uids {
+            Some(uids) if !uids.is_empty() => {
+                let uid_set = uids
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let stream = self
+                    .session
+                    .uid_expunge(&uid_set)
+                    .await
+                    .map_err(map_imap_error)?;
+                stream
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(map_imap_error)?;
+            }
+            Some(_) => {}
+            None => {
+                self.session
+                    .expunge()
+                    .await
+                    .map_err(map_imap_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(map_imap_error)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Log out and close the connection.
     pub async fn logout(mut self) -> Result<()> {
         self.session.logout().await.map_err(map_imap_error)
@@ -412,6 +506,27 @@ fn parse_section_numbers(section: &str) -> Result<Vec<u32>> {
                 .map_err(|_| Error::InvalidData(format!("invalid MIME section number: {section}")))
         })
         .collect()
+}
+
+fn format_flags(flags: &Flags) -> String {
+    let mut values = Vec::new();
+    if flags.seen {
+        values.push("\\Seen".to_string());
+    }
+    if flags.answered {
+        values.push("\\Answered".to_string());
+    }
+    if flags.flagged {
+        values.push("\\Flagged".to_string());
+    }
+    if flags.deleted {
+        values.push("\\Deleted".to_string());
+    }
+    if flags.draft {
+        values.push("\\Draft".to_string());
+    }
+    values.extend(flags.keywords.iter().cloned());
+    format!("({})", values.join(" "))
 }
 
 fn map_flags(fetch: &Fetch) -> Flags {

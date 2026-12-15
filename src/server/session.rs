@@ -7,7 +7,10 @@ use tokio::net::TcpStream;
 use tokio::time::interval;
 
 use crate::error::{Error, Result};
-use crate::mailbox::{AccountId, Message, MessageSection, SearchFilter, SearchQuery};
+use crate::mailbox::{
+    AccountId, FlagUpdate, FlagUpdateMode, Flags, Message, MessageSection, SearchFilter,
+    SearchQuery,
+};
 use crate::storage::StoredContent;
 
 use super::auth::LocalAuthenticator;
@@ -18,7 +21,7 @@ use super::response::{
     quote,
 };
 
-const CAPABILITIES: &str = "IMAP4rev1 IDLE";
+const CAPABILITIES: &str = "IMAP4rev1 IDLE MOVE UIDPLUS";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
 
@@ -131,6 +134,10 @@ impl Session {
                     "STATUS" => self.status(&command, writer).await,
                     "SEARCH" => self.search(&command, writer, false).await,
                     "FETCH" => self.fetch(&command, writer, false).await,
+                    "STORE" => self.store_flags(&command, writer, false).await,
+                    "COPY" => self.copy_move(&command, writer, false, false).await,
+                    "MOVE" => self.copy_move(&command, writer, false, true).await,
+                    "EXPUNGE" => self.expunge(&command, writer, false).await,
                     "UID" => self.uid(&command, writer).await,
                     "CLOSE" | "UNSELECT" => {
                         self.selected = None;
@@ -571,8 +578,220 @@ impl Session {
         Ok(())
     }
 
+    async fn store_flags(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        uid_mode: bool,
+    ) -> Result<()> {
+        let Some(snapshot) = self.selected.clone() else {
+            write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
+            return Ok(());
+        };
+        if self.read_only {
+            write_line(
+                writer,
+                &format!("{} NO [READ-ONLY] mailbox is read-only", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        let Some(set_text) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD STORE requires a sequence set", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let uids = match resolve_uids(&snapshot, set_text, uid_mode) {
+            Ok(uids) => uids,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let (mode, flags, silent) = match parse_store(&command.args[1..]) {
+            Ok(value) => value,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let update = match FlagUpdate::new(uids, mode, flags) {
+            Ok(update) => update,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let updated = self
+            .backend
+            .update_flags(&snapshot.scoped, snapshot.uidvalidity, &update)
+            .await?;
+        if !silent {
+            for message in &updated {
+                if let Some(index) = snapshot
+                    .messages
+                    .iter()
+                    .position(|candidate| candidate.identity.uid() == message.identity.uid())
+                {
+                    write_line(
+                        writer,
+                        &format!(
+                            "* {} FETCH (UID {} FLAGS {})",
+                            index + 1,
+                            message.identity.uid(),
+                            format_flags(&message.flags)
+                        ),
+                    )
+                    .await?;
+                }
+            }
+        }
+        self.selected = Some(self.backend.snapshot(snapshot.scoped).await?);
+        write_line(writer, &format!("{} OK STORE completed", command.tag)).await?;
+        Ok(())
+    }
+
+    async fn expunge(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        uid_mode: bool,
+    ) -> Result<()> {
+        let Some(snapshot) = self.selected.clone() else {
+            write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
+            return Ok(());
+        };
+        if self.read_only {
+            write_line(
+                writer,
+                &format!("{} NO [READ-ONLY] mailbox is read-only", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        let uids = if uid_mode {
+            let Some(set_text) = command.args.first() else {
+                write_line(
+                    writer,
+                    &format!("{} BAD UID EXPUNGE requires a UID set", command.tag),
+                )
+                .await?;
+                return Ok(());
+            };
+            match resolve_uids(&snapshot, set_text, true) {
+                Ok(uids) => Some(uids),
+                Err(error) => {
+                    write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        let removed = self
+            .backend
+            .expunge(&snapshot.scoped, snapshot.uidvalidity, uids)
+            .await?;
+        for uid in &removed {
+            if let Some(index) = snapshot
+                .messages
+                .iter()
+                .position(|message| message.identity.uid() == *uid)
+            {
+                write_line(writer, &format!("* {} EXPUNGE", index + 1)).await?;
+            }
+        }
+        self.selected = Some(self.backend.snapshot(snapshot.scoped).await?);
+        write_line(writer, &format!("{} OK EXPUNGE completed", command.tag)).await?;
+        Ok(())
+    }
+
+    async fn copy_move(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        uid_mode: bool,
+        move_messages: bool,
+    ) -> Result<()> {
+        let Some(snapshot) = self.selected.clone() else {
+            write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
+            return Ok(());
+        };
+        if self.read_only {
+            write_line(
+                writer,
+                &format!("{} NO [READ-ONLY] mailbox is read-only", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        if command.args.len() < 2 {
+            write_line(
+                writer,
+                &format!(
+                    "{} BAD {} requires a sequence set and destination mailbox",
+                    command.tag, command.name
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        let uids = match resolve_uids(&snapshot, &command.args[0], uid_mode) {
+            Ok(uids) => uids,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let destination = match self
+            .backend
+            .resolve_mailbox(self.accounts(), &command.args[1])
+            .await
+        {
+            Ok(destination) => destination,
+            Err(error) => {
+                self.respond_error(&command.tag, error, writer).await?;
+                return Ok(());
+            }
+        };
+        self.backend
+            .transfer(
+                &snapshot.scoped,
+                snapshot.uidvalidity,
+                &destination,
+                &uids,
+                move_messages,
+            )
+            .await?;
+        if move_messages {
+            for uid in &uids {
+                if let Some(index) = snapshot
+                    .messages
+                    .iter()
+                    .position(|message| message.identity.uid() == *uid)
+                {
+                    write_line(writer, &format!("* {} EXPUNGE", index + 1)).await?;
+                }
+            }
+            self.selected = Some(self.backend.snapshot(snapshot.scoped).await?);
+        }
+        write_line(
+            writer,
+            &format!(
+                "{} OK {} completed",
+                command.tag,
+                if move_messages { "MOVE" } else { "COPY" }
+            ),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn uid(
-        &self,
+        &mut self,
         command: &ParsedCommand,
         writer: &mut BufWriter<OwnedWriteHalf>,
     ) -> Result<()> {
@@ -595,6 +814,10 @@ impl Session {
         match nested.name.as_str() {
             "FETCH" => self.fetch(&nested, writer, true).await,
             "SEARCH" => self.search(&nested, writer, true).await,
+            "STORE" => self.store_flags(&nested, writer, true).await,
+            "COPY" => self.copy_move(&nested, writer, true, false).await,
+            "MOVE" => self.copy_move(&nested, writer, true, true).await,
+            "EXPUNGE" => self.expunge(&nested, writer, true).await,
             other => {
                 write_line(
                     writer,
@@ -678,6 +901,71 @@ fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
         attributes.push("\\HasNoChildren");
     }
     format!("({})", attributes.join(" "))
+}
+
+fn resolve_uids(
+    snapshot: &MailboxSnapshot,
+    set_text: &str,
+    uid_mode: bool,
+) -> std::result::Result<Vec<u32>, String> {
+    if uid_mode {
+        let max = snapshot
+            .messages
+            .iter()
+            .map(|message| message.identity.uid())
+            .max()
+            .unwrap_or(0);
+        return parse_sequence_set(set_text, max).map(|set| set.into_iter().collect());
+    }
+    let set = parse_sequence_set(set_text, snapshot.messages.len() as u32)?;
+    Ok(set
+        .into_iter()
+        .filter_map(|sequence| {
+            snapshot
+                .messages
+                .get(sequence as usize - 1)
+                .map(|message| message.identity.uid())
+        })
+        .collect())
+}
+
+fn parse_store(args: &[String]) -> std::result::Result<(FlagUpdateMode, Flags, bool), String> {
+    let Some(item) = args.first() else {
+        return Err("STORE requires a data item".to_string());
+    };
+    let mut upper = item.to_ascii_uppercase();
+    let silent = upper.ends_with(".SILENT");
+    if silent {
+        upper.truncate(upper.len() - ".SILENT".len());
+    }
+    let mode = match upper.as_str() {
+        "FLAGS" => FlagUpdateMode::Replace,
+        "+FLAGS" => FlagUpdateMode::Add,
+        "-FLAGS" => FlagUpdateMode::Remove,
+        other => return Err(format!("unsupported STORE item {other}")),
+    };
+    Ok((mode, parse_flags(&args[1..])?, silent))
+}
+
+fn parse_flags(args: &[String]) -> std::result::Result<Flags, String> {
+    let mut flags = Flags::default();
+    for value in args {
+        if value == "(" || value == ")" {
+            continue;
+        }
+        match value.to_ascii_uppercase().as_str() {
+            "\\SEEN" => flags.seen = true,
+            "\\ANSWERED" => flags.answered = true,
+            "\\FLAGGED" => flags.flagged = true,
+            "\\DELETED" => flags.deleted = true,
+            "\\DRAFT" => flags.draft = true,
+            "\\RECENT" => flags.recent = true,
+            _ => {
+                flags.keywords.insert(value.clone());
+            }
+        }
+    }
+    Ok(flags)
 }
 
 fn list_matches(pattern: &str, name: &str) -> bool {

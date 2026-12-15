@@ -93,6 +93,8 @@ pub struct AccountSyncReport {
     pub scheduled_downloads: usize,
     pub flags_updated: usize,
     pub deleted: usize,
+    pub operations_replayed: usize,
+    pub operations_conflicted: usize,
 }
 
 /// Result of one account in a multi-account synchronization run.
@@ -184,6 +186,12 @@ pub async fn sync_account(
 ) -> Result<AccountSyncReport> {
     let capabilities = source.capabilities().await?;
     discover_and_persist_mailboxes(source, context.database, account.id).await?;
+    let replay = crate::sync::replay_pending_operations(
+        context.database,
+        account.id,
+        &mut crate::sync::operations::ImapOperationApplier(source),
+    )
+    .await?;
     let mailboxes = context.database.list_mailboxes(account.id).await?;
 
     let mut report = AccountSyncReport {
@@ -194,6 +202,8 @@ pub async fn sync_account(
         scheduled_downloads: 0,
         flags_updated: 0,
         deleted: 0,
+        operations_replayed: replay.completed,
+        operations_conflicted: replay.conflicts,
     };
 
     for mailbox in mailboxes
@@ -302,8 +312,12 @@ async fn sync_mailbox(
     } else {
         source.fetch_flags(&upstream_uids).await?
     };
+    let pending_flags = context.database.pending_flag_uids(mailbox.id).await?;
     let mut flags_updated = 0;
     for update in flag_updates {
+        if pending_flags.contains(&update.uid) {
+            continue;
+        }
         if context
             .database
             .update_message_flags(mailbox, uidvalidity, update.uid, &update.flags)

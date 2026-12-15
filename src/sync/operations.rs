@@ -1,0 +1,492 @@
+//! Replay of locally queued mailbox modifications against upstream IMAP.
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::database::{Database, MailboxOperation};
+use crate::error::{Error, Result};
+use crate::mailbox::{AccountId, FlagUpdateMode, Flags};
+use crate::upstream::{ImapUpstream, RemoteFlagUpdate};
+
+/// Upstream operations needed to replay local modifications.
+#[async_trait]
+pub trait OperationApplier: Send {
+    async fn select(&mut self, mailbox: &str) -> Result<()>;
+    async fn fetch_flags(&mut self, uids: &[u32]) -> Result<Vec<RemoteFlagUpdate>>;
+    async fn store_flags(
+        &mut self,
+        uids: &[u32],
+        mode: FlagUpdateMode,
+        flags: &Flags,
+    ) -> Result<()>;
+    async fn copy(&mut self, uids: &[u32], destination: &str) -> Result<()>;
+    async fn expunge(&mut self, uids: &[u32]) -> Result<()>;
+}
+
+/// Adapter from the concrete upstream client to the replay interface.
+pub struct ImapOperationApplier<'a>(pub &'a mut ImapUpstream);
+
+#[async_trait]
+impl OperationApplier for ImapOperationApplier<'_> {
+    async fn select(&mut self, mailbox: &str) -> Result<()> {
+        self.0.select_mailbox_read_write(mailbox).await.map(|_| ())
+    }
+
+    async fn fetch_flags(&mut self, uids: &[u32]) -> Result<Vec<RemoteFlagUpdate>> {
+        self.0.fetch_flags(uids).await
+    }
+
+    async fn store_flags(
+        &mut self,
+        uids: &[u32],
+        mode: FlagUpdateMode,
+        flags: &Flags,
+    ) -> Result<()> {
+        self.0.store_flags(uids, mode, flags).await
+    }
+
+    async fn copy(&mut self, uids: &[u32], destination: &str) -> Result<()> {
+        self.0.copy_messages(uids, destination).await
+    }
+
+    async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
+        self.0.expunge_messages(Some(uids)).await
+    }
+}
+
+/// Result counters for one replay pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OperationReplayReport {
+    pub completed: usize,
+    pub retried: usize,
+    pub conflicts: usize,
+    pub failed: usize,
+}
+
+/// Replay queued modifications in creation order.
+pub async fn replay_pending_operations(
+    database: &Database,
+    account: AccountId,
+    applier: &mut dyn OperationApplier,
+) -> Result<OperationReplayReport> {
+    let operations = database.pending_mailbox_operations(account).await?;
+    let mut report = OperationReplayReport::default();
+    for operation in operations {
+        let mailbox = match database.find_mailbox(operation.mailbox).await {
+            Ok(mailbox) => mailbox,
+            Err(Error::NotFound(_)) => {
+                database
+                    .fail_mailbox_operation(operation.id, "mailbox no longer exists")
+                    .await?;
+                report.failed += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if mailbox.attributes.no_select {
+            database
+                .fail_mailbox_operation(operation.id, "mailbox is not selectable")
+                .await?;
+            report.failed += 1;
+            continue;
+        }
+        if let Err(error) = applier.select(&mailbox.remote_name).await {
+            handle_replay_error(database, &operation, error, &mut report).await?;
+            continue;
+        }
+        let outcome = apply_operation(applier, &operation).await;
+        match outcome {
+            Ok(()) => {
+                database.complete_mailbox_operation(operation.id).await?;
+                report.completed += 1;
+            }
+            Err(error) => {
+                handle_replay_error(database, &operation, error, &mut report).await?;
+            }
+        }
+    }
+    Ok(report)
+}
+
+async fn apply_operation(
+    applier: &mut dyn OperationApplier,
+    operation: &MailboxOperation,
+) -> Result<()> {
+    match operation.operation_type.as_str() {
+        "set_flags" => {
+            let uid = operation
+                .data
+                .get("uid")
+                .and_then(Value::as_u64)
+                .and_then(|uid| u32::try_from(uid).ok())
+                .ok_or_else(|| Error::InvalidData("queued flag update has no UID".to_string()))?;
+            let mode = parse_mode(&operation.data)?;
+            let flags = parse_flags(operation.data.get("flags"))?;
+            if let Some(base) = operation
+                .data
+                .get("base_flags")
+                .and_then(|value| serde_json::from_value::<Flags>(value.clone()).ok())
+            {
+                let current = applier.fetch_flags(&[uid]).await?;
+                let current = current
+                    .into_iter()
+                    .find(|update| update.uid == uid)
+                    .ok_or_else(|| {
+                        Error::NotFound(format!("upstream message UID {uid} is gone"))
+                    })?;
+                if !equivalent_flags(&base, &current.flags) {
+                    return Err(Error::Unavailable(
+                        "upstream flags changed since the local edit".to_string(),
+                    ));
+                }
+            }
+            applier.store_flags(&[uid], mode, &flags).await
+        }
+        "expunge" => applier.expunge(&parse_uids(&operation.data)?).await,
+        "copy" => {
+            let destination = parse_destination(&operation.data)?;
+            applier
+                .copy(&parse_uids(&operation.data)?, destination)
+                .await
+        }
+        "move" => {
+            let uids = parse_uids(&operation.data)?;
+            let destination = parse_destination(&operation.data)?;
+            applier.copy(&uids, destination).await?;
+            let deleted = Flags {
+                deleted: true,
+                ..Flags::default()
+            };
+            applier
+                .store_flags(&uids, FlagUpdateMode::Add, &deleted)
+                .await?;
+            applier.expunge(&uids).await
+        }
+        other => Err(Error::Unsupported(format!("queued operation type {other}"))),
+    }
+}
+
+async fn handle_replay_error(
+    database: &Database,
+    operation: &MailboxOperation,
+    error: Error,
+    report: &mut OperationReplayReport,
+) -> Result<()> {
+    let message = error.to_string();
+    match error {
+        Error::Unavailable(_) => {
+            database
+                .conflict_mailbox_operation(operation.id, &message)
+                .await?;
+            report.conflicts += 1;
+        }
+        Error::Config(_) | Error::InvalidData(_) | Error::Unsupported(_) => {
+            database
+                .fail_mailbox_operation(operation.id, &message)
+                .await?;
+            report.failed += 1;
+        }
+        _ => {
+            database
+                .retry_mailbox_operation(operation.id, &message)
+                .await?;
+            report.retried += 1;
+        }
+    }
+    Ok(())
+}
+
+fn parse_mode(data: &Value) -> Result<FlagUpdateMode> {
+    match data.get("mode").and_then(Value::as_str) {
+        Some("add") => Ok(FlagUpdateMode::Add),
+        Some("remove") => Ok(FlagUpdateMode::Remove),
+        Some("replace") => Ok(FlagUpdateMode::Replace),
+        other => Err(Error::InvalidData(format!(
+            "invalid queued flag mode {other:?}"
+        ))),
+    }
+}
+
+fn parse_flags(value: Option<&Value>) -> Result<Flags> {
+    value
+        .cloned()
+        .ok_or_else(|| Error::InvalidData("queued operation has no flags".to_string()))
+        .and_then(|value| {
+            serde_json::from_value(value)
+                .map_err(|error| Error::InvalidData(format!("invalid queued flags: {error}")))
+        })
+}
+
+fn parse_uids(data: &Value) -> Result<Vec<u32>> {
+    let values = data
+        .get("uids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::InvalidData("queued operation has no UIDs".to_string()))?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|uid| u32::try_from(uid).ok())
+                .ok_or_else(|| Error::InvalidData("invalid queued UID".to_string()))
+        })
+        .collect()
+}
+
+fn parse_destination(data: &Value) -> Result<&str> {
+    data.get("destination")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::InvalidData("queued operation has no destination".to_string()))
+}
+
+fn equivalent_flags(left: &Flags, right: &Flags) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left.recent = false;
+    right.recent = false;
+    left == right
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeApplier {
+        selected: Vec<String>,
+        stored: Vec<(Vec<u32>, FlagUpdateMode, Flags)>,
+        copied: Vec<(Vec<u32>, String)>,
+        expunged: Vec<Vec<u32>>,
+        flags: Vec<RemoteFlagUpdate>,
+        failures: Mutex<VecDeque<Error>>,
+    }
+
+    #[async_trait]
+    impl OperationApplier for FakeApplier {
+        async fn select(&mut self, mailbox: &str) -> Result<()> {
+            self.selected.push(mailbox.to_string());
+            self.next_failure()
+        }
+
+        async fn fetch_flags(&mut self, _uids: &[u32]) -> Result<Vec<RemoteFlagUpdate>> {
+            self.next_failure()?;
+            Ok(self.flags.clone())
+        }
+
+        async fn store_flags(
+            &mut self,
+            uids: &[u32],
+            mode: FlagUpdateMode,
+            flags: &Flags,
+        ) -> Result<()> {
+            self.next_failure()?;
+            self.stored.push((uids.to_vec(), mode, flags.clone()));
+            Ok(())
+        }
+
+        async fn copy(&mut self, uids: &[u32], destination: &str) -> Result<()> {
+            self.next_failure()?;
+            self.copied.push((uids.to_vec(), destination.to_string()));
+            Ok(())
+        }
+
+        async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
+            self.next_failure()?;
+            self.expunged.push(uids.to_vec());
+            Ok(())
+        }
+    }
+
+    impl FakeApplier {
+        fn next_failure(&self) -> Result<()> {
+            self.failures
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map_or(Ok(()), Err)
+        }
+    }
+
+    async fn database() -> (Database, AccountId, crate::mailbox::MailboxId) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "imapcacheproxy-operations-{}-{}.sqlite",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let database = Database::connect(&crate::database::DatabaseConfig::sqlite(&path).unwrap())
+            .await
+            .unwrap();
+        database.run_migrations().await.unwrap();
+        let account = database
+            .sync_accounts(&[crate::config::AccountConfig {
+                name: "work".to_string(),
+                upstream: crate::config::UpstreamConfig {
+                    host: "imap.example.test".to_string(),
+                    port: 993,
+                    security: crate::config::SecurityMode::Tls,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "WORK_PASSWORD".to_string(),
+                local_users: vec!["alice".to_string()],
+                ..Default::default()
+            }])
+            .await
+            .unwrap()[0]
+            .id;
+        let mailbox = database
+            .upsert_mailbox(
+                AccountId::new(account as u64),
+                &crate::upstream::RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: Default::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(10),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        (database, AccountId::new(account as u64), mailbox.id)
+    }
+
+    #[tokio::test]
+    async fn flag_operation_is_replayed_and_completed() {
+        let (database, account, mailbox) = database().await;
+        let base = Flags::default();
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "set_flags",
+                &json!({
+                    "uid": 4,
+                    "mode": "add",
+                    "flags": {"seen": true, "keywords": []},
+                    "base_flags": base,
+                }),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier {
+            flags: vec![RemoteFlagUpdate {
+                uid: 4,
+                flags: Flags::default(),
+            }],
+            ..FakeApplier::default()
+        };
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(applier.selected, vec!["INBOX"]);
+        assert_eq!(applier.stored.len(), 1);
+        assert!(applier.stored[0].2.seen);
+        assert!(database
+            .pending_mailbox_operations(account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn changed_upstream_flags_become_a_persistent_conflict() {
+        let (database, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "set_flags",
+                &json!({
+                    "uid": 4,
+                    "mode": "add",
+                    "flags": {"flagged": true, "keywords": []},
+                    "base_flags": {"seen": false, "keywords": []},
+                }),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier {
+            flags: vec![RemoteFlagUpdate {
+                uid: 4,
+                flags: Flags {
+                    seen: true,
+                    ..Flags::default()
+                },
+            }],
+            ..FakeApplier::default()
+        };
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert!(applier.stored.is_empty());
+        assert!(database
+            .pending_mailbox_operations(account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn transient_failure_is_retried_and_remains_queued() {
+        let (database, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "copy",
+                &json!({"uids": [2], "destination": "Archive"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        applier
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(Error::Network("connection reset".to_string()));
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.retried, 1);
+        let pending = database.pending_mailbox_operations(account).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].status, "retry");
+        assert_eq!(pending[0].retry_count, 1);
+    }
+
+    #[tokio::test]
+    async fn move_replays_copy_store_and_expunge() {
+        let (database, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "move",
+                &json!({"uids": [7], "destination": "Archive"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(applier.copied, vec![(vec![7], "Archive".to_string())]);
+        assert_eq!(applier.expunged, vec![vec![7]]);
+        assert_eq!(applier.stored.len(), 1);
+        assert!(applier.stored[0].2.deleted);
+    }
+}
