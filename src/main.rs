@@ -165,10 +165,28 @@ impl Cli {
     }
 }
 
+struct SyncSchedulerRuntime {
+    handle: tokio::task::JoinHandle<()>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+}
+
+impl SyncSchedulerRuntime {
+    fn request_shutdown(&self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+impl Drop for SyncSchedulerRuntime {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        self.handle.abort();
+    }
+}
+
 async fn start_sync_scheduler(
     database: Arc<Database>,
     store: Arc<dyn MessageStore>,
-) -> Result<Option<tokio::task::JoinHandle<()>>> {
+) -> Result<Option<SyncSchedulerRuntime>> {
     let accounts = database
         .list_accounts()
         .await
@@ -200,7 +218,7 @@ async fn start_sync_scheduler(
         }
     };
     let scheduler = Arc::new(scheduler);
-    let (_shutdown, shutdown) = tokio::sync::watch::channel(false);
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(run_scheduler(
         scheduler,
         move |job| {
@@ -236,11 +254,11 @@ async fn start_sync_scheduler(
                 })
             }
         },
-        shutdown,
+        receiver,
         Duration::from_secs(1),
     ));
     log::info!("synchronization scheduler started for {enabled} account(s)");
-    Ok(Some(handle))
+    Ok(Some(SyncSchedulerRuntime { handle, shutdown }))
 }
 
 #[tokio::main]

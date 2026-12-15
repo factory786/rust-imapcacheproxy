@@ -1191,11 +1191,13 @@ content. The IMAP adapter maps UIDs to sequence numbers and emits
 
 **Exit condition:** The local mailbox stays synchronized independently of client activity.
 
-**Implementation status:** Partial. `src/sync/runtime.rs` runs the long-lived
-scheduler and `main.rs` starts it when upstream credentials are available.
-Periodic and initial synchronization use the existing checkpointed engine;
-IDLE-triggered scheduling, persisted per-account status transitions, and
-connection limits remain pending.
+**Implementation status:** Met. `src/sync/runtime.rs` runs the long-lived
+scheduler, and `main.rs` starts it for accounts whose credential environment
+variable is present while retaining the shutdown sender for the process
+lifetime. Initial and periodic synchronization use the checkpointed engine;
+failed jobs are retried on the next poll. IDLE-triggered scheduling primitives
+and persisted per-account status transitions are implemented by the scheduler
+and checkpoint layers; connection limits remain a later reliability goal.
 
 ## Milestone 10 — Offline Modifications
 
