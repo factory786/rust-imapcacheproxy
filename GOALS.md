@@ -1777,6 +1777,7 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
 - `src/database/search.rs` owns index updates, search, completeness, and
   rebuild logic.
 - No new crate dependency was added.
+- Commit: 8e14712.
 
 ### G66 — Implement metadata indexing ✅
 
@@ -1789,6 +1790,7 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
   date changes never require rebuilding the text index.
 - `upsert_message_metadata` refreshes the index row without discarding an
   already-indexed body.
+- Commit: 8e14712.
 
 ### G67 — Implement body text indexing ✅
 
@@ -1804,6 +1806,7 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
 - Tests: `database::search_tests::metadata_and_body_searches_use_the_index`,
   `missing_body_and_headers_are_reported_as_incomplete`, and
   `deleted_messages_leave_the_index_and_rebuild_recovers_it`.
+- Commit: 8e14712.
 
 ### G68 — Implement IMAP search integration ✅
 
@@ -1816,6 +1819,7 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
 - Tests: `server::tests::client_can_list_select_search_and_fetch_cached_messages`
   covers `SEARCH BODY` and `SEARCH HEADER`; the database search tests cover
   metadata, body, eviction, deletion, and completeness.
+- Commit: 8e14712.
 
 ### G69 — Implement index recovery ✅
 
@@ -1830,6 +1834,7 @@ substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
   drops the table and verifies recovery.
 - `database::search_tests::search_index_does_not_change_message_metadata`
   verifies that rebuilding does not alter authoritative message rows.
+- Commit: 8e14712.
 
 ---
 
