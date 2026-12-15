@@ -1071,7 +1071,7 @@ Provide fallback synchronization using UID-based operations.
 - `cargo test`: 124 unit tests and 4 protocol integration tests pass.
 - Commit: see feature/G37-uid-fallback.
 
-### G38 — Implement IDLE-based change detection ⬜
+### G38 — Implement IDLE-based change detection ✅
 
 Use upstream IDLE where supported.
 
@@ -1079,6 +1079,20 @@ Use upstream IDLE where supported.
 - Remote mailbox changes trigger synchronization.
 - IDLE connection failures are handled.
 - Periodic polling remains available as fallback.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `ImapUpstream::idle_wait` enters IDLE, waits with a bounded timeout, leaves
+  IDLE cleanly, and returns the reusable session plus an `IdleOutcome`.
+- `sync_account_on_idle` runs a normal synchronization when IDLE reports new
+  data and returns without synchronizing on timeout.
+- IDLE connection errors are mapped to project errors so callers can reconnect
+  or poll.
+- A timeout leaves the session usable; the test then performs a normal
+  synchronization on the same connection.
+- Tests cover change-triggered synchronization, timeout-based polling, and
+  IDLE connection failure.
+- `cargo test`: 127 unit tests and 4 protocol integration tests pass.
+- Commit: b18085f.
 
 ### G39 — Implement synchronization scheduler ⬜
 

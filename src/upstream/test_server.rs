@@ -51,6 +51,8 @@ pub struct TestServerOptions {
     pub capabilities: String,
     pub mailboxes: Vec<TestMailbox>,
     pub uids: Vec<u32>,
+    pub idle_events: Vec<String>,
+    pub close_on_idle: bool,
     pub flags: String,
     pub internal_date: String,
     pub header: Vec<u8>,
@@ -73,6 +75,8 @@ impl Default for TestServerOptions {
                 Some(7),
             )],
             uids: vec![101],
+            idle_events: Vec::new(),
+            close_on_idle: false,
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
             header,
@@ -246,6 +250,27 @@ where
                 .await?;
             }
             write_line(stream, &format!("{tag} OK [READ-ONLY] EXAMINE completed")).await?;
+        } else if upper.starts_with("IDLE") {
+            if options.close_on_idle {
+                return Ok(ConnectionAction::Continue);
+            }
+            write_line(stream, "+ idling").await?;
+            for event in &options.idle_events {
+                write_line(stream, event).await?;
+            }
+            loop {
+                let mut done = Vec::new();
+                if read_line(stream, &mut done).await? == 0 {
+                    return Ok(ConnectionAction::Continue);
+                }
+                if String::from_utf8_lossy(&done)
+                    .trim()
+                    .eq_ignore_ascii_case("DONE")
+                {
+                    break;
+                }
+            }
+            write_line(stream, &format!("{tag} OK IDLE completed")).await?;
         } else if upper.starts_with("UID SEARCH ") {
             let uids = searched_uids(&upper, options);
             let list = uids
