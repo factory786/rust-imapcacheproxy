@@ -1092,7 +1092,7 @@ Use upstream IDLE where supported.
 - Tests cover change-triggered synchronization, timeout-based polling, and
   IDLE connection failure.
 - `cargo test`: 127 unit tests and 4 protocol integration tests pass.
-- Commit: pending.
+- Commit: b18085f.
 
 ### G39 — Implement synchronization scheduler ⬜
 
