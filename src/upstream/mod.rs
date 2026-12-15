@@ -25,7 +25,8 @@ pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{
-    fetch_and_store_message, process_pending_body_downloads, BodyDownloadReport, FetchReport,
+    fetch_and_store_message, get_or_fetch_message_content, load_cached_content,
+    process_pending_body_downloads, BodyDownloadReport, FetchReport, RetrievedContent,
 };
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};

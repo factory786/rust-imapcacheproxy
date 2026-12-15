@@ -3,7 +3,7 @@
 use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, Mailbox, Message};
-use crate::storage::{publish_message, MessageStore};
+use crate::storage::{publish_message, MessageStore, StorageReference};
 
 use super::ImapUpstream;
 
@@ -15,6 +15,80 @@ pub struct FetchReport {
     pub content_stored: bool,
     /// True when complete content was already cached and not downloaded.
     pub content_skipped: bool,
+}
+
+/// Result of reading or fetching one message's complete content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrievedContent {
+    pub content: Vec<u8>,
+    pub from_cache: bool,
+}
+
+/// Load complete cached content for one message, if present.
+pub async fn load_cached_content(
+    database: &Database,
+    store: &dyn MessageStore,
+    mailbox: &Mailbox,
+    uid: u32,
+) -> Result<Option<Vec<u8>>> {
+    let uidvalidity = mailbox.uidvalidity.ok_or_else(|| {
+        Error::InvalidData(format!(
+            "mailbox {} has no UIDVALIDITY",
+            mailbox.remote_name
+        ))
+    })?;
+    let Some(message) = database
+        .find_message_in_mailbox(mailbox, uidvalidity, uid)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if !message.content.is_complete() {
+        return Ok(None);
+    }
+    let Some(reference) = message.storage_reference else {
+        return Ok(None);
+    };
+    store.load(&StorageReference::new(reference)?)
+}
+
+/// Return cached content or fetch and persist it from upstream.
+///
+/// A network failure on a cache miss becomes `Unavailable`, which callers can
+/// present as a temporary offline condition rather than a missing message.
+pub async fn get_or_fetch_message_content(
+    source: &mut ImapUpstream,
+    database: &Database,
+    store: &dyn MessageStore,
+    mailbox: &Mailbox,
+    uid: u32,
+) -> Result<RetrievedContent> {
+    if let Some(content) = load_cached_content(database, store, mailbox, uid).await? {
+        return Ok(RetrievedContent {
+            content,
+            from_cache: true,
+        });
+    }
+
+    let fetched = fetch_and_store_message(source, database, store, mailbox, uid)
+        .await
+        .map_err(|error| match error {
+            Error::Network(_) => Error::Unavailable(
+                "message content is not cached and upstream is unavailable".to_string(),
+            ),
+            other => other,
+        })?;
+    let reference = fetched
+        .message
+        .storage_reference
+        .ok_or_else(|| Error::Storage("fetched message has no storage reference".to_string()))?;
+    let content = store
+        .load(&StorageReference::new(reference)?)?
+        .ok_or_else(|| Error::Storage("fetched content is missing".to_string()))?;
+    Ok(RetrievedContent {
+        content,
+        from_cache: false,
+    })
 }
 
 /// Summary of processing queued body downloads.
@@ -303,6 +377,58 @@ mod tests {
         assert!(!second.content_stored);
         assert!(second.content_skipped);
         assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lazy_retrieval_fetches_missing_content_once() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let mailbox = mailbox(&mut source, &database, account).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        let first = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(!first.from_cache);
+        assert_eq!(
+            first.content,
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n"
+        );
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        let second = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(second.from_cache);
+        assert_eq!(second.content, first.content);
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_cache_miss_returns_unavailable() {
+        let server = spawn_tls(TestServerOptions {
+            close_on_fetch: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let mailbox = mailbox(&mut source, &database, account).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        let error = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)));
 
         database.close().await.unwrap();
     }
