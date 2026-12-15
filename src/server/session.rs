@@ -1,0 +1,950 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::TcpStream;
+use tokio::time::interval;
+
+use crate::error::{Error, Result};
+use crate::mailbox::{AccountId, Message, MessageSection, SearchFilter, SearchQuery};
+use crate::storage::StoredContent;
+
+use super::auth::LocalAuthenticator;
+use super::backend::{LocalBackend, MailboxSnapshot, ScopedMailbox};
+use super::command::{parse, parse_fetch_items, parse_sequence_set, split_first, ParsedCommand};
+use super::response::{
+    format_bodystructure, format_envelope, format_flags, format_internal_date, parse_imap_date,
+    quote,
+};
+
+const CAPABILITIES: &str = "IMAP4rev1 IDLE";
+const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
+const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
+
+enum Action {
+    Continue,
+    Close,
+}
+
+struct AuthenticatedUser {
+    accounts: Vec<AccountId>,
+}
+
+struct Session {
+    backend: Arc<LocalBackend>,
+    auth: Arc<dyn LocalAuthenticator>,
+    user: Option<AuthenticatedUser>,
+    selected: Option<MailboxSnapshot>,
+    read_only: bool,
+}
+
+/// Serve one client connection.
+pub async fn handle_connection(
+    stream: TcpStream,
+    backend: Arc<LocalBackend>,
+    auth: Arc<dyn LocalAuthenticator>,
+) -> Result<()> {
+    let (read_half, write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let mut writer = BufWriter::new(write_half);
+    write_line(
+        &mut writer,
+        &format!("* OK [CAPABILITY {CAPABILITIES}] imapcacheproxy ready"),
+    )
+    .await?;
+    writer.flush().await?;
+
+    let mut session = Session {
+        backend,
+        auth,
+        user: None,
+        selected: None,
+        read_only: false,
+    };
+
+    loop {
+        let mut line = String::new();
+        let count = reader.read_line(&mut line).await?;
+        if count == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        match session.dispatch(&line, &mut reader, &mut writer).await {
+            Ok(Action::Continue) => {}
+            Ok(Action::Close) => break,
+            Err(error) => {
+                write_line(&mut writer, &format!("* BYE {error}")).await?;
+                break;
+            }
+        }
+    }
+    writer.flush().await?;
+    Ok(())
+}
+
+impl Session {
+    async fn dispatch(
+        &mut self,
+        line: &str,
+        reader: &mut BufReader<OwnedReadHalf>,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<Action> {
+        let command = match parse(line) {
+            Ok(command) => command,
+            Err(error) => {
+                write_line(writer, &format!("* BAD {error}")).await?;
+                return Ok(Action::Continue);
+            }
+        };
+        let tag = command.tag.clone();
+        match command.name.as_str() {
+            "CAPABILITY" => {
+                write_line(writer, &format!("* CAPABILITY {CAPABILITIES}")).await?;
+                write_line(writer, &format!("{tag} OK CAPABILITY completed")).await?;
+            }
+            "NOOP" => {
+                write_line(writer, &format!("{tag} OK NOOP completed")).await?;
+            }
+            "LOGOUT" => {
+                write_line(writer, "* BYE logging out").await?;
+                write_line(writer, &format!("{tag} OK LOGOUT completed")).await?;
+                return Ok(Action::Close);
+            }
+            "LOGIN" => self.login(&command, writer).await?,
+            "IDLE" => return self.idle(&tag, reader, writer).await,
+            _ => {
+                if self.user.is_none() {
+                    write_line(
+                        writer,
+                        &format!("{tag} BAD [AUTHENTICATIONFAILED] authenticate first"),
+                    )
+                    .await?;
+                    return Ok(Action::Continue);
+                }
+                let result = match command.name.as_str() {
+                    "LIST" | "LSUB" => self.list(&command, writer).await,
+                    "SELECT" => self.select(&command, writer, false).await,
+                    "EXAMINE" => self.select(&command, writer, true).await,
+                    "STATUS" => self.status(&command, writer).await,
+                    "SEARCH" => self.search(&command, writer, false).await,
+                    "FETCH" => self.fetch(&command, writer, false).await,
+                    "UID" => self.uid(&command, writer).await,
+                    "CLOSE" | "UNSELECT" => {
+                        self.selected = None;
+                        self.read_only = false;
+                        write_line(writer, &format!("{tag} OK CLOSE completed")).await
+                    }
+                    "CHECK" => write_line(writer, &format!("{tag} OK CHECK completed")).await,
+                    other => {
+                        write_line(
+                            writer,
+                            &format!("{tag} BAD [UNSUPPORTED] command {other} is not supported"),
+                        )
+                        .await
+                    }
+                };
+                if let Err(error) = result {
+                    self.respond_error(&tag, error, writer).await?;
+                }
+            }
+        }
+        writer.flush().await?;
+        Ok(Action::Continue)
+    }
+
+    async fn login(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        if command.args.len() != 2 {
+            write_line(
+                writer,
+                &format!("{} BAD LOGIN requires username and password", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        let accounts = self.auth.authenticate(&command.args[0], &command.args[1]);
+        match accounts {
+            Some(accounts) if !accounts.is_empty() => {
+                self.user = Some(AuthenticatedUser { accounts });
+                write_line(writer, &format!("{} OK LOGIN completed", command.tag)).await?;
+            }
+            _ => {
+                write_line(
+                    writer,
+                    &format!(
+                        "{} NO [AUTHENTICATIONFAILED] invalid credentials",
+                        command.tag
+                    ),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn respond_error(
+        &self,
+        tag: &str,
+        error: Error,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let response = match error {
+            Error::NotFound(message) => format!("{tag} NO [NONEXISTENT] {message}"),
+            Error::Unavailable(message) => format!("{tag} NO [UNAVAILABLE] {message}"),
+            Error::Unsupported(message) => format!("{tag} BAD [UNSUPPORTED] {message}"),
+            Error::InvalidData(message) | Error::Protocol(message) => {
+                format!("{tag} BAD {message}")
+            }
+            other => format!("{tag} NO [SERVERBUG] {other}"),
+        };
+        write_line(writer, &response).await
+    }
+
+    fn accounts(&self) -> &[AccountId] {
+        self.user
+            .as_ref()
+            .map(|user| user.accounts.as_slice())
+            .unwrap_or(&[])
+    }
+
+    async fn list(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        if command.args.len() < 2 {
+            write_line(
+                writer,
+                &format!("{} BAD LIST requires reference and pattern", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        let reference = &command.args[0];
+        let pattern = if reference.is_empty() {
+            command.args[1].clone()
+        } else {
+            format!("{reference}{}", command.args[1])
+        };
+        let mailboxes = self.backend.list_mailboxes(self.accounts()).await?;
+        for mailbox in mailboxes {
+            if list_matches(&pattern, &mailbox.local_name) {
+                let attributes = format_mailbox_attributes(&mailbox);
+                write_line(
+                    writer,
+                    &format!(
+                        "* LIST {} {} {}",
+                        attributes,
+                        quote("/"),
+                        quote(&mailbox.local_name)
+                    ),
+                )
+                .await?;
+            }
+        }
+        write_line(writer, &format!("{} OK LIST completed", command.tag)).await?;
+        Ok(())
+    }
+
+    async fn select(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        read_only: bool,
+    ) -> Result<()> {
+        let Some(name) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD SELECT requires a mailbox", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        let snapshot = self.backend.snapshot(scoped).await?;
+        write_line(writer, &format!("* FLAGS {SELECT_FLAGS}")).await?;
+        write_line(writer, &format!("* {} EXISTS", snapshot.messages.len())).await?;
+        write_line(writer, &format!("* {} RECENT", snapshot.recent)).await?;
+        write_line(
+            writer,
+            &format!("* OK [UIDVALIDITY {}] UIDs valid", snapshot.uidvalidity),
+        )
+        .await?;
+        write_line(
+            writer,
+            &format!("* OK [UIDNEXT {}] predicted next UID", snapshot.uidnext),
+        )
+        .await?;
+        write_line(
+            writer,
+            &format!("* OK [PERMANENTFLAGS {PERMANENT_FLAGS}] flags permitted"),
+        )
+        .await?;
+        self.selected = Some(snapshot);
+        self.read_only = read_only;
+        let mode = if read_only { "READ-ONLY" } else { "READ-WRITE" };
+        write_line(
+            writer,
+            &format!("{} OK [{mode}] {} completed", command.tag, command.name),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn status(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let Some(name) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD STATUS requires a mailbox", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        let snapshot = self.backend.snapshot(scoped).await?;
+        let mut values = Vec::new();
+        for item in command.args.iter().skip(1) {
+            if item == "(" || item == ")" {
+                continue;
+            }
+            match item.to_ascii_uppercase().as_str() {
+                "MESSAGES" => values.push(format!("MESSAGES {}", snapshot.messages.len())),
+                "RECENT" => values.push(format!("RECENT {}", snapshot.recent)),
+                "UNSEEN" => values.push(format!("UNSEEN {}", snapshot.unseen)),
+                "UIDNEXT" => values.push(format!("UIDNEXT {}", snapshot.uidnext)),
+                "UIDVALIDITY" => values.push(format!("UIDVALIDITY {}", snapshot.uidvalidity)),
+                other => {
+                    write_line(
+                        writer,
+                        &format!("{} BAD [UNSUPPORTED] STATUS item {other}", command.tag),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+        }
+        write_line(
+            writer,
+            &format!(
+                "* STATUS {} ({})",
+                quote(&snapshot.scoped.local_name),
+                values.join(" ")
+            ),
+        )
+        .await?;
+        write_line(writer, &format!("{} OK STATUS completed", command.tag)).await?;
+        Ok(())
+    }
+
+    async fn search(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        uid_mode: bool,
+    ) -> Result<()> {
+        let Some(snapshot) = self.selected.as_ref() else {
+            write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
+            return Ok(());
+        };
+        let query = match parse_search(&command.args) {
+            Ok(query) => query,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let mut results = Vec::new();
+        for (index, message) in snapshot.messages.iter().enumerate() {
+            if let Some(range) = query.uid_range {
+                if !range.contains(message.identity.uid()) {
+                    continue;
+                }
+            }
+            if self.matches(message, &query.filters).await? {
+                results.push(if uid_mode {
+                    message.identity.uid()
+                } else {
+                    index as u32 + 1
+                });
+            }
+        }
+        let values = results
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        write_line(writer, &format!("* SEARCH {values}")).await?;
+        write_line(writer, &format!("{} OK SEARCH completed", command.tag)).await?;
+        Ok(())
+    }
+
+    async fn matches(&self, message: &Message, filters: &[SearchFilter]) -> Result<bool> {
+        for filter in filters {
+            let matched = match filter {
+                SearchFilter::All => true,
+                SearchFilter::Unseen => !message.flags.seen,
+                SearchFilter::Seen => message.flags.seen,
+                SearchFilter::Flagged => message.flags.flagged,
+                SearchFilter::Deleted => message.flags.deleted,
+                SearchFilter::Draft => message.flags.draft,
+                SearchFilter::Answered => message.flags.answered,
+                SearchFilter::Recent => message.flags.recent,
+                SearchFilter::From(value) => {
+                    envelope_contains(message, value, |envelope| &envelope.from)
+                }
+                SearchFilter::To(value) => {
+                    envelope_contains(message, value, |envelope| &envelope.to)
+                }
+                SearchFilter::Cc(value) => {
+                    envelope_contains(message, value, |envelope| &envelope.cc)
+                }
+                SearchFilter::Subject(value) => message
+                    .envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.subject.as_deref())
+                    .is_some_and(|subject| contains_ignore_case(subject, value)),
+                SearchFilter::Header { name, value } => message
+                    .headers
+                    .as_deref()
+                    .is_some_and(|headers| header_contains(headers, name, value)),
+                SearchFilter::Body(value) => {
+                    let content = self.backend.read_section(message, &MessageSection::Body)?;
+                    match content {
+                        StoredContent::Available(bytes) => {
+                            contains_ignore_case(&String::from_utf8_lossy(&bytes), value)
+                        }
+                        _ => false,
+                    }
+                }
+                SearchFilter::Since(date) => {
+                    message.internal_date.is_some_and(|value| value >= *date)
+                }
+                SearchFilter::Before(date) => {
+                    message.internal_date.is_some_and(|value| value < *date)
+                }
+                SearchFilter::On(date) => message
+                    .internal_date
+                    .is_some_and(|value| value.div_euclid(86_400) == date.div_euclid(86_400)),
+                SearchFilter::Larger(size) => message.size > *size,
+                SearchFilter::Smaller(size) => message.size < *size,
+                SearchFilter::Keyword(keyword) => message.flags.keywords.contains(keyword),
+                SearchFilter::Unkeyword(keyword) => !message.flags.keywords.contains(keyword),
+            };
+            if !matched {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn fetch(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        uid_mode: bool,
+    ) -> Result<()> {
+        let Some(snapshot) = self.selected.as_ref() else {
+            write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
+            return Ok(());
+        };
+        let Some((set_text, item_text)) = split_first(&command.raw_args) else {
+            write_line(
+                writer,
+                &format!("{} BAD FETCH requires a sequence set", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let max = if uid_mode {
+            snapshot
+                .messages
+                .iter()
+                .map(|message| message.identity.uid())
+                .max()
+                .unwrap_or(0)
+        } else {
+            snapshot.messages.len() as u32
+        };
+        let set = match parse_sequence_set(set_text, max) {
+            Ok(set) => set,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let items = parse_fetch_items(item_text);
+        if items.is_empty() {
+            write_line(writer, &format!("{} BAD FETCH requires items", command.tag)).await?;
+            return Ok(());
+        }
+
+        for (index, message) in snapshot.messages.iter().enumerate() {
+            let sequence = index as u32 + 1;
+            let uid = message.identity.uid();
+            let selected = if uid_mode {
+                set.contains(&uid)
+            } else {
+                set.contains(&sequence)
+            };
+            if !selected {
+                continue;
+            }
+            let mut response = format!("* {sequence} FETCH (").into_bytes();
+            let mut first = true;
+            for item in &items {
+                if !first {
+                    response.push(b' ');
+                }
+                first = false;
+                if !self.fetch_item(message, item, &mut response)? {
+                    write_line(
+                        writer,
+                        &format!("{} BAD [UNSUPPORTED] FETCH item {item}", command.tag),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+            response.extend_from_slice(b")\r\n");
+            writer.write_all(&response).await?;
+        }
+        write_line(writer, &format!("{} OK FETCH completed", command.tag)).await?;
+        Ok(())
+    }
+
+    fn fetch_item(&self, message: &Message, item: &str, response: &mut Vec<u8>) -> Result<bool> {
+        let upper = item.to_ascii_uppercase();
+        if upper == "UID" {
+            push_text(response, &format!("UID {}", message.identity.uid()));
+        } else if upper == "FLAGS" {
+            push_text(response, &format!("FLAGS {}", format_flags(&message.flags)));
+        } else if upper == "INTERNALDATE" {
+            push_text(
+                response,
+                &format!(
+                    "INTERNALDATE \"{}\"",
+                    format_internal_date(message.internal_date)
+                ),
+            );
+        } else if upper == "RFC822.SIZE" {
+            push_text(response, &format!("RFC822.SIZE {}", message.size));
+        } else if upper == "ENVELOPE" {
+            push_text(
+                response,
+                &format!("ENVELOPE {}", format_envelope(message.envelope.as_ref())),
+            );
+        } else if upper == "BODYSTRUCTURE" || upper == "BODY" {
+            push_text(
+                response,
+                &format!("BODYSTRUCTURE {}", format_bodystructure(message)),
+            );
+        } else if upper == "RFC822" {
+            self.push_content(response, "RFC822", message, &MessageSection::Full, None)?;
+        } else if upper == "RFC822.HEADER" {
+            self.push_content(
+                response,
+                "RFC822.HEADER",
+                message,
+                &MessageSection::Headers,
+                None,
+            )?;
+        } else if upper == "RFC822.TEXT" {
+            self.push_content(
+                response,
+                "RFC822.TEXT",
+                message,
+                &MessageSection::Body,
+                None,
+            )?;
+        } else if upper.starts_with("BODY[") || upper.starts_with("BODY.PEEK[") {
+            let Some((label, section, partial)) = parse_body_item(item) else {
+                return Ok(false);
+            };
+            self.push_content(response, &label, message, &section, partial)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn push_content(
+        &self,
+        response: &mut Vec<u8>,
+        label: &str,
+        message: &Message,
+        section: &MessageSection,
+        partial: Option<(usize, usize)>,
+    ) -> Result<()> {
+        match self.backend.read_section(message, section)? {
+            StoredContent::Available(mut bytes) => {
+                let label = if let Some((start, length)) = partial {
+                    bytes = bytes
+                        .into_iter()
+                        .skip(start)
+                        .take(length)
+                        .collect::<Vec<_>>();
+                    format!("{label}<{start}>")
+                } else {
+                    label.to_string()
+                };
+                push_text(response, &format!("{label} {{{}}}\r\n", bytes.len()));
+                response.extend_from_slice(&bytes);
+            }
+            StoredContent::NotCached | StoredContent::Unsupported(_) => {
+                push_text(response, &format!("{label} NIL"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn uid(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let Some(subcommand) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD UID requires a subcommand", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let mut nested = command.clone();
+        nested.name = subcommand.to_ascii_uppercase();
+        nested.raw_args = command
+            .raw_args
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim_start().to_string())
+            .unwrap_or_default();
+        nested.args = command.args.iter().skip(1).cloned().collect();
+        match nested.name.as_str() {
+            "FETCH" => self.fetch(&nested, writer, true).await,
+            "SEARCH" => self.search(&nested, writer, true).await,
+            other => {
+                write_line(
+                    writer,
+                    &format!("{} BAD [UNSUPPORTED] UID {other}", command.tag),
+                )
+                .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn idle(
+        &mut self,
+        tag: &str,
+        reader: &mut BufReader<OwnedReadHalf>,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<Action> {
+        let Some(selected) = self.selected.as_ref() else {
+            write_line(writer, &format!("{tag} BAD no mailbox selected")).await?;
+            return Ok(Action::Continue);
+        };
+        let scoped = selected.scoped.clone();
+        let mut exists = selected.messages.len();
+        write_line(writer, "+ idling").await?;
+        writer.flush().await?;
+        let mut ticker = interval(Duration::from_secs(1));
+        loop {
+            let mut line = String::new();
+            tokio::select! {
+                result = reader.read_line(&mut line) => {
+                    let count = result?;
+                    if count == 0 {
+                        return Ok(Action::Close);
+                    }
+                    if line.trim().eq_ignore_ascii_case("DONE") {
+                        break;
+                    }
+                    write_line(writer, &format!("{tag} BAD expected DONE")).await?;
+                    break;
+                }
+                _ = ticker.tick() => {
+                    if let Ok(snapshot) = self.backend.snapshot(scoped.clone()).await {
+                        if snapshot.messages.len() != exists {
+                            exists = snapshot.messages.len();
+                            write_line(writer, &format!("* {exists} EXISTS")).await?;
+                            write_line(writer, &format!("* {} RECENT", snapshot.recent)).await?;
+                            writer.flush().await?;
+                        }
+                    }
+                }
+            }
+        }
+        write_line(writer, &format!("{tag} OK IDLE terminated")).await?;
+        writer.flush().await?;
+        Ok(Action::Continue)
+    }
+}
+
+fn push_text(response: &mut Vec<u8>, text: &str) {
+    response.extend_from_slice(text.as_bytes());
+}
+
+async fn write_line(writer: &mut BufWriter<OwnedWriteHalf>, line: &str) -> Result<()> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.write_all(b"\r\n").await?;
+    Ok(())
+}
+
+fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
+    let mut attributes = Vec::new();
+    if mailbox.mailbox.attributes.no_select {
+        attributes.push("\\Noselect");
+    }
+    if mailbox.mailbox.attributes.marked {
+        attributes.push("\\Marked");
+    }
+    if mailbox.mailbox.attributes.has_children {
+        attributes.push("\\HasChildren");
+    }
+    if mailbox.mailbox.attributes.has_no_children {
+        attributes.push("\\HasNoChildren");
+    }
+    format!("({})", attributes.join(" "))
+}
+
+fn list_matches(pattern: &str, name: &str) -> bool {
+    fn matches(pattern: &[char], name: &[char]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some(('*', rest)) => (0..=name.len()).any(|index| matches(rest, &name[index..])),
+            Some(('%', rest)) => (0..=name.len())
+                .any(|index| !name[..index].contains(&'/') && matches(rest, &name[index..])),
+            Some((character, rest)) => name
+                .split_first()
+                .is_some_and(|(next, remaining)| next == character && matches(rest, remaining)),
+        }
+    }
+    matches(
+        &pattern.chars().collect::<Vec<_>>(),
+        &name.chars().collect::<Vec<_>>(),
+    )
+}
+
+fn parse_search(args: &[String]) -> std::result::Result<SearchQuery, String> {
+    let mut filters = Vec::new();
+    let mut uid_range = None;
+    let mut index = 0;
+    while index < args.len() {
+        let key = args[index].to_ascii_uppercase();
+        index += 1;
+        match key.as_str() {
+            "(" | ")" => {}
+            "CHARSET" => {
+                let charset = args
+                    .get(index)
+                    .ok_or_else(|| "CHARSET requires a value".to_string())?;
+                if !charset.eq_ignore_ascii_case("UTF-8")
+                    && !charset.eq_ignore_ascii_case("US-ASCII")
+                {
+                    return Err(format!("unsupported charset {charset}"));
+                }
+                index += 1;
+            }
+            "ALL" => filters.push(SearchFilter::All),
+            "UNSEEN" => filters.push(SearchFilter::Unseen),
+            "SEEN" => filters.push(SearchFilter::Seen),
+            "FLAGGED" => filters.push(SearchFilter::Flagged),
+            "DELETED" => filters.push(SearchFilter::Deleted),
+            "DRAFT" => filters.push(SearchFilter::Draft),
+            "ANSWERED" => filters.push(SearchFilter::Answered),
+            "RECENT" => filters.push(SearchFilter::Recent),
+            "FROM" | "TO" | "CC" | "SUBJECT" | "BODY" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("{key} requires a value"))?
+                    .clone();
+                index += 1;
+                filters.push(match key.as_str() {
+                    "FROM" => SearchFilter::From(value),
+                    "TO" => SearchFilter::To(value),
+                    "CC" => SearchFilter::Cc(value),
+                    "SUBJECT" => SearchFilter::Subject(value),
+                    _ => SearchFilter::Body(value),
+                });
+            }
+            "HEADER" => {
+                let name = args
+                    .get(index)
+                    .ok_or_else(|| "HEADER requires a name".to_string())?
+                    .clone();
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "HEADER requires a value".to_string())?
+                    .clone();
+                index += 2;
+                filters.push(SearchFilter::Header { name, value });
+            }
+            "SINCE" | "BEFORE" | "ON" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("{key} requires a date"))?;
+                index += 1;
+                let date = parse_imap_date(value).ok_or_else(|| format!("invalid date {value}"))?;
+                filters.push(match key.as_str() {
+                    "SINCE" => SearchFilter::Since(date),
+                    "BEFORE" => SearchFilter::Before(date),
+                    _ => SearchFilter::On(date),
+                });
+            }
+            "LARGER" | "SMALLER" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("{key} requires a size"))?;
+                index += 1;
+                let size = value
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid size {value}"))?;
+                filters.push(if key == "LARGER" {
+                    SearchFilter::Larger(size)
+                } else {
+                    SearchFilter::Smaller(size)
+                });
+            }
+            "KEYWORD" | "UNKEYWORD" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("{key} requires a keyword"))?
+                    .clone();
+                index += 1;
+                filters.push(if key == "KEYWORD" {
+                    SearchFilter::Keyword(value)
+                } else {
+                    SearchFilter::Unkeyword(value)
+                });
+            }
+            "UID" => {
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "UID requires a set".to_string())?;
+                index += 1;
+                let set = parse_sequence_set(value, u32::MAX)?;
+                if let (Some(min), Some(max)) = (set.iter().next(), set.iter().next_back()) {
+                    uid_range = Some(
+                        crate::mailbox::UidRange::new(*min, *max)
+                            .map_err(|error| error.to_string())?,
+                    );
+                }
+            }
+            other => return Err(format!("unsupported search key {other}")),
+        }
+    }
+    if filters.is_empty() && uid_range.is_none() {
+        return Err("SEARCH requires at least one key".to_string());
+    }
+    if filters.is_empty() {
+        filters.push(SearchFilter::All);
+    }
+    SearchQuery::new(filters, uid_range).map_err(|error| error.to_string())
+}
+
+fn envelope_contains(
+    message: &Message,
+    value: &str,
+    field: impl Fn(&crate::mailbox::Envelope) -> &Vec<String>,
+) -> bool {
+    message.envelope.as_ref().is_some_and(|envelope| {
+        field(envelope)
+            .iter()
+            .any(|entry| contains_ignore_case(entry, value))
+    })
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+fn header_contains(headers: &str, name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    headers.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(header_name, header_value)| {
+                header_name.trim().eq_ignore_ascii_case(&name)
+                    && contains_ignore_case(header_value, value)
+            })
+    })
+}
+
+type ParsedBodyItem = (String, MessageSection, Option<(usize, usize)>);
+
+fn parse_body_item(item: &str) -> Option<ParsedBodyItem> {
+    let upper = item.to_ascii_uppercase();
+    let prefix = if upper.starts_with("BODY.PEEK[") {
+        "BODY.PEEK["
+    } else if upper.starts_with("BODY[") {
+        "BODY["
+    } else {
+        return None;
+    };
+    let section_start = prefix.len();
+    let section_end = item[section_start..].find(']')? + section_start;
+    let section_text = &item[section_start..section_end];
+    let suffix = &item[section_end + 1..];
+    let partial = if suffix.is_empty() {
+        None
+    } else {
+        let inner = suffix.strip_prefix('<')?.strip_suffix('>')?;
+        let (start, length) = inner.split_once('.')?;
+        Some((start.parse().ok()?, length.parse().ok()?))
+    };
+    let section = match section_text.to_ascii_uppercase().as_str() {
+        "" => MessageSection::Full,
+        "HEADER" => MessageSection::Headers,
+        "TEXT" => MessageSection::Body,
+        other
+            if other
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.') =>
+        {
+            MessageSection::MimePart(other.to_string())
+        }
+        _ => return None,
+    };
+    Some((format!("BODY[{section_text}]"), section, partial))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_patterns_support_star_and_percent() {
+        assert!(list_matches("*", "work/INBOX"));
+        assert!(list_matches("work/%", "work/INBOX"));
+        assert!(!list_matches("work/%", "work/Archive/2026"));
+        assert!(list_matches("work/*", "work/Archive/2026"));
+    }
+
+    #[test]
+    fn body_items_parse_sections_and_partials() {
+        assert_eq!(
+            parse_body_item("BODY.PEEK[HEADER]"),
+            Some(("BODY[HEADER]".to_string(), MessageSection::Headers, None))
+        );
+        assert_eq!(
+            parse_body_item("BODY[]<0.10>"),
+            Some(("BODY[]".to_string(), MessageSection::Full, Some((0, 10))))
+        );
+    }
+
+    #[test]
+    fn search_parser_rejects_unsupported_keys() {
+        assert!(parse_search(&["ALL".to_string()]).is_ok());
+        assert!(parse_search(&["X-UNKNOWN".to_string()]).is_err());
+    }
+}

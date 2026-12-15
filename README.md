@@ -13,35 +13,36 @@ IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
 
 ## Project status
 
-The repository is at the **core models and interfaces stage**. It compiles, is
-tested, and provides configuration, project-owned domain models, a complete
-mailbox backend interface, atomic filesystem message storage, a storage section
-interface, read-only upstream/synchronization boundaries, and a verified IMAP
-protocol foundation. It does **not** yet serve IMAP to clients or synchronize
-with an upstream server.
+The repository now provides configuration, project-owned domain models,
+persistent metadata and message storage, upstream synchronization and caching,
+and a front-facing IMAP server. A local client can authenticate, list and select
+account-scoped mailboxes, search local metadata, fetch cached headers and
+message content, use UID operations, and request IDLE notifications. Runtime
+scheduling of upstream synchronization, lazy server-side content retrieval, and
+offline modifications remain incomplete.
 
 | Capability | Status |
 |---|---|
 | Central configuration with validation | 🟡 Partial (CLI flags, TOML accounts file, defaults, validation; full setting set pending) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
-| Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; no implementation) |
-| Filesystem message storage | 🟡 Partial (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery; IMAP wiring pending) |
+| Protocol-independent mailbox backend interface | 🟡 Partial (full operation surface defined; read-only server adapter implements listing, status, selection, search, and fetch; mutation operations pending) |
+| Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
 | Retention and eviction | ✅ Implemented (opt-in content retention and storage limit; metadata preserved) |
-| Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, failure-isolated scheduler; sync/auth wiring pending) |
-| Upstream and synchronization interfaces | ✅ Defined and unit-tested; implementations pending |
-| IMAP protocol foundation | 🟡 Partial (`imap-codec` 2.0.0-alpha.10 selected and verified; session layer not implemented) |
-| Metadata database | 🟡 Partial (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check; repositories pending) |
-| Front-facing IMAP server | ⬜ Not implemented |
-| Upstream connectivity and synchronization | ⬜ Not implemented |
-| Search and indexing | ⬜ Not implemented |
+| Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, local-user authorization, failure-isolated synchronization; status transitions and connection limits pending) |
+| Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
+| IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
+| Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
+| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, UID FETCH/SEARCH, IDLE; lazy cache-miss retrieval and local TLS pending) |
+| Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching; runtime scheduler wiring pending) |
+| Search and indexing | 🟡 Partial (IMAP SEARCH over local metadata and cached body content; no separate index) |
 | Offline modification queue | ⬜ Not implemented |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
-project therefore builds the front-facing session layer on `imap-codec`,
-`imap-types`, and `imap-next` (all MIT OR Apache-2.0). See
+project therefore implements a project-owned front-facing session layer.
+`imap-codec` remains a development dependency for protocol smoke tests. See
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) §3.5 and decision D1.
 
 Milestone 2 defined the project-owned core models and interfaces: account
@@ -50,9 +51,10 @@ operation surface, storage section and content-status access, and read-only
 upstream and synchronization boundaries. All are unit-tested; persistence and
 implementations remain future milestones.
 
-Multi-account support is not implemented yet: the account model is
-account-scoped, but configuration, persistence, namespace routing, and
-per-account synchronization are pending.
+Multi-account support is implemented for configuration, persistence,
+account-scoped mailbox names, local-user authorization, and failure-isolated
+synchronization. Persisted per-account status transitions and connection-limit
+enforcement remain pending.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.
@@ -89,9 +91,18 @@ cargo test
 
 ## Usage
 
-The current binary validates configuration, opens the SQLite metadata database,
-applies migrations, and prepares the message storage directory. It then reports
-that the runtime subsystems are not implemented yet.
+The binary validates configuration, opens the SQLite metadata database, applies
+migrations, prepares message storage, and starts the local IMAP listener. Local
+authentication requires a password supplied through the environment:
+
+```sh
+export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
+export IMAPCACHEPROXY_LOCAL_USER='alice'   # optional; defaults to the first configured local user
+cargo run -- --accounts-file accounts.toml
+```
+
+The listener binds to `127.0.0.1:1143` by default. Connect a client to that
+address with username `alice` and the configured local password.
 
 The CLI flags below configure one upstream account. To configure multiple
 accounts, pass a TOML file with an `[[accounts]]` array via `--accounts-file`.
@@ -165,18 +176,23 @@ local_users = ["alice", "bob"]
 Each account has independent host, port, username, credential reference, TLS
 settings, connection limit, backoff, local-user mapping, and sync-policy
 overrides. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
-Configuration, persistence, and failure-isolated account scheduling are
-implemented; runtime synchronization and client authentication remain pending.
+Configuration, persistence, namespace routing, local authentication, and
+failure-isolated synchronization are implemented. Runtime scheduler wiring and
+persisted per-account status transitions remain pending.
 
 ## Security notes
 
 - The local listener binds to loopback by default. Binding elsewhere requires
   the explicit `--allow-external-listener` flag.
 - Upstream TLS is the default transport security mode.
-- Credentials are not part of the current configuration and are never logged.
-  Credential storage is a separate, not-yet-decided security boundary.
+- Upstream credentials are referenced opaquely and are never logged. Upstream
+  password material is read from the environment through the credential
+  provider.
+- Local client authentication uses `IMAPCACHEPROXY_LOCAL_PASSWORD` and maps the
+  authenticated user to allowed accounts. The local listener is plaintext and
+  loopback-only by default; local TLS is not implemented yet.
 - The target design uses independent credentials and TLS settings per upstream
-  account; local client access will be authorized per account.
+  account; local client access is authorized per account.
 - Message content is stored under `--storage-path` and written atomically
   (temporary file, flush, rename) so interrupted downloads are not published as
   complete messages.

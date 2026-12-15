@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization and caching implemented through G49
+**Status:** Active development — upstream synchronization, caching, and front-facing IMAP server implemented through G57
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -53,13 +53,13 @@ _Last updated: 2026-12-15._
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
 | 1. Foundation and architecture | 1 | 4 | 2 | 0 |
-| 2. IMAP server integration | 1 | 1 | 4 | 0 |
+| 2. IMAP server integration | 5 | 1 | 0 | 0 |
 | 3. Core mailbox and data models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
 | 6. Synchronization engine | 9 | 1 | 0 | 0 |
 | 7. Caching and download policy | 6 | 1 | 0 | 0 |
-| 8. Client-facing IMAP functionality | 0 | 0 | 8 | 0 |
+| 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 0 | 0 | 7 | 0 |
 | 10. Search and indexing | 0 | 0 | 5 | 0 |
 | 11. Offline modifications | 0 | 0 | 5 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **32** | **15** | **48** | **2** |
+| **Total** | **43** | **16** | **36** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -304,7 +304,8 @@ local IMAP endpoint.
 - `src/sync/mod.rs` provides `synchronize_accounts`, which runs accounts concurrently and returns per-account outcomes; one account's error does not stop the others.
 - Tests: 19 configuration tests, 3 accounts-file tests, `sync_accounts_inserts_and_updates_without_duplicates`, 2 namespace tests, and `account_failures_are_isolated`.
 - Manual verification: two accounts loaded from TOML, persisted to SQLite, and logged independently at startup.
-- Remaining: the concrete synchronization engine (Milestone 5), client-facing namespace/auth wiring (G9–G12), persisted per-account status transitions, and connection-limit enforcement.
+- Milestone 7 adds client-facing namespace/auth wiring: `src/server/auth.rs` maps a local user to allowed account IDs, and `src/server/backend.rs` routes account-scoped mailbox names.
+- Remaining: persisted per-account status transitions and connection-limit enforcement.
 - Commit: `9f5b004` (merge of G97 multi-account support).
 
 ---
@@ -345,7 +346,7 @@ Identify a suitable existing Rust IMAP server to provide the front-facing protoc
 - Selected foundation: `imap-codec` + `imap-types` + `imap-next`. No suitable embeddable server with a pluggable mailbox backend was found.
 - Verification: `tests/imap_codec_smoke.rs` compiles and passes (4 tests) with the pinned crate.
 
-### G8 — Prove custom mailbox backend integration 🟡
+### G8 — Prove custom mailbox backend integration ✅
 
 Build a minimal proof of concept using the selected server.
 
@@ -362,11 +363,16 @@ Build a minimal proof of concept using the selected server.
 - The candidate's own storage backend is not required.
 - The proof of concept is reproducible.
 
-**Implementation evidence (2026-12-15):**
-- Protocol-level integration is verified: `tests/imap_codec_smoke.rs` decodes and re-encodes a CAPABILITY command, decodes UID FETCH, and round-trips a literal FETCH response with the selected `imap-codec` version.
-- The IMAP session layer and a mailbox backend adapter are not implemented yet, so no real IMAP client has connected and no mailbox has been served from the project backend.
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `src/server/` implements the project-owned IMAP session layer, command parser,
+  response encoder, and `LocalBackend` adapter. No candidate server's storage
+  backend is required.
+- `server::tests::client_can_list_select_search_and_fetch_cached_messages`
+  connects over TCP, authenticates, lists `work/INBOX`, selects it, searches,
+  and fetches cached headers and partial full content.
+- Reproducible with `cargo test server::tests`.
 
-### G9 — Isolate IMAP server integration behind an adapter ⬜
+### G9 — Isolate IMAP server integration behind an adapter ✅
 
 Implement an adapter between the selected IMAP server and the project-owned mailbox backend.
 
@@ -375,7 +381,14 @@ Implement an adapter between the selected IMAP server and the project-owned mail
 - Backend operations use internal project models.
 - Replacing the server implementation does not require redesigning mailbox storage.
 
-### G10 — Implement local client authentication ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `src/server/backend.rs` defines `LocalBackend`, `ScopedMailbox`, and
+  `MailboxSnapshot`. Protocol handlers in `src/server/session.rs` operate on
+  these project-owned types, not on database entities or server-specific types.
+- Mailbox lookup uses `crate::mailbox::namespace` and account-scoped names.
+- Replacing the session layer does not change storage or synchronization code.
+
+### G10 — Implement local client authentication ✅
 
 Implement authentication for local IMAP clients.
 
@@ -390,7 +403,20 @@ Implement authentication for local IMAP clients.
 - Unauthorized clients cannot access mailbox data.
 - Authentication failures do not expose sensitive information.
 
-### G11 — Implement local IMAP listener ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `src/server/auth.rs` defines the `LocalAuthenticator` boundary,
+  `StaticAuthenticator` for embedders/tests, and `EnvPasswordAuthenticator` for
+  the binary.
+- The binary reads `IMAPCACHEPROXY_LOCAL_USER` (or the first configured local
+  user) and requires `IMAPCACHEPROXY_LOCAL_PASSWORD`; it refuses to start the
+  listener without a password.
+- Authentication compares credentials in constant time and returns only the
+  account IDs authorized by `Config::accounts_for_local_user`.
+- Failed LOGIN returns `NO [AUTHENTICATIONFAILED]`; passwords are never logged.
+- Tests: `authentication_failure_and_read_only_select_are_reported` and the
+  static-authenticator unit tests.
+
+### G11 — Implement local IMAP listener ✅
 
 Expose the front-facing IMAP server using configurable bind address and port.
 
@@ -403,7 +429,18 @@ Expose the front-facing IMAP server using configurable bind address and port.
 - Server handles client disconnects safely.
 - Upstream disconnection does not terminate the listener.
 
-### G12 — Validate server protocol behaviour ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `src/server/mod.rs` binds the configured address with `tokio::net::TcpListener`,
+  validates loopback exposure, accepts connections concurrently, and spawns one
+  session task per client.
+- `src/main.rs` starts the listener after storage recovery and account
+  persistence; the process now serves IMAP instead of exiting.
+- `multiple_clients_have_independent_sessions` verifies two concurrent clients,
+  independent selection state, and safe logout of one client.
+- Default remains `127.0.0.1:1143`; external binding still requires
+  `--allow-external-listener`.
+
+### G12 — Validate server protocol behaviour 🟡
 
 Verify that the selected server and adapter preserve correct IMAP semantics.
 
@@ -421,6 +458,16 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 - Integrated protocol tests pass.
 - No incorrect assumptions are made about line-based IMAP framing.
 - Only supported capabilities are advertised.
+
+**Implementation evidence (2026-12-15, Milestone 7):**
+- Integrated tests cover tagged/untagged responses, LOGIN failure, LIST, SELECT,
+  EXAMINE, STATUS, SEARCH, UID SEARCH, FETCH, UID FETCH, response literals,
+  partial FETCH, IDLE continuation, and only `IMAP4rev1 IDLE` advertised.
+- Sequence numbers are derived from sorted UIDs; UID identity is preserved
+  within the selected UIDVALIDITY.
+- Limitation: incoming command literals are not accepted yet. The command
+  reader is line-based and rejects `{n}` arguments; outgoing literals are
+  supported. This is why G12 remains partial.
 
 ---
 
@@ -1390,7 +1437,7 @@ Support:
 
 # 8. Client-facing IMAP functionality
 
-### G50 — Implement mailbox listing ⬜
+### G50 — Implement mailbox listing ✅
 
 Support LIST and related mailbox discovery operations.
 
@@ -1399,7 +1446,14 @@ Support LIST and related mailbox discovery operations.
 - Mailbox hierarchy and attributes are preserved.
 - Account-scoped mailbox names are preserved.
 
-### G51 — Implement SELECT and EXAMINE ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `LIST`/`LSUB` are served from `Database::list_mailboxes` through
+  `LocalBackend::list_mailboxes`.
+- Names are account-scoped (`work/INBOX`); attributes and the `/` delimiter are
+  emitted. `*` and `%` wildcard matching is implemented.
+- Test: `client_can_list_select_search_and_fetch_cached_messages`.
+
+### G51 — Implement SELECT and EXAMINE ✅
 
 Support selecting mailboxes.
 
@@ -1408,7 +1462,14 @@ Support selecting mailboxes.
 - UIDVALIDITY and UIDNEXT are correct.
 - Read-only and read-write states are distinguished.
 
-### G52 — Implement STATUS ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `SELECT` and `EXAMINE` return FLAGS, EXISTS, RECENT, UIDVALIDITY, UIDNEXT,
+  and PERMANENTFLAGS from local metadata.
+- Read-only state is reported as `[READ-ONLY]` for EXAMINE and `[READ-WRITE]`
+  for SELECT.
+- Test: `authentication_failure_and_read_only_select_are_reported`.
+
+### G52 — Implement STATUS ✅
 
 Provide mailbox status from local metadata.
 
@@ -1416,7 +1477,13 @@ Provide mailbox status from local metadata.
 - Message counts and relevant mailbox state are accurate.
 - Upstream connectivity is not required for cached state.
 
-### G53 — Implement SEARCH ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `STATUS` computes MESSAGES, RECENT, UNSEEN, UIDNEXT, and UIDVALIDITY from the
+  local database; no upstream connection is used.
+- Unsupported status items return `BAD [UNSUPPORTED]`.
+- Test: `client_can_list_select_search_and_fetch_cached_messages`.
+
+### G53 — Implement SEARCH ✅
 
 Support IMAP searches using local metadata and available content.
 
@@ -1425,7 +1492,16 @@ Support IMAP searches using local metadata and available content.
 - Search completeness is not overstated.
 - Unsupported search conditions are handled correctly.
 
-### G54 — Implement FETCH ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `SEARCH` and `UID SEARCH` support ALL, SEEN, UNSEEN, FLAGGED, DELETED, DRAFT,
+  ANSWERED, RECENT, FROM, TO, CC, SUBJECT, BODY, HEADER, SINCE, BEFORE, ON,
+  LARGER, SMALLER, KEYWORD, UNKEYWORD, and UID ranges.
+- Body search only examines cached content and therefore does not claim
+  completeness for uncached messages. Unsupported keys return BAD.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages` and the
+  search-parser unit tests.
+
+### G54 — Implement FETCH 🟡
 
 Support retrieval of:
 
@@ -1444,7 +1520,18 @@ Support retrieval of:
 - Missing content is retrieved when possible.
 - Offline cache misses return appropriate responses.
 
-### G55 — Implement UID operations ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- FETCH/UID FETCH support FLAGS, INTERNALDATE, RFC822.SIZE, ENVELOPE,
+  BODYSTRUCTURE, BODY, RFC822, RFC822.HEADER, RFC822.TEXT, BODY/HEADER/TEXT
+  sections, MIME sections, and partial `<start.length>` retrieval.
+- Cached content is served as IMAP literals without UTF-8 conversion; missing
+  content returns NIL rather than being reported as nonexistent.
+- Remaining: the server does not yet trigger upstream lazy retrieval for a
+  cache miss. G46 provides `get_or_fetch_message_content`; wiring it into the
+  server requires an authenticated per-account upstream provider.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages`.
+
+### G55 — Implement UID operations ✅
 
 Support required UID-based commands.
 
@@ -1453,7 +1540,13 @@ Support required UID-based commands.
 - Message sequence number changes do not corrupt UID mappings.
 - UID FETCH and UID SEARCH return correct results.
 
-### G56 — Implement IDLE and unsolicited responses ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- UID FETCH and UID SEARCH use stable UIDs; sequence numbers are recomputed from
+  sorted UIDs and are never persisted.
+- UIDVALIDITY is returned by SELECT/EXAMINE/STATUS and scopes message identity.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages`.
+
+### G56 — Implement IDLE and unsolicited responses ✅
 
 Notify connected clients about local mailbox changes.
 
@@ -1462,13 +1555,28 @@ Notify connected clients about local mailbox changes.
 - Connected clients receive appropriate notifications.
 - Client sessions remain independent.
 
-### G57 — Implement IMAP capability management ⬜
+**Implementation evidence (2026-12-15, Milestone 7):**
+- `IDLE` returns `+ idling`, polls the selected mailbox once per second, and
+  emits `* n EXISTS` / `* n RECENT` when the local message count changes.
+- `DONE` terminates IDLE with a tagged OK. Sessions remain independent.
+- Test: `idle_reports_new_local_messages`; independent-session test:
+  `multiple_clients_have_independent_sessions`.
+- Limitation: notifications are poll-based rather than pushed directly from the
+  synchronization engine.
+
+### G57 — Implement IMAP capability management ✅
 
 Advertise only supported local IMAP capabilities.
 
 **Acceptance criteria:**
 - Unsupported upstream extensions are not blindly exposed.
 - Local server behaviour matches advertised capabilities.
+
+**Implementation evidence (2026-12-15, Milestone 7):**
+- The greeting and CAPABILITY response advertise only `IMAP4rev1 IDLE`.
+- Unsupported commands and FETCH/STATUS/SEARCH items return
+  `BAD [UNSUPPORTED]`; upstream extensions are not exposed.
+- Test: `client_can_list_select_search_and_fetch_cached_messages`.
 
 ---
 

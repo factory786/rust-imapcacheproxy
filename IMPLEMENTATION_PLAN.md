@@ -1137,6 +1137,13 @@ under G97 across Milestones 3–9.
 
 **Exit condition:** A real IMAP client can browse and retrieve locally stored messages.
 
+**Delivery note (2026-12-15):** Implemented in `src/server/` and wired into
+`src/main.rs`. TCP integration tests connect, authenticate, list, select,
+search, fetch cached content, use UID operations, and exercise IDLE. The
+listener requires `IMAPCACHEPROXY_LOCAL_PASSWORD` and binds to loopback by
+default. Remaining work: incoming command literals, local TLS, lazy server-side
+cache-miss retrieval, and offline modifications.
+
 ## Milestone 8 — Offline Read Operation
 
 - Test without upstream connectivity.

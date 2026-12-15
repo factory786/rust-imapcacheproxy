@@ -1,0 +1,509 @@
+//! Client-facing IMAP server backed by the local mailbox database.
+
+mod auth;
+mod backend;
+mod command;
+mod response;
+mod session;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::error::{Error, Result};
+
+pub use auth::{EnvPasswordAuthenticator, LocalAuthenticator, StaticAuthenticator};
+pub use backend::{LocalBackend, MailboxSnapshot, ScopedMailbox};
+
+/// Local listener configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub local_addr: SocketAddr,
+    pub allow_external_listener: bool,
+}
+
+impl ServerConfig {
+    pub fn validate(&self) -> Result<()> {
+        if !self.allow_external_listener && !self.local_addr.ip().is_loopback() {
+            return Err(Error::Config(format!(
+                "local listener {} is not a loopback address; set allow_external_listener to permit external exposure",
+                self.local_addr
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A running local IMAP listener.
+pub struct ServerHandle {
+    pub local_addr: SocketAddr,
+    task: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn abort(&self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+
+    pub async fn wait(mut self) -> Result<()> {
+        let Some(task) = self.task.take() else {
+            return Ok(());
+        };
+        task.await
+            .map_err(|error| Error::Network(format!("IMAP server task failed: {error}")))
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+/// Bind the local IMAP listener and start accepting clients.
+pub async fn bind(
+    config: ServerConfig,
+    backend: Arc<LocalBackend>,
+    auth: Arc<dyn LocalAuthenticator>,
+) -> Result<ServerHandle> {
+    config.validate()?;
+    let listener = TcpListener::bind(config.local_addr)
+        .await
+        .map_err(|error| Error::Network(format!("bind {}: {error}", config.local_addr)))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|error| Error::Network(format!("listener address: {error}")))?;
+    let task = tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, peer)) => {
+                    let backend = Arc::clone(&backend);
+                    let auth = Arc::clone(&auth);
+                    tokio::spawn(async move {
+                        if let Err(error) = session::handle_connection(stream, backend, auth).await
+                        {
+                            log::debug!("local IMAP client {peer} disconnected: {error}");
+                        }
+                    });
+                }
+                Err(error) => {
+                    log::warn!("local IMAP accept failed: {error}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    });
+    Ok(ServerHandle {
+        local_addr,
+        task: Some(task),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
+    use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::TcpStream;
+
+    use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+    use crate::database::{Database, DatabaseConfig};
+    use crate::mailbox::{
+        AccountId, Envelope, Flags, MailboxAttributes, MessageId, MimePart, MimeStructure,
+    };
+    use crate::storage::{publish_message, FilesystemMessageStore, MessageStore};
+    use crate::upstream::{RemoteMailbox, RemoteMessageMetadata};
+
+    use super::*;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestEnv {
+        dir: PathBuf,
+        database: Arc<Database>,
+        store: Arc<dyn MessageStore>,
+        account_id: AccountId,
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn setup() -> TestEnv {
+        let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "imapcacheproxy-server-test-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let database = Arc::new(
+            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
+                .await
+                .unwrap(),
+        );
+        database.run_migrations().await.unwrap();
+        let account = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.com".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "alice@example.com".to_string(),
+            },
+            auth_reference: "work-credentials".to_string(),
+            ..AccountConfig::default()
+        };
+        let stored = database.sync_accounts(&[account]).await.unwrap();
+        let account_id = AccountId::new(stored[0].id as u64);
+        let mailbox = database
+            .upsert_mailbox(
+                account_id,
+                &RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(7),
+                    uidnext: Some(103),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(dir.join("messages")).unwrap());
+        let first_content = b"Subject: hello\r\nFrom: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\n\r\nfirst body\r\n";
+        let second_content =
+            b"Subject: second\r\nFrom: Carol <carol@example.com>\r\n\r\nsecond body\r\n";
+        let first = database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 101,
+                    flags: Flags {
+                        seen: true,
+                        ..Flags::default()
+                    },
+                    internal_date: Some(1_797_292_800),
+                    size: first_content.len() as u64,
+                    envelope: Some(Envelope {
+                        date: Some("Tue, 15 Dec 2026 00:00:00 +0000".to_string()),
+                        subject: Some("hello".to_string()),
+                        from: vec!["Alice <alice@example.com>".to_string()],
+                        to: vec!["Bob <bob@example.com>".to_string()],
+                        ..Envelope::default()
+                    }),
+                    headers: Some(
+                        "Subject: hello\r\nFrom: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\n\r\n"
+                            .to_string(),
+                    ),
+                    mime: Some(
+                        MimeStructure::new(MimePart {
+                            section: String::new(),
+                            media_type: "text".to_string(),
+                            media_subtype: "plain".to_string(),
+                            encoding: Some("7bit".to_string()),
+                            size: Some(first_content.len() as u64),
+                            children: Vec::new(),
+                        })
+                        .unwrap(),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+        publish_message(
+            store.as_ref(),
+            database.as_ref(),
+            MessageId::new(first.id.get()),
+            first_content,
+        )
+        .await
+        .unwrap();
+
+        let second = database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 102,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_398_400),
+                    size: second_content.len() as u64,
+                    envelope: Some(Envelope {
+                        subject: Some("second".to_string()),
+                        from: vec!["Carol <carol@example.com>".to_string()],
+                        ..Envelope::default()
+                    }),
+                    headers: Some(
+                        "Subject: second\r\nFrom: Carol <carol@example.com>\r\n\r\n".to_string(),
+                    ),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        publish_message(
+            store.as_ref(),
+            database.as_ref(),
+            MessageId::new(second.id.get()),
+            second_content,
+        )
+        .await
+        .unwrap();
+
+        TestEnv {
+            dir,
+            database,
+            store,
+            account_id,
+        }
+    }
+
+    struct TestClient {
+        reader: BufReader<OwnedReadHalf>,
+        writer: BufWriter<OwnedWriteHalf>,
+    }
+
+    impl TestClient {
+        async fn connect(addr: SocketAddr) -> Self {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            let (read_half, write_half) = stream.into_split();
+            Self {
+                reader: BufReader::new(read_half),
+                writer: BufWriter::new(write_half),
+            }
+        }
+
+        async fn line(&mut self) -> String {
+            let mut line = String::new();
+            self.reader.read_line(&mut line).await.unwrap();
+            line
+        }
+
+        async fn command(&mut self, tag: &str, command: &str) -> String {
+            self.writer.write_all(command.as_bytes()).await.unwrap();
+            self.writer.write_all(b"\r\n").await.unwrap();
+            self.writer.flush().await.unwrap();
+            self.read_until(tag).await
+        }
+
+        async fn read_until(&mut self, tag: &str) -> String {
+            let mut output = String::new();
+            loop {
+                let line = self.line().await;
+                output.push_str(&line);
+                if let Some(length) = literal_length(&line) {
+                    let mut bytes = vec![0u8; length];
+                    self.reader.read_exact(&mut bytes).await.unwrap();
+                    output.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                if line.starts_with(&format!("{tag} ")) {
+                    break;
+                }
+            }
+            output
+        }
+    }
+
+    fn literal_length(line: &str) -> Option<usize> {
+        let end = line.trim_end_matches(['\r', '\n']);
+        let start = end.rfind('{')?;
+        if !end.ends_with('}') {
+            return None;
+        }
+        end[start + 1..end.len() - 1].parse().ok()
+    }
+
+    async fn start(env: &TestEnv) -> ServerHandle {
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![env.account_id])
+            .unwrap();
+        let backend = Arc::new(LocalBackend::new(
+            Arc::clone(&env.database),
+            Arc::clone(&env.store),
+        ));
+        bind(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                allow_external_listener: false,
+            },
+            backend,
+            Arc::new(auth),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn client_can_list_select_search_and_fetch_cached_messages() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        assert!(client.line().await.starts_with("* OK"));
+
+        let capability = client.command("A1", "A1 CAPABILITY").await;
+        assert!(capability.contains("IMAP4rev1"));
+        assert!(capability.contains("A1 OK"));
+
+        let login = client.command("A2", "A2 LOGIN \"alice\" \"secret\"").await;
+        assert!(login.contains("A2 OK"));
+
+        let list = client.command("A3", "A3 LIST \"\" \"*\"").await;
+        assert!(list.contains("\"work/INBOX\""));
+
+        let select = client.command("A4", "A4 SELECT \"work/INBOX\"").await;
+        assert!(select.contains("* 2 EXISTS"));
+        assert!(select.contains("[UIDVALIDITY 7]"));
+        assert!(select.contains("[UIDNEXT 103]"));
+        assert!(select.contains("[READ-WRITE]"));
+
+        let status = client
+            .command(
+                "A5",
+                "A5 STATUS \"work/INBOX\" (MESSAGES RECENT UNSEEN UIDNEXT UIDVALIDITY)",
+            )
+            .await;
+        assert!(status.contains("MESSAGES 2"));
+        assert!(status.contains("UNSEEN 1"));
+        assert!(status.contains("UIDVALIDITY 7"));
+
+        let search = client.command("A6", "A6 SEARCH UNSEEN").await;
+        assert!(search.contains("* SEARCH 2"));
+
+        let uid_search = client.command("A7", "A7 UID SEARCH ALL").await;
+        assert!(uid_search.contains("* SEARCH 101 102"));
+
+        let fetch = client
+            .command(
+                "A8",
+                "A8 FETCH 1 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE)",
+            )
+            .await;
+        assert!(fetch.contains("UID 101"));
+        assert!(fetch.contains("FLAGS (\\Seen)"));
+        assert!(fetch.contains("INTERNALDATE \"15-Dec-2026 00:00:00 +0000\""));
+        assert!(fetch.contains("RFC822.SIZE 90"));
+        assert!(fetch.contains("ENVELOPE ("));
+        assert!(fetch.contains("BODYSTRUCTURE ("));
+
+        let headers = client
+            .command("A9", "A9 UID FETCH 102 (BODY.PEEK[HEADER])")
+            .await;
+        assert!(headers.contains("BODY[HEADER] {"));
+        assert!(headers.contains("Subject: second"));
+
+        let full = client
+            .command("A10", "A10 UID FETCH 101 (BODY[]<0.10>)")
+            .await;
+        assert!(full.contains("BODY[]<0> {10}"));
+        assert!(full.contains("Subject: h"));
+
+        let logout = client.command("A11", "A11 LOGOUT").await;
+        assert!(logout.contains("A11 OK"));
+    }
+
+    #[tokio::test]
+    async fn authentication_failure_and_read_only_select_are_reported() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+
+        let failure = client.command("B1", "B1 LOGIN \"alice\" \"wrong\"").await;
+        assert!(failure.contains("B1 NO [AUTHENTICATIONFAILED]"));
+
+        let login = client.command("B2", "B2 LOGIN \"alice\" \"secret\"").await;
+        assert!(login.contains("B2 OK"));
+
+        let examine = client.command("B3", "B3 EXAMINE \"work/INBOX\"").await;
+        assert!(examine.contains("[READ-ONLY]"));
+
+        let missing = client.command("B4", "B4 SELECT \"work/MISSING\"").await;
+        assert!(missing.contains("B4 NO [NONEXISTENT]"));
+    }
+
+    #[tokio::test]
+    async fn multiple_clients_have_independent_sessions() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let mut first = TestClient::connect(server.local_addr).await;
+        first.line().await;
+        first.command("D1", "D1 LOGIN \"alice\" \"secret\"").await;
+        first.command("D2", "D2 SELECT \"work/INBOX\"").await;
+
+        let mut second = TestClient::connect(server.local_addr).await;
+        second.line().await;
+        second.command("E1", "E1 LOGIN \"alice\" \"secret\"").await;
+        let list = second.command("E2", "E2 LIST \"\" \"*\"").await;
+        assert!(list.contains("\"work/INBOX\""));
+
+        first.writer.write_all(b"D3 LOGOUT\r\n").await.unwrap();
+        first.writer.flush().await.unwrap();
+        let logout = first.read_until("D3").await;
+        assert!(logout.contains("D3 OK"));
+
+        let status = second
+            .command("E3", "E3 STATUS \"work/INBOX\" (MESSAGES)")
+            .await;
+        assert!(status.contains("MESSAGES 2"));
+    }
+
+    #[tokio::test]
+    async fn idle_reports_new_local_messages() {
+        let env = setup().await;
+        let server = start(&env).await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+        client.command("C1", "C1 LOGIN \"alice\" \"secret\"").await;
+        client.command("C2", "C2 SELECT \"work/INBOX\"").await;
+
+        client.writer.write_all(b"C3 IDLE\r\n").await.unwrap();
+        client.writer.flush().await.unwrap();
+        assert!(client.line().await.starts_with("+ idling"));
+
+        let mailbox = env
+            .database
+            .list_mailboxes(env.account_id)
+            .await
+            .unwrap()
+            .remove(0);
+        let third = env
+            .database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 103,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_398_400),
+                    size: 0,
+                    envelope: None,
+                    headers: None,
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(third.identity.uid(), 103);
+
+        let exists = client.line().await;
+        assert!(exists.contains("EXISTS"), "unexpected line: {exists}");
+
+        client.writer.write_all(b"DONE\r\n").await.unwrap();
+        client.writer.flush().await.unwrap();
+        let done = client.read_until("C3").await;
+        assert!(done.contains("C3 OK"));
+    }
+}
