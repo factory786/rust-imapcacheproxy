@@ -1180,7 +1180,7 @@ Persist:
 - `cargo test`: 141 unit tests and 4 protocol integration tests pass.
 - Commit: a603822.
 
-### G42 — Implement remote deletion reconciliation ⬜
+### G42 — Implement remote deletion reconciliation ✅
 
 Detect messages removed from upstream.
 
@@ -1188,6 +1188,18 @@ Detect messages removed from upstream.
 - Deleted messages are no longer presented as active remote mailbox messages.
 - Retained local content is not confused with an active remote message.
 - Deletions are correctly handled after restart.
+
+**Implementation evidence (2026-12-15, Milestone 4):**
+- `sync_mailbox` compares upstream UIDs with local UIDs for the mailbox
+  generation and deletes stale message rows.
+- Cached content is removed before the metadata row, so retained storage
+  cannot be mistaken for an active remote message.
+- Pending body-download operations for a deleted message are removed by
+  `delete_message_by_uid`.
+- A restart test synchronizes two messages, reopens the database, synchronizes
+  a server with one message, and confirms the deleted message is absent.
+- `cargo test`: 142 unit tests and 4 protocol integration tests pass.
+- Commit: pending.
 
 ---
 
