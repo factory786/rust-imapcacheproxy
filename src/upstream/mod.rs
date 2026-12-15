@@ -8,6 +8,7 @@ pub mod client;
 pub mod connection;
 pub mod credentials;
 pub mod discovery;
+pub mod fetch;
 pub mod tls;
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub use client::{ImapUpstream, DEFAULT_MAX_MESSAGE_SIZE_BYTES};
 pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
 pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
+pub use fetch::{fetch_and_store_message, FetchReport};
 pub use tls::TlsConnectorFactory;
 
 /// Capabilities reported by an upstream IMAP server.

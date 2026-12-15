@@ -6,6 +6,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rcgen::generate_simple_self_signed;
@@ -83,6 +84,7 @@ impl Default for TestServerOptions {
 pub struct TestServer {
     pub addr: SocketAddr,
     pub certificate: CertificateDer<'static>,
+    pub body_fetches: Arc<AtomicUsize>,
     handle: JoinHandle<()>,
 }
 
@@ -115,37 +117,44 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
             .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
+    let body_fetches = Arc::new(AtomicUsize::new(0));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let acceptor = acceptor.clone();
-            let options = options.clone();
-            tokio::spawn(async move {
-                if implicit_tls {
-                    if let Ok(mut stream) = acceptor.accept(stream).await {
-                        let _ = serve_connection(&mut stream, &options).await;
-                    }
-                } else {
-                    let mut stream = stream;
-                    if let Ok(ConnectionAction::StartTls) =
-                        serve_connection(&mut stream, &options).await
-                    {
+    let handle = {
+        let body_fetches = Arc::clone(&body_fetches);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                let options = options.clone();
+                let body_fetches = Arc::clone(&body_fetches);
+                tokio::spawn(async move {
+                    if implicit_tls {
                         if let Ok(mut stream) = acceptor.accept(stream).await {
-                            let _ = serve_connection(&mut stream, &options).await;
+                            let _ = serve_connection(&mut stream, &options, &body_fetches).await;
+                        }
+                    } else {
+                        let mut stream = stream;
+                        if let Ok(ConnectionAction::StartTls) =
+                            serve_connection(&mut stream, &options, &body_fetches).await
+                        {
+                            if let Ok(mut stream) = acceptor.accept(stream).await {
+                                let _ =
+                                    serve_connection(&mut stream, &options, &body_fetches).await;
+                            }
                         }
                     }
-                }
-            });
-        }
-    });
+                });
+            }
+        })
+    };
 
     TestServer {
         addr,
         certificate,
+        body_fetches,
         handle,
     }
 }
@@ -159,6 +168,7 @@ enum ConnectionAction {
 async fn serve_connection<S>(
     stream: &mut S,
     options: &TestServerOptions,
+    body_fetches: &Arc<AtomicUsize>,
 ) -> io::Result<ConnectionAction>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -237,7 +247,7 @@ where
             }
             write_line(stream, &format!("{tag} OK [READ-ONLY] EXAMINE completed")).await?;
         } else if upper.starts_with("UID FETCH ") {
-            write_fetch(stream, tag, command, options).await?;
+            write_fetch(stream, tag, command, options, body_fetches).await?;
         } else if upper.starts_with("LOGOUT") {
             write_line(stream, "* BYE logging out").await?;
             write_line(stream, &format!("{tag} OK LOGOUT completed")).await?;
@@ -277,37 +287,57 @@ async fn write_fetch<S>(
     tag: &str,
     command: &str,
     options: &TestServerOptions,
+    body_fetches: &Arc<AtomicUsize>,
 ) -> io::Result<()>
 where
     S: AsyncWrite + Unpin,
 {
     let query = command.to_ascii_uppercase();
-    let wants_body = query.contains("BODY.PEEK[]") || query.contains("BODY[]");
+    let section = requested_section(&query);
     let body_len = options.body.len();
-    let header_len = options.header.len();
     let mut attributes = format!(
-        "UID {} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {} ENVELOPE (\"{}\" \"test message\" ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) NIL NIL NIL \"<msg@example.com>\")",
+        "UID {} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {} ENVELOPE (\"{}\" \"test message\" ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) ((\"Test\" NIL \"user\" \"example.com\")) NIL NIL NIL \"<msg@example.com>\") BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {body_len} 1 NIL NIL NIL NIL)",
         options.uid,
         options.flags,
         options.internal_date,
         body_len,
         options.internal_date
     );
-    if !wants_body {
-        attributes.push_str(&format!(" BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {body_len} 1 NIL NIL NIL NIL) BODY[HEADER] {{{header_len}}}\r\n"));
+
+    let payload = section.as_deref().map(|section| match section {
+        "HEADER" => options.header.as_slice(),
+        _ => options.body.as_slice(),
+    });
+    if let Some(payload) = payload {
+        let section = section.as_deref().unwrap_or("");
+        if section.is_empty()
+            || section == "TEXT"
+            || section
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.')
+        {
+            body_fetches.fetch_add(1, Ordering::Relaxed);
+        }
+        attributes.push_str(&format!(" BODY[{section}] {{{}}}\r\n", payload.len()));
         stream.write_all(b"* 1 FETCH (").await?;
         stream.write_all(attributes.as_bytes()).await?;
-        stream.write_all(&options.header).await?;
+        stream.write_all(payload).await?;
         stream.write_all(b")\r\n").await?;
     } else {
-        attributes.push_str(&format!(" BODY[] {{{body_len}}}\r\n"));
         stream.write_all(b"* 1 FETCH (").await?;
         stream.write_all(attributes.as_bytes()).await?;
-        stream.write_all(&options.body).await?;
         stream.write_all(b")\r\n").await?;
     }
     write_line(stream, &format!("{tag} OK FETCH completed")).await?;
     Ok(())
+}
+
+fn requested_section(query: &str) -> Option<String> {
+    let start = query.find("BODY.PEEK[").or_else(|| query.find("BODY["))?;
+    let after = &query[start..];
+    let open = after.find('[')? + 1;
+    let close = after[open..].find(']')?;
+    Some(after[open..open + close].to_string())
 }
 
 async fn write_line<S>(stream: &mut S, line: &str) -> io::Result<()>

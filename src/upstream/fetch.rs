@@ -1,0 +1,281 @@
+//! Fetch message metadata and content from upstream.
+
+use crate::database::Database;
+use crate::error::{Error, Result};
+use crate::mailbox::{Mailbox, Message};
+use crate::storage::{publish_message, MessageStore};
+
+use super::ImapUpstream;
+
+/// Outcome of fetching one message.
+#[derive(Debug, Clone)]
+pub struct FetchReport {
+    pub message: Message,
+    /// True when complete content was downloaded and persisted.
+    pub content_stored: bool,
+    /// True when complete content was already cached and not downloaded.
+    pub content_skipped: bool,
+}
+
+/// Fetch metadata and, when not already cached, complete content for one UID.
+///
+/// Metadata is persisted before content is requested. A failed or rejected
+/// content download therefore leaves a usable metadata-only message.
+pub async fn fetch_and_store_message(
+    source: &mut ImapUpstream,
+    database: &Database,
+    store: &dyn MessageStore,
+    mailbox: &Mailbox,
+    uid: u32,
+) -> Result<FetchReport> {
+    let metadata = source.fetch_metadata(&[uid]).await?;
+    let metadata = metadata
+        .into_iter()
+        .find(|metadata| metadata.uid == uid)
+        .ok_or_else(|| Error::NotFound(format!("upstream message UID {uid}")))?;
+    let message = database.upsert_message_metadata(mailbox, &metadata).await?;
+
+    if message.content.is_complete() && message.storage_reference.is_some() {
+        return Ok(FetchReport {
+            message,
+            content_stored: false,
+            content_skipped: true,
+        });
+    }
+
+    let content = source.fetch_content(uid).await?;
+    publish_message(store, database, message.id, &content.content).await?;
+    let message = database.find_message_by_id(message.id).await?;
+    Ok(FetchReport {
+        message,
+        content_stored: true,
+        content_skipped: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+    use crate::database::DatabaseConfig;
+    use crate::mailbox::{AccountId, AuthReference, MessageSection, TlsMode};
+    use crate::storage::{FilesystemMessageStore, StorageReference};
+    use crate::upstream::credentials::StaticCredentialProvider;
+    use crate::upstream::discovery::discover_and_persist_mailboxes;
+    use crate::upstream::test_server::{spawn_tls, TestServer, TestServerOptions};
+    use crate::upstream::{TlsConnectorFactory, UpstreamConnectionConfig};
+
+    use super::*;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "imapcacheproxy-fetch-{}-{}",
+                std::process::id(),
+                nonce
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn database(dir: &TestDir) -> Database {
+        let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
+        let database = Database::connect(&config).await.unwrap();
+        database.run_migrations().await.unwrap();
+        database
+    }
+
+    async fn account(database: &Database) -> AccountId {
+        let stored = database
+            .sync_accounts(&[AccountConfig {
+                name: "work".to_string(),
+                upstream: UpstreamConfig {
+                    host: "imap.example.com".to_string(),
+                    port: 993,
+                    security: SecurityMode::Tls,
+                    username: "user@example.com".to_string(),
+                },
+                auth_reference: "test-credentials".to_string(),
+                ..AccountConfig::default()
+            }])
+            .await
+            .unwrap();
+        AccountId::new(stored[0].id as u64)
+    }
+
+    async fn connect(server: &TestServer) -> ImapUpstream {
+        let settings = UpstreamConnectionConfig {
+            host: "localhost".to_string(),
+            port: server.addr.port(),
+            security: TlsMode::Implicit,
+            tls_server_name: Some("localhost".to_string()),
+            allow_plaintext: false,
+            connection_timeout: std::time::Duration::from_secs(5),
+        };
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        ImapUpstream::connect(
+            &settings,
+            "user@example.com",
+            &reference,
+            &credentials,
+            &tls,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn mailbox(
+        source: &mut ImapUpstream,
+        database: &Database,
+        account: AccountId,
+    ) -> Mailbox {
+        discover_and_persist_mailboxes(source, database, account)
+            .await
+            .unwrap();
+        database
+            .list_mailboxes(account)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn fetches_metadata_headers_flags_envelope_and_mime() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut source = connect(&server).await;
+        let metadata = source.fetch_metadata(&[101]).await.unwrap();
+
+        assert_eq!(metadata.len(), 1);
+        let message = &metadata[0];
+        assert_eq!(message.uid, 101);
+        assert!(message.flags.seen);
+        assert_eq!(message.internal_date, Some(1_797_336_000));
+        assert_eq!(message.size, 54);
+        let envelope = message.envelope.as_ref().unwrap();
+        assert_eq!(envelope.subject.as_deref(), Some("test message"));
+        assert_eq!(envelope.from, vec!["Test <user@example.com>".to_string()]);
+        assert_eq!(envelope.message_id.as_deref(), Some("<msg@example.com>"));
+        let headers = message.headers.as_ref().unwrap();
+        assert!(headers.contains("Subject: test"));
+        let mime = message.mime.as_ref().unwrap();
+        assert_eq!(mime.root().media_type, "text");
+        assert_eq!(mime.root().media_subtype, "plain");
+        assert_eq!(mime.root().encoding.as_deref(), Some("7BIT"));
+        assert_eq!(mime.root().size, Some(54));
+    }
+
+    #[tokio::test]
+    async fn fetches_complete_content_and_sections() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut source = connect(&server).await;
+
+        let content = source.fetch_content(101).await.unwrap();
+        assert_eq!(
+            content.content,
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n"
+        );
+
+        let headers = source
+            .fetch_section(101, &MessageSection::Headers)
+            .await
+            .unwrap();
+        assert_eq!(
+            headers,
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\n"
+        );
+        let part = source
+            .fetch_section(101, &MessageSection::mime_part("1").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            part,
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n"
+        );
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn stores_content_and_skips_duplicate_downloads() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let mailbox = mailbox(&mut source, &database, account).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        let first = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(first.content_stored);
+        assert!(!first.content_skipped);
+        assert!(first.message.content.is_complete());
+        let reference =
+            StorageReference::new(first.message.storage_reference.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            store.load(&reference).unwrap().unwrap(),
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n"
+        );
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        let second = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(!second.content_stored);
+        assert!(second.content_skipped);
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_messages_without_losing_metadata() {
+        let options = TestServerOptions {
+            body: vec![b'x'; 100],
+            ..TestServerOptions::default()
+        };
+        let server = spawn_tls(options).await;
+        let mut source = connect(&server).await;
+        source.max_message_size = 10;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let mailbox = mailbox(&mut source, &database, account).await;
+        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+
+        let error = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)));
+        assert_eq!(server.body_fetches.load(Ordering::Relaxed), 0);
+
+        let stored = database
+            .find_message_in_mailbox(&mailbox, mailbox.uidvalidity.unwrap(), 101)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stored.content.is_complete());
+        assert!(stored.headers.is_some());
+
+        database.close().await.unwrap();
+    }
+}
