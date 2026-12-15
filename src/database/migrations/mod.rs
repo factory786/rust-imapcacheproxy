@@ -1,6 +1,7 @@
 mod m20261215_000001_create_app_metadata;
 mod m20261215_000002_create_core_schema;
 mod m20261215_000003_fix_app_metadata_timestamps;
+mod m20261215_000004_create_search_index;
 
 use sea_orm_migration::prelude::*;
 
@@ -13,6 +14,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261215_000001_create_app_metadata::Migration),
             Box::new(m20261215_000002_create_core_schema::Migration),
             Box::new(m20261215_000003_fix_app_metadata_timestamps::Migration),
+            Box::new(m20261215_000004_create_search_index::Migration),
         ]
     }
 }

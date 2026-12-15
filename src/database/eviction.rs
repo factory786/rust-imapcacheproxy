@@ -56,6 +56,7 @@ impl EvictionIndex for Database {
         active.storage_reference = Set(None);
         active.updated_at = Set(now_epoch());
         active.update(self.connection()).await.map_err(db_error)?;
+        self.clear_message_body(id).await?;
         Ok(())
     }
 }

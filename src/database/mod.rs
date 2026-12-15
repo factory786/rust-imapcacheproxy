@@ -12,6 +12,7 @@ mod messages;
 pub mod migrations;
 mod operations;
 mod recovery;
+mod search;
 mod sync_state;
 mod usage;
 
@@ -233,6 +234,8 @@ pub fn restrict_sqlite_file_permissions(_path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod schema_tests;
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 mod tests {

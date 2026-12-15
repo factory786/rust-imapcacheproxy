@@ -4,6 +4,7 @@ use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{
     local_mailbox_name, split_local_mailbox_name, AccountId, Mailbox, Message, MessageSection,
+    SearchQuery, SearchResult,
 };
 use crate::storage::{MessageStore, StorageReference, StoredContent};
 
@@ -124,6 +125,17 @@ impl LocalBackend {
             recent,
             unseen,
         })
+    }
+
+    pub async fn search_messages(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        query: &SearchQuery,
+    ) -> Result<SearchResult> {
+        self.database
+            .search_messages(&scoped.mailbox, uidvalidity, query)
+            .await
     }
 
     pub fn read_section(

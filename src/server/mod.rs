@@ -411,8 +411,19 @@ mod tests {
         assert!(full.contains("BODY[]<0> {10}"));
         assert!(full.contains("Subject: h"));
 
-        let logout = client.command("A11", "A11 LOGOUT").await;
-        assert!(logout.contains("A11 OK"));
+        let body = client
+            .command("A11", "A11 SEARCH BODY \"first body\"")
+            .await;
+        assert!(body.contains("* SEARCH 1"));
+        assert!(!body.contains("[INCOMPLETE]"));
+
+        let header = client
+            .command("A12", "A12 SEARCH HEADER Subject \"second\"")
+            .await;
+        assert!(header.contains("* SEARCH 2"));
+
+        let logout = client.command("A13", "A13 LOGOUT").await;
+        assert!(logout.contains("A13 OK"));
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ impl ContentStateWriter for Database {
         &self,
         id: MessageId,
         reference: &StorageReference,
+        content: &[u8],
     ) -> Result<()> {
         let database_id = i64::try_from(id.get()).map_err(|_| {
             Error::InvalidData(format!(
@@ -32,6 +33,7 @@ impl ContentStateWriter for Database {
         active.storage_reference = Set(Some(reference.as_str().to_string()));
         active.updated_at = Set(now_epoch());
         active.update(self.connection()).await.map_err(db_error)?;
+        self.index_message_body(id, content).await?;
         Ok(())
     }
 }

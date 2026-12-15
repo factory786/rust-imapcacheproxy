@@ -61,13 +61,13 @@ _Last updated: 2026-12-15._
 | 7. Caching and download policy | 6 | 1 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
-| 10. Search and indexing | 0 | 0 | 5 | 0 |
+| 10. Search and indexing | 5 | 0 | 0 | 0 |
 | 11. Offline modifications | 0 | 0 | 5 | 0 |
 | 12. Reliability and recovery | 0 | 0 | 6 | 0 |
 | 13. Security | 0 | 1 | 4 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **50** | **15** | **29** | **2** |
+| **Total** | **55** | **15** | **24** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1758,60 +1758,83 @@ Test offline access through Gnus, Mutt, and at least one additional IMAP client.
 - The test harness overrides `nsm-query` only inside its temporary Gnus process
   so Gnus accepts the loopback plaintext test server; production TLS
   verification is unchanged.
+- Commit: 25d85e5.
 
 ---
 
 # 10. Search and indexing
-- Commit: 25d85e5.
 
-### G65 — Select local search implementation ⬜
+### G65 — Select local search implementation ✅
 
-Evaluate an appropriate Rust search/indexing solution.
+Selected SQLite FTS5 with the `trigram` tokenizer. FTS5 is already available in
+the bundled SQLite used by SeaORM, persists in the metadata database, supports
+incremental `UPDATE`/`DELETE`, and the trigram tokenizer preserves IMAP's
+substring-search semantics while allowing indexed `LIKE '%text%'` lookups.
 
-**Criteria:**
-- Incremental indexing.
-- Full-text search.
-- Metadata search.
-- Rust compatibility.
-- Persistence.
-- Efficient updates and deletions.
+**Implementation evidence (2026-12-15, Milestone 9):**
+- Migration `src/database/migrations/m20261215_000004_create_search_index.rs`
+  creates `message_search` as an FTS5 virtual table.
+- `src/database/search.rs` owns index updates, search, completeness, and
+  rebuild logic.
+- No new crate dependency was added.
+- Commit: 8e14712.
 
-### G66 — Implement metadata indexing ⬜
+### G66 — Implement metadata indexing ✅
 
-Index:
-- Subject.
-- From.
-- To.
-- Cc.
-- Date.
-- Message-ID.
-- Mailbox.
-- Flags.
+**Implementation evidence:**
+- `Database::index_message_metadata` indexes Subject, From, To, Cc,
+  Message-ID, and raw headers into `message_search` rows keyed by the
+  authoritative `messages.id`.
+- Mailbox identity, UID, internal date, flags, and size remain on the joined
+  `messages` row and are applied by `Database::search_messages`, so flag or
+  date changes never require rebuilding the text index.
+- `upsert_message_metadata` refreshes the index row without discarding an
+  already-indexed body.
+- Commit: 8e14712.
 
-### G67 — Implement body text indexing ⬜
+### G67 — Implement body text indexing ✅
 
-Index available message body text.
+**Implementation evidence:**
+- `ContentStateWriter::mark_content_available` now receives the published
+  content and calls `Database::index_message_body`, which indexes the body
+  after the header/body separator.
+- `mark_content_evicted` and storage-recovery downgrades call
+  `clear_message_body`, so evicted or missing content cannot produce stale
+  body matches.
+- `delete_message_by_uid` removes the FTS row.
+- `Database::rebuild_search_index` reconstructs body text from stored content.
+- Tests: `database::search_tests::metadata_and_body_searches_use_the_index`,
+  `missing_body_and_headers_are_reported_as_incomplete`, and
+  `deleted_messages_leave_the_index_and_rebuild_recovers_it`.
+- Commit: 8e14712.
 
-**Acceptance criteria:**
-- Newly downloaded messages are indexed.
-- Deleted or evicted content is handled consistently.
-- Index state can be rebuilt.
+### G68 — Implement IMAP search integration ✅
 
-### G68 — Implement IMAP search integration ⬜
+**Implementation evidence:**
+- `LocalBackend::search_messages` delegates to the database index.
+- The IMAP session maps returned UIDs to sequence numbers from the selected
+  snapshot and emits `* OK [INCOMPLETE]` when missing headers or body text
+  could change the result.
+- `SearchResult` now carries a `complete` flag.
+- Tests: `server::tests::client_can_list_select_search_and_fetch_cached_messages`
+  covers `SEARCH BODY` and `SEARCH HEADER`; the database search tests cover
+  metadata, body, eviction, deletion, and completeness.
+- Commit: 8e14712.
 
-Translate supported IMAP SEARCH conditions into local search operations.
+### G69 — Implement index recovery ✅
 
-**Acceptance criteria:**
-- Search results are correctly mapped to UIDs and sequence numbers.
-- Search completeness is accurately represented.
-
-### G69 — Implement index recovery ⬜
-
-Rebuild or reconcile the index after corruption or interruption.
-
-**Acceptance criteria:**
-- The index can be reconstructed from persistent mailbox data and stored messages.
-- Index recovery does not corrupt mailbox metadata.
+**Implementation evidence:**
+- `Database::rebuild_search_index` drops and recreates the FTS table, then
+  rebuilds metadata for every message and body text for complete stored
+  content.
+- `Database::ensure_search_index` compares row counts at startup and rebuilds
+  when the index is missing or out of sync; `main.rs` calls it after storage
+  recovery.
+- `database::search_tests::deleted_messages_leave_the_index_and_rebuild_recovers_it`
+  drops the table and verifies recovery.
+- `database::search_tests::search_index_does_not_change_message_metadata`
+  verifies that rebuilding does not alter authoritative message rows.
+- Commit: 8e14712.
 
 ---
 
