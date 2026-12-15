@@ -47,7 +47,7 @@ detailed status and implementation evidence.
 | Document | Responsibility |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Engineering principles, architectural constraints, security, and agent responsibilities |
-| [`WORKFLOW.md`](WORKFLOW.md) | Day-to-day development workflow and Git procedures |
+| [`WORKFLOW.md`](WORKFLOW.md) | Development modes (Interactive and Bulk Goal Stack), workflow, and Git procedures |
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | Required behavior |
 | [`DESIGN.md`](DESIGN.md) | System architecture and component interactions |
 | [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) | Implementation strategy, technology decisions, and milestones |

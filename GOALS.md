@@ -141,6 +141,8 @@ Maintain the project's documentation as the authoritative source of requirements
 - `README.md` created with overview, project status, build, usage, and documentation map.
 - Stale references reconciled: `REQUIREMENT.md` → `REQUIREMENTS.md` and `IMPLEMENTATION.md` → `IMPLEMENTATION_PLAN.md` in `GOALS.md`, `DESIGN.md`, `REQUIREMENTS.md`, and `IMPLEMENTATION_PLAN.md`.
 - Status summary table corrected to cover all 94 goals.
+- `WORKFLOW.md` now defines Interactive Mode (default) and Bulk Goal Stack
+  Mode, including goal selection, merge/sync, and stop conditions.
 
 ### G2 — Establish modular Rust application architecture 🟡
 
