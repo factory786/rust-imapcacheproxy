@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policies.
 - SQLite metadata database via SeaORM 2.0.4 with migrations, startup health
   check, WAL/foreign-key settings, and private database file permissions.
+- Core metadata schema for accounts, mailboxes, messages, sync state, and
+  pending operations with foreign keys and uniqueness constraints.
 - `README.md` and the project documentation map.
 - Protocol smoke tests for `imap-codec`: command round-trip, UID FETCH,
   binary-safe literals, and rejection of incomplete input.
