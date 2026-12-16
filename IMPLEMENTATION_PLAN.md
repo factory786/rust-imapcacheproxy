@@ -1364,7 +1364,8 @@ for context and are not eligible for selection. The active registry is:
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestone 10 is complete. The next incomplete,
-non-deferred milestone is Milestone 12, with G78 `🟡 Partial`.
+non-deferred milestone is Milestone 12, with G78 `🟡 Partial` and G98
+`⬜ Not achieved`.
 
 ### 16.2 Milestone decision log
 
