@@ -1336,11 +1336,12 @@ for the decision record and `GOALS.md` G100 for evidence.
 - Run an external synchronizer worker that consumes and produces events and
   owns upstream connections and scheduling.
 
-**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
-Milestone 17. M1-service owns event production and replay state. The external
-synchronizer is not part of M1-service and must not access mailbox tables or
-message files. Implementation is blocked pending Milestone Mode answers and
-security approval.
+**Status:** Complete. G101 is achieved. The durable event log is implemented on
+`feature/G100-G101-internal-adapters` and merged into `agent/master` as
+`af54b01`. M1-service owns event production and replay state. The external
+synchronizer remains a separate process and must not access mailbox tables or
+message files. See §16.2 for the decision record and `GOALS.md` G101 for
+evidence.
 
 ## Milestone 19 — IMAP Client Compatibility Completion
 

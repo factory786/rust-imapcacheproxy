@@ -328,7 +328,7 @@ API to the front-facing server and S1.
 - `MailboxService` owns the database and message-store handles.
 - Sync, discovery, fetch, and operation replay call `MailboxService`, not `Database` or `MessageStore`.
 - Tests cover remote-state versus client-mutation behavior and queue atomicity.
-- The contract is documented as transport-neutral; G99–G101 adapters are deferred.
+- The contract is documented as transport-neutral; G99–G101 adapters are implemented.
 - The full validation suite passes.
 
 **Implementation:**
