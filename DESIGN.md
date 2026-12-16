@@ -247,7 +247,7 @@ Supported future adapter directions:
 | Adapter | Purpose | Status |
 |---|---|---|
 | In-process typed API | Current implementation; lowest overhead | Current |
-| Custom IMAP synchronization extension | Expose the same operations on a dedicated internal IMAP listener with a capability such as `X-IMAPCACHE-SYNC` | Deferred (G99) |
+| Custom IMAP synchronization extension | Expose the same operations on a dedicated internal IMAP listener with a capability such as `X-IMAPCACHE-SYNC` | Current (G99) |
 | Dedicated internal RPC / Unix socket | Process or language separation with a typed internal protocol | Deferred (G100) |
 | Durable event log / outbox | Decoupled, replayable synchronization events | Deferred (G101) |
 
@@ -280,8 +280,38 @@ turn remote-state application into client mutations.
 The internal RPC adapter must use a dedicated socket or endpoint and must not
 reuse the client-facing IMAP port.
 
-These adapters are not implemented in G98. G98 defines the contract and the
-in-process implementation that later adapters must satisfy.
+#### G99 custom IMAP synchronization adapter
+
+The G99 adapter is implemented in `src/internal/`. It is a dedicated listener,
+not a mode of the client-facing IMAP server. It is disabled unless
+`--sync-listen` is configured, rejects non-loopback bind addresses, and requires
+a sync token that is independent of client passwords. The token is compared in
+constant time and redacted from debug output.
+
+The listener speaks tagged, IMAP-like commands:
+
+- `CAPABILITY` advertises `IMAP4rev1 X-IMAPCACHE-SYNC=1`.
+- `AUTHENTICATE XSYNC <token>` establishes the control-plane session.
+- `XSYNC VERSION` reports protocol version 1.
+- `XSYNC REQUEST <json>` executes one `SyncRequestEnvelope`.
+- `XSYNC BATCH <json-array>` executes multiple envelopes and returns one
+  outcome per request.
+- `XSYNC CONTENT-PUT <message-id> [request-id] {n}` streams content into the
+  M1-service.
+- `XSYNC CONTENT-GET <message-id>` streams cached content as an IMAP literal.
+
+Requests and responses use owned DTOs in `src/internal/protocol.rs`. They do not
+contain `Database`, `MessageStore`, SeaORM entities, or filesystem handles.
+Mutations accept an optional `request_id`; successful outcomes are cached so a
+retry does not repeat the side effect. Errors use the shared taxonomy and are
+returned as tagged `NO [KIND]` responses. The adapter does not open upstream
+connections, does not access mailbox tables or message files, and does not
+implement mailbox policy. An external synchronizer remains responsible for
+upstream connections, scheduling, retries, and policy decisions.
+
+G98 defined the contract and the in-process implementation. G99 adds the
+custom IMAP synchronization adapter. G100 and G101 remain future adapters; they
+must satisfy the same contract.
 
 Every adapter is an implementation of the G98 M1-service contract. An adapter
 translates transport framing, authentication, errors, and streaming; it does

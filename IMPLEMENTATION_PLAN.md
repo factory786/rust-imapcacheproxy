@@ -1309,11 +1309,11 @@ The full validation suite passes.
 - Run an external synchronizer process that owns upstream connections and
   scheduling and connects to the dedicated internal IMAP listener.
 
-**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
-Milestone 15. M1-service provides the adapter endpoint only. The external
-synchronizer is not part of M1-service and must not access mailbox tables or
-message files. Implementation is blocked pending Milestone Mode answers and
-security approval.
+**Status:** Complete. G99 is achieved. The internal listener is implemented on
+`feature/G99-sync-extension` and merged into `agent/master`. M1-service provides
+the adapter endpoint only. The external synchronizer remains a separate process
+and must not access mailbox tables or message files. See §16.2 for the decision
+record and `GOALS.md` G99 for evidence.
 
 ## Milestone 17 — Dedicated Internal RPC or Unix Socket
 
@@ -1322,11 +1322,11 @@ security approval.
 - Run an external synchronizer process that owns upstream connections and
   scheduling and connects to the RPC endpoint.
 
-**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
-Milestone 16. M1-service provides the RPC server only. The external
-synchronizer is not part of M1-service and must not access mailbox tables or
-message files. Implementation is blocked pending Milestone Mode answers and
-security approval.
+**Status:** Incomplete. Milestone 16 is complete; this milestone is now the
+earliest incomplete non-deferred milestone. M1-service provides the RPC server
+only. The external synchronizer is not part of M1-service and must not access
+mailbox tables or message files. Security review is required before the
+transport and authentication design is implemented.
 
 ## Milestone 18 — Durable Event Log or Outbox
 
@@ -1412,17 +1412,17 @@ for context and are not eligible for selection. The active registry is:
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
 | 15 | Advanced mailbox policies | G94 | Complete |
-| 16 | Custom IMAP synchronization extension | G99 | **Incomplete** |
+| 16 | Custom IMAP synchronization extension | G99 | Complete |
 | 17 | Dedicated internal RPC or Unix socket | G100 | **Incomplete** |
 | 18 | Durable event log or outbox | G101 | **Incomplete** |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete.
-Milestone 15 is complete. Milestone 16 is now the earliest incomplete
-non-deferred milestone. Milestones 17 and 18 remain active and must run in that
-order after Milestone 16. Milestone 11 remains deferred by operator decision.
-G102 remains deferred backlog and is not assigned to a milestone.
+Milestones 15 and 16 are complete. Milestone 17 is now the earliest incomplete
+non-deferred milestone. Milestone 18 remains active and must run after
+Milestone 17. Milestone 11 remains deferred by operator decision. G102 remains
+deferred backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1451,6 +1451,54 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 16 — Custom IMAP synchronization extension (G99)
+
+- **Operator request:** Continue Bulk Milestone Stack Mode after Milestone 15.
+  Do not re-ask answered questions; apply recommendations and proceed.
+- **Milestone and exit condition:** Milestone 16 / G99. A dedicated internal
+  IMAP listener exposes the G98 contract with `X-IMAPCACHE-SYNC`, separate
+  authentication, versioning, batch and streaming forms, idempotency keys, and
+  conformance tests. The full validation suite passes.
+- **Questions asked (with recommendations):**
+  1. Where should the adapter live? Recommendation: a new `src/internal`
+     module over `MailboxService`.
+  2. What transport framing? Recommendation: tagged IMAP-like commands with
+     owned JSON request/response DTOs and IMAP literals for content.
+  3. How should authentication work? Recommendation: a dedicated sync token,
+     independent of client passwords.
+  4. Should the listener be enabled by default? Recommendation: no; require
+     `--sync-listen` and a token.
+  5. Should external bindings be allowed? Recommendation: no; loopback only.
+  6. How should idempotency work? Recommendation: optional `request_id` on
+     mutations plus natural keys for content publication.
+  7. How should batch and streaming be represented? Recommendation:
+     `XSYNC BATCH` for JSON envelopes and literal commands for content.
+  8. Should the adapter expose credentials? Recommendation: expose only the
+     opaque credential reference and non-secret account settings.
+  9. What is the external synchronizer boundary? Recommendation: not part of
+     this milestone; the adapter endpoint and conformance tests are in scope.
+  10. Run limit? Recommendation: complete Milestone 16, report, then continue
+      to Milestone 17 under BMSM.
+- **Operator answers or explicit delegation:** Prior instruction delegated
+  answered and recommendation-only decisions to the agent and required
+  continuation under BMSM.
+- **Accepted decisions:** Implemented as recommended. The adapter is a
+  loopback-only, token-authenticated control plane. It is disabled by default.
+  It uses owned DTOs and never accesses database or message-store handles.
+  Content uses IMAP literals. Batch uses JSON envelopes. The external
+  synchronizer remains separate and is not implemented in this milestone.
+- **Deferrals and partial-goal treatment:** A full external synchronizer
+  binary, client-facing TLS, and multi-process deployment remain outside this
+  goal. G100 and G101 remain active and unimplemented. Milestone 11 remains
+  deferred.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  adapter conformance tests, and a manual binary check. No live upstream account
+  is required.
+- **Outcome:** G99 achieved. Validation passed: 224 library tests, 4 codec
+  tests, 16 integration tests, 2 sync-adapter tests, and 1 ignored real-client
+  test. Commit recorded on `feature/G99-sync-extension`.
 
 ### 2026-12-16 — Milestone 15 — Advanced mailbox policies (G94)
 

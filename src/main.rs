@@ -7,9 +7,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{
     load_accounts_file, AccountConfig, Config, PolicyRegistry, RetentionConfig, SecurityMode,
-    SyncPolicyConfig, UpstreamConfig,
+    SyncPolicyConfig, SyncToken, UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
+use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
@@ -128,6 +129,19 @@ struct Cli {
     #[arg(long)]
     storage_limit_bytes: Option<u64>,
 
+    /// Dedicated internal synchronization listener. Disabled by default.
+    #[arg(long)]
+    sync_listen: Option<SocketAddr>,
+
+    /// Token for the internal synchronization listener. Falls back to
+    /// IMAPCACHEPROXY_SYNC_TOKEN.
+    #[arg(long)]
+    sync_token: Option<String>,
+
+    /// Largest literal accepted by the internal synchronization listener.
+    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_SYNC_MAX_LITERAL_BYTES)]
+    sync_max_literal_bytes: u64,
+
     /// Print a health report for the database and storage, then exit.
     #[arg(long)]
     health: bool,
@@ -163,6 +177,12 @@ impl Cli {
             }]
         };
 
+        let sync_token = self
+            .sync_token
+            .or_else(|| std::env::var("IMAPCACHEPROXY_SYNC_TOKEN").ok())
+            .map(SyncToken::new)
+            .transpose()?;
+
         Ok(Config {
             local_addr: self.local_addr,
             allow_external_listener: self.allow_external_listener,
@@ -172,11 +192,15 @@ impl Cli {
             retention: RetentionConfig {
                 content_retention: self
                     .content_retention_days
+                    .filter(|days| *days > 0)
                     .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
                 storage_limit_bytes: self.storage_limit_bytes,
             },
             max_fetch_bytes: self.max_fetch_bytes,
             max_concurrent_fetches: self.max_concurrent_fetches,
+            sync_listen: self.sync_listen,
+            sync_token,
+            sync_max_literal_bytes: self.sync_max_literal_bytes,
         })
     }
 }
@@ -616,6 +640,33 @@ async fn main() -> Result<()> {
         Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
     }
     let service = Arc::new(service);
+    let internal_sync_server = if let Some(listen) = config.sync_listen {
+        let token = config
+            .sync_token
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("sync listener requires a sync token"))?;
+        Some(
+            bind_sync(
+                SyncServerConfig {
+                    listen,
+                    token,
+                    max_literal_bytes: config.sync_max_literal_bytes,
+                },
+                Arc::clone(&service),
+            )
+            .await
+            .context("failed to start internal synchronization listener")?,
+        )
+    } else {
+        None
+    };
+    if let Some(server) = &internal_sync_server {
+        println!(
+            "imapcacheproxy: internal synchronization listener ready at {}",
+            server.local_addr
+        );
+        log::info!("internal synchronization listener: {}", server.local_addr);
+    }
     let backend = Arc::clone(&service);
     let sync_scheduler = start_sync_scheduler(Arc::clone(&service)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
@@ -665,7 +716,16 @@ async fn main() -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
-    server.wait_for_shutdown().await?;
+    let internal_wait = async {
+        match internal_sync_server {
+            Some(server) => server.wait().await.map_err(anyhow::Error::from),
+            None => std::future::pending::<Result<()>>().await,
+        }
+    };
+    tokio::select! {
+        result = server.wait_for_shutdown() => result?,
+        result = internal_wait => result?,
+    }
     if let Some(runtime) = sync_scheduler {
         runtime.request_shutdown();
     }

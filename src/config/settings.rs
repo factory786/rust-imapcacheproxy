@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,6 +12,7 @@ pub const DEFAULT_DATABASE_PATH: &str = "data/imapcacheproxy.db";
 pub const DEFAULT_STORAGE_PATH: &str = "data/messages";
 pub const DEFAULT_MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_CONCURRENT_FETCHES: usize = 8;
+pub const DEFAULT_SYNC_MAX_LITERAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Transport security used for the upstream IMAP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +241,35 @@ pub struct RetentionConfig {
     pub storage_limit_bytes: Option<u64>,
 }
 
+/// Secret token for the internal synchronization control plane.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SyncToken(String);
+
+impl SyncToken {
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.trim().is_empty() {
+            return Err(Error::Config("sync token must not be empty".to_string()));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(Error::Config(
+                "sync token must not contain control characters".to_string(),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SyncToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SyncToken(<redacted>)")
+    }
+}
+
 /// Application configuration with documented defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -253,6 +284,12 @@ pub struct Config {
     pub max_fetch_bytes: u64,
     /// Maximum concurrent FETCH commands across client sessions.
     pub max_concurrent_fetches: usize,
+    /// Optional dedicated internal synchronization listener.
+    pub sync_listen: Option<SocketAddr>,
+    /// Token required by the internal synchronization listener.
+    pub sync_token: Option<SyncToken>,
+    /// Largest literal accepted by the internal synchronization listener.
+    pub sync_max_literal_bytes: u64,
 }
 
 impl Default for Config {
@@ -268,6 +305,9 @@ impl Default for Config {
             retention: RetentionConfig::default(),
             max_fetch_bytes: DEFAULT_MAX_FETCH_BYTES,
             max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
+            sync_listen: None,
+            sync_token: None,
+            sync_max_literal_bytes: DEFAULT_SYNC_MAX_LITERAL_BYTES,
         }
     }
 }
@@ -300,6 +340,28 @@ impl Config {
             return Err(Error::Config(
                 "max_concurrent_fetches must be greater than zero".to_string(),
             ));
+        }
+        if let Some(listen) = self.sync_listen {
+            if !listen.ip().is_loopback() {
+                return Err(Error::Config(format!(
+                    "sync listener {listen} must bind to a loopback address"
+                )));
+            }
+            if listen == self.local_addr {
+                return Err(Error::Config(
+                    "sync listener must not reuse the client-facing listener address".to_string(),
+                ));
+            }
+            if self.sync_token.is_none() {
+                return Err(Error::Config(
+                    "sync listener requires a sync token".to_string(),
+                ));
+            }
+            if self.sync_max_literal_bytes == 0 {
+                return Err(Error::Config(
+                    "sync_max_literal_bytes must be greater than zero".to_string(),
+                ));
+            }
         }
 
         let mut names = HashSet::new();
@@ -412,6 +474,33 @@ mod tests {
     #[test]
     fn valid_config_passes_validation() {
         assert_eq!(valid_config().validate(), Ok(()));
+    }
+
+    #[test]
+    fn sync_listener_requires_loopback_and_token() {
+        let mut config = valid_config();
+        config.sync_listen = Some("0.0.0.0:1144".parse().unwrap());
+        config.sync_token = Some(SyncToken::new("secret").unwrap());
+        assert!(config.validate().is_err());
+
+        config.sync_listen = Some("127.0.0.1:1144".parse().unwrap());
+        config.sync_token = None;
+        assert!(config.validate().is_err());
+
+        config.sync_token = Some(SyncToken::new("secret").unwrap());
+        config.sync_listen = Some(config.local_addr);
+        assert!(config.validate().is_err());
+
+        config.sync_listen = Some("127.0.0.1:1144".parse().unwrap());
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn sync_token_debug_is_redacted() {
+        let token = SyncToken::new("super-secret-token").unwrap();
+        let debug = format!("{token:?}");
+        assert!(!debug.contains("super-secret-token"));
+        assert!(debug.contains("redacted"));
     }
 
     #[test]

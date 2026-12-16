@@ -6,6 +6,6 @@ pub use accounts_file::load_accounts_file;
 pub use policy::{EffectiveMailboxPolicy, PolicyRegistry, DEFAULT_DOWNLOAD_WINDOW_DAYS};
 pub use settings::{
     AccountConfig, AccountRetentionConfig, Config, MailboxPolicyConfig, RetentionConfig,
-    SecurityMode, SyncPolicyConfig, UpstreamConfig, DEFAULT_MAX_CONCURRENT_FETCHES,
-    DEFAULT_MAX_FETCH_BYTES,
+    SecurityMode, SyncPolicyConfig, SyncToken, UpstreamConfig, DEFAULT_MAX_CONCURRENT_FETCHES,
+    DEFAULT_MAX_FETCH_BYTES, DEFAULT_SYNC_MAX_LITERAL_BYTES,
 };
