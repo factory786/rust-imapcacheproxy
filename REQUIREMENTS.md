@@ -598,6 +598,18 @@ The implementation should avoid unnecessary process boundaries.
 
 Where a subsystem benefits from independent lifecycle management, it may be implemented as a separate service behind a well-defined interface.
 
+### M1-service ownership boundary
+
+The implementation must enforce a single mailbox-data ownership boundary:
+
+- M1-service is the only component that may access the metadata database or message store.
+- The front-facing IMAP server uses M1-service for mailbox queries and client mutations.
+- The synchronization engine uses M1-service for remote-state application, content publication, checkpoint persistence, and operation-queue processing.
+- The synchronization engine must not read or write mailbox tables or message files directly.
+- Remote-state application and client mutation must be distinct operations. Applying upstream state must not enqueue an outbound operation.
+- A client mutation and its outbound operation enqueue must be atomic.
+- The client-facing IMAP port is for clients. If S1 is separated into another process, it uses a dedicated internal API or RPC, not the client IMAP port.
+
 ## 11. Security Requirements
 
 The system must:

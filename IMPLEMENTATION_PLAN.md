@@ -1234,8 +1234,9 @@ synchronization. APPEND is outside this milestone.
 **Status: ⏸️ Deferred.** This is future work tracked by G93. It is not part of
 the current milestone stack. Do not start it unless the operator promotes it.
 
-## Milestone 12 — Reliability and Recovery
+## Milestone 12 — Reliability, Recovery, and Service Ownership
 
+- Enforce the M1-service ownership boundary (G98).
 - Implement graceful shutdown.
 - Implement startup recovery.
 - Support concurrent clients.
@@ -1244,12 +1245,13 @@ the current milestone stack. Do not start it unless the operator promotes it.
 - Document backup and recovery.
 
 **Exit condition:** The service shuts down cleanly, recovers after restart,
-serves concurrent clients without corruption, reports health, and has a tested
-backup and restore procedure.
+serves concurrent clients without corruption, reports health, has a tested
+backup and restore procedure, and all synchronization mailbox-data access goes
+through the typed M1-service API.
 
 **Status:** Partially met. G75, G76, G77, G79, and G80 are achieved. G78 remains
 `🟡 Partial` because full-message and MIME-part streaming and explicit memory
-limits are not complete.
+limits are not complete. G98 is the current service-boundary work.
 
 ## Milestone 13 — Security
 
@@ -1343,7 +1345,7 @@ for context and are not eligible for selection. The active registry is:
 |---|---|---|---|
 | 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
 | 11 | SMTP and Outbox | G93 | **Deferred** |
-| 12 | Reliability and recovery | G75, G76, G77, G78, G79, G80 | **Partial — G78** |
+| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | **Partial — G78, G98** |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
 | 15 | Future extensions | G94 | **Deferred** |
@@ -1379,6 +1381,24 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 12 — M1-service ownership boundary
+
+- **Operator request:** Adopt the boundary where M1-service owns mailbox data,
+  S1 uses a typed internal API, and S1 does not touch M1 tables or message
+  files. Update all project documents accordingly.
+- **Milestone and exit condition:** Milestone 12. This branch implements G98
+  only. The milestone remains incomplete until G78 is also resolved.
+- **Questions asked (with recommendations):** M1/S1 boundary; direct database
+  access; remote-state versus client-mutation intent; queue ownership;
+  checkpoint ownership; process separation; validation scope.
+- **Operator answers or explicit delegation:** The operator approved the
+  M1-service ownership boundary and directed implementation.
+- **Deferrals and partial-goal treatment:** G78 remains `🟡 Partial` and is not
+  part of this branch. The seven G78 decisions remain open.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  No live upstream account is required.
 
 ### 2026-12-15 — Milestone 10 — Offline Modifications
 

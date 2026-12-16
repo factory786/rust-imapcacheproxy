@@ -486,7 +486,9 @@ The architecture must preserve the following established direction:
 
 The front-facing IMAP server and upstream synchronization engine must interact with the local mailbox backend through clearly defined boundaries.
 
-The synchronization engine must not depend on an active client connection.
+The local mailbox backend is the **M1-service**. M1-service is the only component allowed to access the metadata database or message store. The front-facing server and S1 use the typed M1-service API. S1 must not access mailbox tables or message files directly.
+
+S1 must not depend on an active client connection. Remote-state application and client mutation are distinct M1-service operations: applying upstream state must not enqueue an outbound operation, and a client mutation must enqueue its outbound operation atomically with the local change.
 
 Cache hits must not require upstream access.
 

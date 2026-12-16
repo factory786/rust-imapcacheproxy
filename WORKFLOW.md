@@ -85,6 +85,13 @@ planning questions.
     `🟡` or `⬜` goal. Finish the partial goal first, or stop and ask whether to
     defer it.
 
+11. **M1-service owns mailbox data.** Only M1-service may access the metadata
+    database or message store. The front-facing server and S1 use the typed
+    M1-service API. S1 production code must not import `Database` or
+    `MessageStore` for mailbox data access. Remote-state application and client
+    mutation must remain distinct operations, and a client mutation plus its
+    outbound queue enqueue must be atomic.
+
 ### Goal and milestone restructuring during implementation
 
 Documentation is not frozen while code is being written. If implementation

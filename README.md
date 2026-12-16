@@ -15,14 +15,15 @@ IMAP command responses. See [`REQUIREMENTS.md`](REQUIREMENTS.md) and
 
 The repository now provides configuration, project-owned domain models,
 persistent metadata and message storage, upstream synchronization and caching,
-and a front-facing IMAP server. A local client can authenticate, list and select
-account-scoped mailboxes, search local metadata, fetch cached headers and
-message content, use UID operations, request IDLE notifications, and retrieve
-selected header fields. Local flag changes, copy, move, and expunge are applied
-immediately and queued for upstream replay. A runtime scheduler drives periodic
-upstream synchronization when credentials are available; without credentials
-the listener runs in cache-only mode. Lazy server-side content retrieval and
-APPEND remain incomplete.
+and a front-facing IMAP server. M1-service owns mailbox data and exposes the
+typed internal API used by the front-facing server and S1. A local client can
+authenticate, list and select account-scoped mailboxes, search local metadata,
+fetch cached headers and message content, use UID operations, request IDLE
+notifications, and retrieve selected header fields. Local flag changes, copy,
+move, and expunge are applied immediately and queued for upstream replay. A
+runtime scheduler drives periodic upstream synchronization when credentials
+are available; without credentials the listener runs in cache-only mode. Lazy
+server-side content retrieval and APPEND remain incomplete.
 
 | Capability | Status |
 |---|---|
@@ -37,6 +38,7 @@ APPEND remain incomplete.
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
+| M1-service ownership boundary | 🟡 Partial (typed service owns mailbox data; S1 direct database/store access is being removed under G98) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |

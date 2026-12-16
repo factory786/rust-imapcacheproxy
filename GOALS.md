@@ -52,7 +52,7 @@ _Last updated: 2026-12-15._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 1 | 4 | 2 | 0 |
+| 1. Foundation and architecture | 1 | 4 | 3 | 0 |
 | 2. IMAP server integration | 5 | 1 | 0 | 0 |
 | 3. Core models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-15._
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **70** | **15** | **9** | **2** |
+| **Total** | **70** | **15** | **10** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -307,6 +307,29 @@ local IMAP endpoint.
 - Milestone 7 adds client-facing namespace/auth wiring: `src/server/auth.rs` maps a local user to allowed account IDs, and `src/server/backend.rs` routes account-scoped mailbox names.
 - Remaining: persisted per-account status transitions and connection-limit enforcement.
 - Commit: `9f5b004` (merge of G97 multi-account support).
+
+### G98 — Enforce the M1-service ownership boundary ⬜
+
+Make M1-service the sole owner of local mailbox data and expose a typed internal
+API to the front-facing server and S1.
+
+**Requirements:**
+- M1-service is the only component that opens the metadata database or message store.
+- The front-facing IMAP server uses M1-service for queries and client mutations.
+- S1 uses M1-service for remote-state application, content publication, checkpoints, and operation-queue processing.
+- S1 production code does not access mailbox tables or message files directly.
+- Remote-state application does not enqueue outbound operations.
+- Client mutation and outbound queue enqueue are atomic.
+- The client-facing IMAP port is not used as S1's internal API.
+- Process separation, if needed later, uses a dedicated internal RPC, not client IMAP.
+
+**Acceptance criteria:**
+- `MailboxService` owns the database and message-store handles.
+- Sync, discovery, fetch, and operation replay call `MailboxService`, not `Database` or `MessageStore`.
+- Tests cover remote-state versus client-mutation behavior and queue atomicity.
+- The full validation suite passes.
+
+**Status:** Not achieved.
 
 ---
 
@@ -2184,7 +2207,7 @@ Multiple upstream accounts are required by G97. This goal covers additional per-
 
 The initial usable release is considered complete when the following goals are achieved:
 
-- G1–G6 and G97: Foundation, architecture, and multiple upstream accounts.
+- G1–G6, G97, and G98: Foundation, architecture, multiple upstream accounts, and the M1-service boundary.
 - G7–G12: Existing server integration and protocol validation.
 - G13–G27: Mailbox models and persistent storage.
 - G28–G42: Upstream connectivity and synchronization.

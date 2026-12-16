@@ -192,43 +192,44 @@ The exact namespace syntax is a design decision recorded in `IMPLEMENTATION_PLAN
 
 ---
 
-## 2.2 Local Mailbox Backend
+## 2.2 M1-service: Local Mailbox Backend
 
-**Responsibility:** Provide a protocol-independent interface for accessing and modifying local mailbox state.
+**Responsibility:** Own all local mailbox data and provide the typed internal API used by the front-facing server and the synchronization engine.
+
+M1-service is the **only** component allowed to access the metadata database or the message store. The front-facing server and S1 must use the M1-service API; neither may open mailbox tables or message files directly.
 
 This is the central abstraction connecting the front-facing server, synchronization engine, storage, and search subsystems.
 
-The mailbox backend should expose logical operations rather than raw IMAP command handling.
+The mailbox backend exposes logical operations rather than raw IMAP command handling.
 
 Every backend operation is scoped to an account. No operation may access mailboxes or messages from another account implicitly.
 
 Conceptual interface:
 
 ```text
-MailboxBackend
+M1-service
     |
-    +-- list_mailboxes()
+    +-- client query: list, select, status, search, fetch, read section
     |
-    +-- get_mailbox_status()
+    +-- client mutation: update flags, copy, move, delete, expunge
+    |       (local state plus outbound operation, atomically)
     |
-    +-- open_mailbox()
+    +-- remote state: upsert mailbox, upsert metadata, apply flags,
+    |       publish content, remove message
+    |       (no outbound operation is queued)
     |
-    +-- search_messages()
+    +-- operation queue: enqueue, list, claim, complete, retry, conflict, fail
     |
-    +-- get_message_metadata()
+    +-- synchronization state: load and save checkpoints
     |
-    +-- fetch_message()
+    +-- content: publish, load, stream, remove
     |
-    +-- update_flags()
-    |
-    +-- copy_message()
-    |
-    +-- move_message()
-    |
-    +-- delete_message()
-    |
-    +-- expunge_messages()
+    +-- notification: mailbox changed
 ```
+
+The API must distinguish **remote-state application** from **client mutation**. Applying upstream state must not enqueue a new outbound operation; a client mutation must update local state and enqueue its outbound operation atomically.
+
+The API must be batch-oriented and streaming where appropriate. It must not require one database transaction or one full-message copy per message.
 
 These are conceptual operations, not finalized Rust function signatures.
 
@@ -463,6 +464,8 @@ Fallback synchronization must work when they are unavailable.
 The synchronization engine should manage its own upstream connections.
 
 The front-facing server should not own or control the synchronization engine's connections.
+
+S1 must not access the metadata database or message store directly. It reads and writes local mailbox state only through the typed M1-service API. S1 may own private synchronization state such as upstream cursors, retry timers, and scheduler state; mailbox data remains owned by M1-service.
 
 Upstream connection management should include:
 
@@ -946,28 +949,25 @@ Possible deployment:
 ```text
 imapcacheproxy
     |
-    +-- Front-facing IMAP server
+    +-- Front-facing IMAP server (M1-front)
     |
-    +-- Mailbox backend
+    +-- M1-service (owns mailbox data and the typed internal API)
+    |       |
+    |       +-- Database
+    |       +-- Message storage
+    |       +-- Search engine
+    |       +-- Operation queue
     |
-    +-- Database
-    |
-    +-- Message storage
-    |
-    +-- Search engine
-    |
-    +-- Synchronization engine
+    +-- Synchronization engine (S1)
     |
     +-- Scheduler
-    |
-    +-- Operation queue
 ```
 
 The internal interfaces should avoid unnecessary coupling.
 
 Each account has an independent synchronization task and connection pool. A failure in one account's task must not terminate the process or stop other accounts.
 
-If the synchronization engine or mailbox backend is later moved into a separate process, communication may use an internal API or Unix domain socket.
+If S1 is later moved into a separate process, it must use a dedicated typed internal RPC or Unix-socket API with the same ownership rules. The client-facing IMAP port is not the internal synchronization API.
 
 This is a future deployment decision, not a requirement for the initial implementation.
 
