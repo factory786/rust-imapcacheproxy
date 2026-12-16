@@ -643,6 +643,18 @@ The implementation must enforce a single mailbox-data ownership boundary:
 - An event-log adapter must define per-mailbox ordering, at-least-once delivery, duplicate suppression, replay, and checkpoints.
 - Adapters must not implement mailbox policy or bypass M1-service ownership.
 - A reusable conformance suite must validate every adapter against the same semantics.
+- The custom IMAP synchronization adapter must be disabled by default and bind
+  only to a loopback address.
+- It must advertise a versioned capability such as `X-IMAPCACHE-SYNC=1` and
+  authenticate with a control-plane token that is independent of client
+  passwords.
+- It must accept owned, versioned request and response payloads, batch
+  requests, and streaming content literals.
+- Mutations must accept an idempotency key so retries do not repeat side
+  effects.
+- Adapter errors must use the shared taxonomy.
+- The adapter must not open upstream connections or expose database or
+  message-store handles.
 
 ## 11. Security Requirements
 

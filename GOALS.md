@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, and per-mailbox policies implemented through G98, G78, and G94
+**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, per-mailbox policies, and the custom IMAP synchronization adapter implemented through G98, G78, G94, and G99
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -66,8 +66,8 @@ _Last updated: 2026-12-16._
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
-| 15. Future extensions | 0 | 0 | 0 | 6 |
-| **Total** | **80** | **11** | **3** | **6** |
+| 15. Future extensions | 6 | 0 | 2 | 2 |
+| **Total** | **85** | **13** | **6** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2525,9 +2525,9 @@ per-mailbox policy controls beyond the initial account-level settings.
 
 **Commit:** `1791bf6` on `feature/G94-mailbox-policies`; merged as `9ad2e3a`.
 
-### G99 — Add a custom IMAP synchronization-extension adapter ⬜
+### G99 — Add a custom IMAP synchronization-extension adapter ✅
 
-Planned for Milestone 16.
+**Status:** Achieved (2026-12-16).
 
 Implement an adapter that exposes the M1-service contract through a dedicated
 internal IMAP listener and a custom capability such as `X-IMAPCACHE-SYNC`.
@@ -2545,6 +2545,70 @@ external synchronizer is not part of M1-service.
 - Idempotency keys for mutations.
 - Not enabled on the public client listener by default.
 - Conformance tests against the M1-service contract.
+
+**Acceptance criteria:**
+- The internal listener is disabled by default and binds only to loopback.
+- `CAPABILITY` advertises `X-IMAPCACHE-SYNC=1`.
+- Authentication uses a dedicated sync token, not a client password.
+- Requests use owned, versioned DTOs rather than database or storage handles.
+- Remote-state operations never enqueue outbound client operations.
+- Batch requests and streaming content are supported.
+- Mutations accept an idempotency key and retries do not repeat side effects.
+- Errors use the shared taxonomy.
+- The full validation suite passes.
+
+**Implementation details:**
+- `src/internal/protocol.rs` — `SyncRequest`, `SyncRequestEnvelope`,
+  `SyncResponse`, `SyncOutcome`, `SyncErrorKind`, and owned DTOs for accounts,
+  mailboxes, messages, cursors, body downloads, and queued operations.
+- `src/internal/imap_sync.rs` — dedicated listener, tagged command handling,
+  literal framing, batch execution, token authentication, idempotency cache,
+  and error mapping.
+- `src/config/settings.rs` — `SyncToken` with redacted `Debug`, loopback and
+  token validation, `sync_listen`, `sync_token`, and
+  `sync_max_literal_bytes`.
+- `src/main.rs` — starts the internal listener only when `--sync-listen` is
+  configured and stops it with the client listener.
+- `src/server/mod.rs` — exposes the project-owned command parser to the
+  adapter without exposing database or storage handles.
+
+**Protocol summary:**
+- `CAPABILITY` returns `IMAP4rev1 X-IMAPCACHE-SYNC=1`.
+- `AUTHENTICATE XSYNC <token>` authenticates the control plane.
+- `XSYNC VERSION` returns protocol version 1.
+- `XSYNC REQUEST <json>` executes one `SyncRequestEnvelope`.
+- `XSYNC BATCH <json-array>` executes multiple envelopes and returns an outcome
+  array.
+- `XSYNC CONTENT-PUT <message-id> [request-id] {n}` streams content into the
+  M1-service.
+- `XSYNC CONTENT-GET <message-id>` streams cached content as an IMAP literal.
+- The adapter never opens upstream connections and never accesses mailbox
+  tables or message files directly.
+
+**Security properties:**
+- Disabled unless `--sync-listen` is set.
+- Rejects non-loopback addresses.
+- Requires a token distinct from client credentials.
+- Uses constant-time token comparison.
+- Never logs the token; `Debug` output is redacted.
+- Sanitizes error text before writing tagged responses.
+
+**Tests added:**
+- `tests/sync_adapter.rs::adapter_requires_its_own_token_and_exposes_the_contract`
+- `tests/sync_adapter.rs::adapter_drives_body_and_operation_queues`
+- `config::settings::tests::sync_listener_requires_loopback_and_token`
+- `config::settings::tests::sync_token_debug_is_redacted`
+
+**Validation:**
+- `cargo fmt --check` — passed.
+- `cargo check` — passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` — passed.
+- `cargo test` — 224 library tests, 4 codec tests, 16 integration tests, and 2
+  sync-adapter tests passed; 1 real-client test ignored by design; 0 failures.
+- Manual start with `--sync-listen 127.0.0.1:1144` verified `CAPABILITY`,
+  token authentication, and an `accounts` request against the real binary.
+
+**Commit:** Pending; recorded on `feature/G99-sync-extension`.
 
 ### G100 — Add a dedicated internal RPC or Unix-socket adapter ⬜
 

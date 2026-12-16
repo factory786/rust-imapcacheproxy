@@ -8,6 +8,7 @@
 pub mod config;
 pub mod database;
 pub mod error;
+pub mod internal;
 pub mod mailbox;
 mod message_parse;
 pub mod server;

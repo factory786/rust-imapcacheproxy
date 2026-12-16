@@ -2,7 +2,7 @@
 
 mod auth;
 mod backend;
-mod command;
+pub(crate) mod command;
 mod response;
 mod session;
 

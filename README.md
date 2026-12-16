@@ -33,11 +33,11 @@ headers are unavailable. APPEND to an upstream mailbox and deletion or renaming
 of an upstream mailbox remain unsupported and must be performed upstream.
 
 The M1-service contract is transport-neutral. The current implementation is an
-in-process typed Rust API. Future adapters for a custom IMAP synchronization
-extension, a dedicated internal RPC or Unix socket, and a durable event log or
-outbox are documented and planned; they are not implemented yet. Each future
-adapter is built on the G98 contract and requires an external synchronizer that
-owns upstream connections and scheduling.
+in-process typed Rust API plus a dedicated internal IMAP synchronization
+listener (G99). Adapters for a dedicated internal RPC or Unix socket and a
+durable event log or outbox are documented and planned; they are not implemented
+yet. Each adapter is built on the G98 contract and requires an external
+synchronizer that owns upstream connections and scheduling.
 
 | Capability | Status |
 |---|---|
@@ -54,6 +54,7 @@ owns upstream connections and scheduling.
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
+| Internal synchronization adapter | ✅ Implemented (loopback-only, token-authenticated `X-IMAPCACHE-SYNC` listener with versioning, batch requests, streaming content, and idempotency keys) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, local-only CREATE/APPEND/DELETE/RENAME, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; upstream APPEND/DELETE/RENAME and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
@@ -179,6 +180,9 @@ cargo run -- --accounts-file accounts.toml
 | `--storage-path` | `data/messages` | Directory for stored message content |
 | `--content-retention-days` | disabled | Evict complete content older than this many days |
 | `--storage-limit-bytes` | unlimited | Evict oldest content above this storage limit |
+| `--sync-listen` | disabled | Dedicated internal synchronization listener address; must be loopback |
+| `--sync-token` | `IMAPCACHEPROXY_SYNC_TOKEN` | Token for the internal synchronization listener |
+| `--sync-max-literal-bytes` | `67108864` | Largest literal accepted by the internal synchronization listener |
 
 TOML is the selected configuration file format. The current file schema covers
 upstream accounts; other settings remain CLI flags. See `REQUIREMENTS.md` §4.3.
@@ -240,6 +244,32 @@ one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
 
+### Internal synchronization listener
+
+The G99 adapter is a control plane for an external synchronizer. It is disabled
+by default and must not be exposed to clients:
+
+```sh
+export IMAPCACHEPROXY_SYNC_TOKEN='separate-control-plane-token'
+cargo run -- --accounts-file accounts.toml \
+  --sync-listen 127.0.0.1:1144
+```
+
+The listener rejects non-loopback addresses, requires its own token, and never
+opens upstream connections. It exposes `CAPABILITY` with
+`X-IMAPCACHE-SYNC=1`, `AUTHENTICATE XSYNC`, `XSYNC VERSION`,
+`XSYNC REQUEST <json>`, `XSYNC BATCH <json-array>`, and literal
+`XSYNC CONTENT-PUT` / `XSYNC CONTENT-GET` commands. Requests and responses use
+the owned DTOs in `src/internal/protocol.rs`; they never expose database or
+message-store handles.
+
+The adapter is a transport for the M1-service contract, not a second
+synchronization engine. The external synchronizer process owns upstream
+connections, scheduling, retries, and policy decisions. Remote-state requests
+never enqueue outbound client operations. Mutations accept an optional
+`request_id` so retries are idempotent. See `DESIGN.md` for the protocol
+boundary and `GOALS.md` G99 for implementation evidence.
+
 ## Backup and restore
 
 The authoritative state is the metadata database (`--database-path`), the
@@ -278,6 +308,10 @@ as unavailable until their content is downloaded again.
   loopback-only by default; local TLS is not implemented yet.
 - The target design uses independent credentials and TLS settings per upstream
   account; local client access is authorized per account.
+- The internal synchronization listener is disabled by default, binds only to
+  loopback, and requires `IMAPCACHEPROXY_SYNC_TOKEN` or `--sync-token`. Its token
+  is distinct from client passwords, compared in constant time, and redacted
+  from debug output.
 - Message content is stored under `--storage-path` and written atomically
   (temporary file, flush, rename) so interrupted downloads are not published as
   complete messages.
@@ -292,6 +326,10 @@ src/
 ├── config/
 │   ├── mod.rs
 │   └── settings.rs      # Configuration, defaults, and validation
+├── internal/
+│   ├── mod.rs
+│   ├── protocol.rs      # Owned synchronization request/response DTOs
+│   └── imap_sync.rs     # Internal X-IMAPCACHE-SYNC listener
 ├── mailbox/
 │   ├── mod.rs
 │   ├── model.rs         # Account, mailbox, message, identity, availability
