@@ -1298,9 +1298,9 @@ mailbox, validated at startup, inherited from account and global defaults,
 applied to download and retention decisions, and reported through diagnostics.
 The full validation suite passes.
 
-**Status:** Incomplete. Promoted by the operator on 2026-12-16. Milestone Mode
-questions are pending; no implementation branch may be created until the
-answers are recorded in §16.2.
+**Status:** Complete. G94 is achieved. Implemented on
+`feature/G94-mailbox-policies` and merged into `agent/master`. See §16.2 for the
+decision record and `GOALS.md` G94 for evidence.
 
 ## Milestone 16 — Custom IMAP Synchronization Extension
 
@@ -1411,7 +1411,7 @@ for context and are not eligible for selection. The active registry is:
 | 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
-| 15 | Advanced mailbox policies | G94 | **Incomplete** |
+| 15 | Advanced mailbox policies | G94 | Complete |
 | 16 | Custom IMAP synchronization extension | G99 | **Incomplete** |
 | 17 | Dedicated internal RPC or Unix socket | G100 | **Incomplete** |
 | 18 | Durable event log or outbox | G101 | **Incomplete** |
@@ -1419,10 +1419,10 @@ for context and are not eligible for selection. The active registry is:
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete.
-Milestone 15 is the earliest incomplete non-deferred milestone. Milestones 16,
-17, and 18 are also active and must run in that order after Milestone 15.
-Milestone 11 remains deferred by operator decision. G102 remains deferred
-backlog and is not assigned to a milestone.
+Milestone 15 is complete. Milestone 16 is now the earliest incomplete
+non-deferred milestone. Milestones 17 and 18 remain active and must run in that
+order after Milestone 16. Milestone 11 remains deferred by operator decision.
+G102 remains deferred backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1451,6 +1451,56 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 15 — Advanced mailbox policies (G94)
+
+- **Operator request:** Promote Milestones 15–18 and run Bulk Milestone Stack
+  Mode in that order. Latest instruction: "if a milestone has no open questions
+  or they are already answered, do not ask again — continue implementation
+  under BMSM."
+- **Milestone and exit condition:** Milestone 15 / G94. A mailbox policy
+  override can be configured per account and mailbox, validated at startup,
+  inherited from account and global defaults, applied to download and retention
+  decisions, and reported through diagnostics. The full validation suite
+  passes.
+- **Questions asked (with recommendations):**
+  1. Where should overrides live? Recommendation: nested in the existing TOML
+     accounts file.
+  2. Should overrides apply to download, retention, or both? Recommendation:
+     both.
+  3. How should inheritance work? Recommendation: mailbox fields inherit from
+     account fields, and account fields inherit from global defaults.
+  4. Should wildcard mailbox patterns be supported? Recommendation: no; exact
+     names, with `INBOX` case-insensitive.
+  5. Should account-level retention be added? Recommendation: yes.
+  6. How should policy be reported? Recommendation: startup logs and `--health`.
+  7. What should `0` mean? Recommendation: `0` download window means all
+     messages; `0` retention disables age-based retention.
+  8. Should the global storage limit be overrideable per mailbox?
+     Recommendation: no; keep the storage limit global.
+  9. Should `download_on_demand = false` be allowed per mailbox?
+     Recommendation: yes.
+  10. Run limit? Recommendation: complete Milestone 15, report, then continue
+      to Milestone 16 under BMSM.
+- **Operator answers or explicit delegation:** The operator instructed the agent
+  not to re-ask answered questions and to continue implementation under BMSM.
+  This is recorded as explicit delegation to apply the recommendations above.
+- **Accepted decisions:** Policies are configured in the accounts file. Account
+  and mailbox overrides apply to download and retention. Inheritance follows
+  mailbox → account → global. Mailbox names match exactly except `INBOX`, which
+  is case-insensitive. Wildcards, per-mailbox storage limits, and a policy
+  editing UI are deferred. `0` has the documented disable/all semantics.
+  Effective policy is logged at startup and included in `--health`.
+- **Deferrals and partial-goal treatment:** Wildcard patterns, per-mailbox
+  storage limits, policy hot reload, and policy editing UI remain backlog.
+  Milestone 11 (G93 SMTP/Outbox) remains deferred and security-sensitive.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  targeted policy tests, and a manual `--health` check. No live upstream
+  account is required.
+- **Outcome:** G94 achieved. Final validation passed: 222 library tests, 4 codec
+  tests, 16 integration tests, and 1 ignored real-client test. Implementation
+  commit: `1791bf6` on `feature/G94-mailbox-policies`.
 
 ### 2026-12-16 — Milestones 15–18 — Promotion for Bulk Milestone Stack Mode
 

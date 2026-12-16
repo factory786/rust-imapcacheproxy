@@ -5,7 +5,8 @@ mod recovery;
 mod usage;
 
 pub use eviction::{
-    evict_content, EvictionCandidate, EvictionIndex, EvictionReport, RetentionPolicy,
+    evict_content, evict_content_with_policies, EvictionCandidate, EvictionIndex, EvictionReport,
+    RetentionPolicy,
 };
 pub use filesystem::FilesystemMessageStore;
 pub use publish::{publish_message, ContentStateWriter};

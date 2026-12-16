@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use futures_util::future::join_all;
 
 use crate::error::{Error, Result};
-use crate::mailbox::{Account, AccountId};
+use crate::mailbox::{Account, AccountId, Mailbox};
 use crate::service::MailboxService;
 
 use super::credentials::CredentialProvider;
@@ -43,7 +43,7 @@ impl Default for CachePolicy {
 pub struct AccountSyncContext<'a> {
     pub service: &'a MailboxService,
     pub batch_size: usize,
-    pub cache_policy: CachePolicy,
+    cache_policy_override: Option<CachePolicy>,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -51,12 +51,12 @@ impl<'a> AccountSyncContext<'a> {
         Self {
             service,
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
-            cache_policy: CachePolicy::default(),
+            cache_policy_override: None,
         }
     }
 
     pub fn with_cache_policy(mut self, policy: CachePolicy) -> Self {
-        self.cache_policy = policy;
+        self.cache_policy_override = Some(policy);
         self
     }
 
@@ -68,16 +68,40 @@ impl<'a> AccountSyncContext<'a> {
         })
     }
 
+    #[cfg(test)]
     fn should_download_body(&self, internal_date: Option<i64>, now: i64) -> bool {
-        let window = match self.cache_policy {
-            CachePolicy::Lazy => return false,
-            CachePolicy::Background | CachePolicy::Full => return true,
-            CachePolicy::Recent(window) | CachePolicy::Hybrid(window) => window,
-        };
-        internal_date
-            .map(|date| date >= now - window.as_secs() as i64)
-            .unwrap_or(true)
+        if let Some(policy) = self.cache_policy_override {
+            return cache_policy_allows(policy, internal_date, now);
+        }
+        crate::config::EffectiveMailboxPolicy::default()
+            .should_download_proactively(internal_date, now)
     }
+
+    fn should_download_body_for(
+        &self,
+        account: AccountId,
+        mailbox: &Mailbox,
+        internal_date: Option<i64>,
+        now: i64,
+    ) -> bool {
+        if let Some(policy) = self.cache_policy_override {
+            return cache_policy_allows(policy, internal_date, now);
+        }
+        self.service
+            .policy_for(account, &mailbox.remote_name)
+            .should_download_proactively(internal_date, now)
+    }
+}
+
+fn cache_policy_allows(policy: CachePolicy, internal_date: Option<i64>, now: i64) -> bool {
+    let window = match policy {
+        CachePolicy::Lazy => return false,
+        CachePolicy::Background | CachePolicy::Full => return true,
+        CachePolicy::Recent(window) | CachePolicy::Hybrid(window) => window,
+    };
+    internal_date
+        .map(|date| date >= now.saturating_sub(window.as_secs() as i64))
+        .unwrap_or(true)
 }
 
 /// Summary of one account synchronization pass.
@@ -287,7 +311,7 @@ async fn sync_mailbox(
                 .upsert_message_metadata(mailbox, &remote)
                 .await?;
             if !message.content.is_complete()
-                && context.should_download_body(message.internal_date, now)
+                && context.should_download_body_for(account, mailbox, message.internal_date, now)
                 && context
                     .service
                     .enqueue_body_download(account, mailbox.id, message.id)
@@ -372,7 +396,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
-    use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+    use crate::config::{
+        AccountConfig, MailboxPolicyConfig, PolicyRegistry, SecurityMode, UpstreamConfig,
+    };
     use crate::database::{Database, DatabaseConfig};
     use crate::mailbox::{AccountId, AuthReference, TlsMode};
     use crate::server::{bind, ServerConfig, StaticAuthenticator};
@@ -1189,6 +1215,61 @@ mod tests {
         );
         db.close().await.unwrap();
         custom_db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mailbox_policy_controls_proactive_body_downloads() {
+        let dir = TestDir::new();
+        let db = database(&dir).await;
+        let (account, _) = accounts(&db, 993, 993).await;
+        let mailbox = db
+            .upsert_mailbox(
+                account.id,
+                &crate::upstream::RemoteMailbox {
+                    remote_name: "Archive".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: Default::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(1),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        let mut config = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "localhost".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "user@example.com".to_string(),
+            },
+            auth_reference: "work-credentials".to_string(),
+            ..AccountConfig::default()
+        };
+        config.mailbox_policies = vec![MailboxPolicyConfig {
+            name: "Archive".to_string(),
+            download_recent_days: Some(1),
+            ..Default::default()
+        }];
+        let registry = PolicyRegistry::from_account_configs(
+            &[config],
+            &[("work".to_string(), account.id)],
+            None,
+        )
+        .unwrap();
+        let service = make_service(&db, &dir).with_policies(Arc::new(registry));
+        let context = AccountSyncContext::new(&service);
+        let now = 1_000_000_000;
+
+        assert!(!context.should_download_body_for(
+            account.id,
+            &mailbox,
+            Some(now - 2 * 24 * 60 * 60),
+            now
+        ));
+        assert!(context.should_download_body_for(account.id, &mailbox, Some(now - 60), now));
+        db.close().await.unwrap();
     }
 
     #[tokio::test]

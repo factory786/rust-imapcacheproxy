@@ -41,13 +41,13 @@ owns upstream connections and scheduling.
 
 | Capability | Status |
 |---|---|
-| Central configuration with validation | 🟡 Partial (CLI flags, TOML accounts file, defaults, validation; full setting set pending) |
+| Central configuration with validation | ✅ Implemented (CLI flags, TOML accounts file, account and mailbox policy validation, defaults) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
 | Protocol-independent mailbox backend interface | ✅ Implemented (listing, status, selection, search, fetch, flag changes, copy, move, expunge, and content publication) |
 | Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
-| Retention and eviction | ✅ Implemented (opt-in content retention and storage limit; metadata preserved) |
+| Retention and eviction | ✅ Implemented (global, account, and per-mailbox age retention; global storage limit; metadata preserved) |
 | Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, local-user authorization, failure-isolated synchronization; status transitions and connection limits pending) |
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, incoming APPEND literals, UID operations, partial FETCH, IDLE) |
@@ -57,6 +57,7 @@ owns upstream connections and scheduling.
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, local-only CREATE/APPEND/DELETE/RENAME, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; upstream APPEND/DELETE/RENAME and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
+| Per-mailbox download and retention policies | ✅ Implemented (account defaults, mailbox overrides, inheritance, validation, health reporting) |
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, and EXPUNGE (persistent queue, replay, retry, permanent failures, and flag/copy/move conflict handling; upstream APPEND is not in scope) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
@@ -203,6 +204,19 @@ local_users = ["alice"]
 download_recent_days = 30
 download_on_demand = true
 
+[accounts.retention]
+content_retention_days = 90
+
+[[accounts.mailboxes]]
+name = "INBOX"
+download_recent_days = 7
+download_on_demand = false
+
+[[accounts.mailboxes]]
+name = "Archive"
+download_recent_days = 365
+content_retention_days = 0
+
 [[accounts]]
 name = "personal"
 host = "imap.personal.example"
@@ -214,7 +228,12 @@ local_users = ["alice", "bob"]
 
 Each account has independent host, port, username, credential reference, TLS
 settings, connection limit, backoff, local-user mapping, and sync-policy
-overrides. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
+overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
+overrides. Unspecified mailbox fields inherit from the account policy, and
+account fields inherit from global defaults. `download_recent_days = 0` means
+all bodies; `content_retention_days = 0` disables age-based retention for that
+scope. `--health` reports the effective policy when `--accounts-file` is
+provided. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
 Configuration, persistence, namespace routing, local authentication, and
 failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment

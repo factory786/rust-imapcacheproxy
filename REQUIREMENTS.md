@@ -272,6 +272,11 @@ The system should support:
 
 The default policy should prioritize recent messages while retaining metadata for older messages.
 
+Download policy may be overridden per account and per mailbox. A per-mailbox
+override inherits unspecified fields from the account default. Setting
+`download_on_demand = false` disables upstream retrieval of uncached bodies;
+only proactively downloaded content is served.
+
 ### 3.5 Attachments
 
 Attachments should follow a configurable policy.
@@ -296,6 +301,10 @@ Possible policies include:
 - Exclude selected mailboxes from full-body synchronization.
 
 Eviction must never silently remove mailbox metadata or incorrectly mark a remotely existing message as deleted.
+
+Content retention may be overridden per account and per mailbox. A value of
+`0` disables age-based retention for that scope. The global storage limit
+remains global.
 
 The system must distinguish between an uncached message and a nonexistent message.
 
@@ -350,7 +359,7 @@ The default policy must:
 7. Continue synchronizing changes in the background.
 8. Preserve all downloaded messages unless the user configures a retention limit.
 
-The recent-message period must be configurable globally and, eventually, per mailbox.
+The recent-message period must be configurable globally, per account, and per mailbox.
 
 ### 4.2 Storage Limits
 
@@ -381,7 +390,7 @@ Requirements:
 7. Synchronization, status, and failures must be tracked per account.
 8. A failure in one account must not stop other accounts or the local listener.
 9. Configuration validation must reject duplicate account names and incomplete account definitions.
-10. Advanced per-mailbox policy overrides beyond the initial account-level settings remain deferred to G94.
+10. Per-mailbox download and retention policy overrides are supported (G94).
 
 The configuration file should represent accounts as an array of tables. The following example is illustrative; the exact schema, including credential-reference syntax, is defined in `IMPLEMENTATION_PLAN.md`.
 

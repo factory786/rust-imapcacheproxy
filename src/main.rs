@@ -6,16 +6,16 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{
-    load_accounts_file, AccountConfig, Config, RetentionConfig, SecurityMode, SyncPolicyConfig,
-    UpstreamConfig,
+    load_accounts_file, AccountConfig, Config, PolicyRegistry, RetentionConfig, SecurityMode,
+    SyncPolicyConfig, UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
 use imapcacheproxy::storage::{
-    evict_content, measure_storage, recover_storage, FilesystemMessageStore, MessageStore,
-    RetentionPolicy,
+    evict_content_with_policies, measure_storage, recover_storage, FilesystemMessageStore,
+    MessageStore, RetentionPolicy,
 };
 use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
@@ -159,6 +159,7 @@ impl Cli {
                 backoff: Duration::from_secs(self.backoff_seconds),
                 local_users: self.local_user,
                 sync_policy: SyncPolicyConfig::default(),
+                ..AccountConfig::default()
             }]
         };
 
@@ -308,7 +309,64 @@ async fn start_sync_scheduler(
     Ok(Some(SyncSchedulerRuntime { handle, shutdown }))
 }
 
-async fn print_health(database_path: PathBuf, storage_path: PathBuf) -> Result<()> {
+async fn log_policies(
+    database: &Database,
+    accounts: &[imapcacheproxy::database::entities::account::Model],
+    policies: &PolicyRegistry,
+) -> Result<()> {
+    for account in accounts {
+        let id = AccountId::new(account.id as u64);
+        let policy = policies.account_policy(id);
+        log::info!(
+            "account {} policy: download window {:?}, on demand {}, content retention {:?}",
+            account.local_name,
+            policy.download_window_days(),
+            policy.download_on_demand,
+            policy.content_retention_days()
+        );
+        let known = database
+            .list_mailboxes(id)
+            .await
+            .context("failed to load mailboxes for policy reporting")?;
+        for (name, mailbox_policy) in policies.configured_mailboxes(id) {
+            if !known
+                .iter()
+                .any(|mailbox| mailbox.remote_name.eq_ignore_ascii_case(&name))
+                && !known.is_empty()
+            {
+                log::warn!(
+                    "mailbox policy for {} in account {} does not match a known mailbox yet",
+                    name,
+                    account.local_name
+                );
+            }
+            log::info!(
+                "mailbox {} in account {} policy: download window {:?}, on demand {}, content retention {:?}",
+                name,
+                account.local_name,
+                mailbox_policy.download_window_days(),
+                mailbox_policy.download_on_demand,
+                mailbox_policy.content_retention_days()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_json::Value {
+    serde_json::json!({
+        "download_recent_days": policy.download_window_days(),
+        "download_on_demand": policy.download_on_demand,
+        "content_retention_days": policy.content_retention_days(),
+    })
+}
+
+async fn print_health(
+    database_path: PathBuf,
+    storage_path: PathBuf,
+    accounts_file: Option<PathBuf>,
+    global_retention_days: Option<u64>,
+) -> Result<()> {
     if let Some(parent) = database_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -338,10 +396,48 @@ async fn print_health(database_path: PathBuf, storage_path: PathBuf) -> Result<(
     let usage = measure_storage(&store, &database, &database)
         .await
         .context("storage usage measurement failed")?;
+    let stored_accounts = database
+        .list_accounts()
+        .await
+        .context("failed to load accounts for policy reporting")?;
+    let account_ids: Vec<(String, AccountId)> = stored_accounts
+        .iter()
+        .map(|account| (account.name.clone(), account.id))
+        .collect();
+    let policy_configs = match accounts_file {
+        Some(path) => load_accounts_file(&path)?,
+        None => Vec::new(),
+    };
+    let policies = PolicyRegistry::from_account_configs(
+        &policy_configs,
+        &account_ids,
+        global_retention_days
+            .filter(|days| *days > 0)
+            .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
+    )
+    .context("invalid mailbox policy configuration")?;
     let accounts = report
         .accounts
         .iter()
         .map(|account| {
+            let stored = stored_accounts
+                .iter()
+                .find(|stored| stored.name == account.name);
+            let policy = stored.map(|stored| policies.account_policy(stored.id));
+            let mailbox_policies = stored
+                .map(|stored| {
+                    policies
+                        .configured_mailboxes(stored.id)
+                        .into_iter()
+                        .map(|(name, policy)| {
+                            serde_json::json!({
+                                "name": name,
+                                "policy": policy_json(policy),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             serde_json::json!({
                 "name": account.name,
                 "status": format!("{:?}", account.status),
@@ -353,6 +449,8 @@ async fn print_health(database_path: PathBuf, storage_path: PathBuf) -> Result<(
                 "cached_messages": account.cached_messages,
                 "pending_downloads": account.pending_downloads,
                 "pending_operations": account.pending_operations,
+                "policy": policy.map(policy_json),
+                "mailbox_policies": mailbox_policies,
             })
         })
         .collect::<Vec<_>>();
@@ -386,7 +484,13 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     if cli.health {
-        return print_health(cli.database_path.clone(), cli.storage_path.clone()).await;
+        return print_health(
+            cli.database_path.clone(),
+            cli.storage_path.clone(),
+            cli.accounts_file.clone(),
+            cli.content_retention_days,
+        )
+        .await;
     }
     let config = cli.into_config().context("invalid configuration")?;
     config.validate().context("invalid configuration")?;
@@ -418,6 +522,24 @@ async fn main() -> Result<()> {
         .sync_accounts(&config.accounts)
         .await
         .context("failed to persist upstream accounts")?;
+    let account_ids: Vec<(String, AccountId)> = accounts
+        .iter()
+        .map(|account| {
+            (
+                account.local_name.clone(),
+                AccountId::new(account.id as u64),
+            )
+        })
+        .collect();
+    let policies = Arc::new(
+        PolicyRegistry::from_account_configs(
+            &config.accounts,
+            &account_ids,
+            config.retention.content_retention,
+        )
+        .context("invalid mailbox policy configuration")?,
+    );
+    log_policies(&database, &accounts, &policies).await?;
 
     let store = FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
@@ -432,7 +554,7 @@ async fn main() -> Result<()> {
         content_retention: config.retention.content_retention,
         storage_limit_bytes: config.retention.storage_limit_bytes,
     };
-    let eviction = evict_content(&store, &database, &policy)
+    let eviction = evict_content_with_policies(&store, &database, &policy, &policies)
         .await
         .context("storage eviction failed")?;
     let usage = measure_storage(&store, &database, &database)
@@ -482,7 +604,8 @@ async fn main() -> Result<()> {
 
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
-    let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store));
+    let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
+        .with_policies(Arc::clone(&policies));
     match TlsConnectorFactory::from_system(None) {
         Ok(tls) => {
             service = service.with_content_source(Arc::new(LazyContentSource {

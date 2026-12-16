@@ -3,8 +3,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
+use crate::config::PolicyRegistry;
 use crate::error::Result;
-use crate::mailbox::MessageId;
+use crate::mailbox::{AccountId, MessageId};
 
 use super::{MessageStore, StorageReference};
 
@@ -19,6 +20,8 @@ pub struct RetentionPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvictionCandidate {
     pub id: MessageId,
+    pub account: AccountId,
+    pub mailbox: String,
     pub storage_reference: StorageReference,
     pub size: u64,
     pub last_access_at: Option<i64>,
@@ -48,23 +51,59 @@ pub async fn evict_content(
     if policy.content_retention.is_none() && policy.storage_limit_bytes.is_none() {
         return Ok(EvictionReport::default());
     }
+    evict_candidates(store, index, policy.storage_limit_bytes, |_| {
+        policy.content_retention
+    })
+    .await
+}
 
+/// Evict complete content using the effective policy for each mailbox.
+///
+/// The global storage limit remains global and may evict content from a
+/// mailbox whose age-based retention is disabled.
+pub async fn evict_content_with_policies(
+    store: &dyn MessageStore,
+    index: &dyn EvictionIndex,
+    global: &RetentionPolicy,
+    policies: &PolicyRegistry,
+) -> Result<EvictionReport> {
+    if !policies.has_retention() && global.storage_limit_bytes.is_none() {
+        return Ok(EvictionReport::default());
+    }
+    evict_candidates(store, index, global.storage_limit_bytes, |candidate| {
+        policies
+            .policy_for(candidate.account, &candidate.mailbox)
+            .content_retention
+    })
+    .await
+}
+
+async fn evict_candidates<F>(
+    store: &dyn MessageStore,
+    index: &dyn EvictionIndex,
+    storage_limit_bytes: Option<u64>,
+    retention_for: F,
+) -> Result<EvictionReport>
+where
+    F: Fn(&EvictionCandidate) -> Option<Duration>,
+{
     let candidates = index.eviction_candidates().await?;
     let now = now_epoch();
     let mut selected: Vec<&EvictionCandidate> = Vec::new();
     let mut selected_ids = HashSet::new();
 
-    if let Some(retention) = policy.content_retention {
+    for candidate in &candidates {
+        let Some(retention) = retention_for(candidate) else {
+            continue;
+        };
         let cutoff = now.saturating_sub(i64::try_from(retention.as_secs()).unwrap_or(i64::MAX));
-        for candidate in &candidates {
-            let last_access = candidate.last_access_at.unwrap_or(candidate.created_at);
-            if last_access <= cutoff && selected_ids.insert(candidate.id) {
-                selected.push(candidate);
-            }
+        let last_access = candidate.last_access_at.unwrap_or(candidate.created_at);
+        if last_access <= cutoff && selected_ids.insert(candidate.id) {
+            selected.push(candidate);
         }
     }
 
-    if let Some(limit) = policy.storage_limit_bytes {
+    if let Some(limit) = storage_limit_bytes {
         let mut total: u64 = candidates.iter().map(|candidate| candidate.size).sum();
         for candidate in &selected {
             total = total.saturating_sub(candidate.size);
@@ -109,9 +148,14 @@ mod tests {
 
     use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 
+    use crate::config::{
+        AccountConfig, MailboxPolicyConfig, PolicyRegistry, SecurityMode, UpstreamConfig,
+    };
     use crate::database::entities::{account, mailbox, message};
     use crate::database::{Database, DatabaseConfig};
-    use crate::storage::recovery::{COMPLETE_CONTENT_STATE, METADATA_ONLY_CONTENT_STATE};
+    use crate::storage::recovery::{
+        COMPLETE_CONTENT_STATE, CONTENT_EVICTED_STATE, METADATA_ONLY_CONTENT_STATE,
+    };
     use crate::storage::FilesystemMessageStore;
 
     use super::*;
@@ -209,6 +253,133 @@ mod tests {
         .insert(database.connection())
         .await
         .unwrap()
+    }
+
+    async fn insert_policy_message(
+        database: &Database,
+        account_id: i64,
+        mailbox_name: &str,
+        uid: i64,
+        size: i64,
+        last_access_at: Option<i64>,
+    ) -> message::Model {
+        let mailbox = mailbox::ActiveModel {
+            account_id: Set(account_id),
+            remote_name: Set(mailbox_name.to_string()),
+            attributes: Set("[]".to_string()),
+            uidvalidity: Set(Some(1)),
+            uidnext: Set(Some(1)),
+            highest_modseq: Set(None),
+            last_sync_at: Set(None),
+            sync_status: Set("never_synced".to_string()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            ..Default::default()
+        }
+        .insert(database.connection())
+        .await
+        .unwrap();
+        message::ActiveModel {
+            mailbox_id: Set(mailbox.id),
+            uidvalidity: Set(1),
+            uid: Set(uid),
+            message_id: Set(None),
+            internal_date: Set(None),
+            size: Set(size),
+            flags: Set("[]".to_string()),
+            envelope: Set(None),
+            headers: Set(None),
+            mime_structure: Set(None),
+            content_state: Set(COMPLETE_CONTENT_STATE.to_string()),
+            storage_reference: Set(Some(format!("{uid}.eml"))),
+            last_sync_at: Set(None),
+            last_access_at: Set(last_access_at),
+            created_at: Set(0),
+            updated_at: Set(0),
+            ..Default::default()
+        }
+        .insert(database.connection())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn per_mailbox_retention_can_disable_eviction() {
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account::ActiveModel {
+            local_name: Set("work".to_string()),
+            upstream_host: Set("imap.example.com".to_string()),
+            upstream_port: Set(993),
+            username: Set("user@example.com".to_string()),
+            auth_reference: Set("work-credentials".to_string()),
+            tls_mode: Set("implicit".to_string()),
+            tls_server_name: Set(None),
+            allow_plaintext: Set(false),
+            status: Set("unknown".to_string()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            ..Default::default()
+        }
+        .insert(database.connection())
+        .await
+        .unwrap();
+        let inbox = insert_policy_message(&database, account.id, "INBOX", 1, 10, Some(0)).await;
+        let archive = insert_policy_message(&database, account.id, "Archive", 2, 10, Some(0)).await;
+        let store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
+        store
+            .store(MessageId::new(inbox.id as u64), b"0123456789")
+            .unwrap();
+        store
+            .store(MessageId::new(archive.id as u64), b"0123456789")
+            .unwrap();
+
+        let mut account_config = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.com".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "user@example.com".to_string(),
+            },
+            auth_reference: "work-credentials".to_string(),
+            ..AccountConfig::default()
+        };
+        account_config.retention.content_retention_days = Some(1);
+        account_config.mailbox_policies = vec![MailboxPolicyConfig {
+            name: "Archive".to_string(),
+            content_retention_days: Some(0),
+            ..Default::default()
+        }];
+        let registry = PolicyRegistry::from_account_configs(
+            &[account_config],
+            &[(
+                "work".to_string(),
+                crate::mailbox::AccountId::new(account.id as u64),
+            )],
+            None,
+        )
+        .unwrap();
+
+        let report =
+            evict_content_with_policies(&store, &database, &RetentionPolicy::default(), &registry)
+                .await
+                .unwrap();
+
+        assert_eq!(report.evicted_messages, 1);
+        let inbox_row = message::Entity::find_by_id(inbox.id)
+            .one(database.connection())
+            .await
+            .unwrap()
+            .unwrap();
+        let archive_row = message::Entity::find_by_id(archive.id)
+            .one(database.connection())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inbox_row.content_state, CONTENT_EVICTED_STATE);
+        assert_eq!(archive_row.content_state, COMPLETE_CONTENT_STATE);
+        database.close().await.unwrap();
     }
 
     #[tokio::test]

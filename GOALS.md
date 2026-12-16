@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, and large-message streaming implemented through G98 and G78
+**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, and per-mailbox policies implemented through G98, G78, and G94
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -58,7 +58,7 @@ _Last updated: 2026-12-16._
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
 | 6. Synchronization engine | 9 | 0 | 0 | 0 |
-| 7. Caching and download policy | 6 | 1 | 0 | 0 |
+| 7. Caching and download policy | 7 | 0 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-16._
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 6 |
-| **Total** | **79** | **12** | **4** | **6** |
+| **Total** | **80** | **11** | **3** | **6** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2452,9 +2452,9 @@ Future goal.
 
 This goal must be implemented after the core IMAP caching functionality is stable.
 
-### G94 — Implement advanced mailbox policies ⬜
+### G94 — Implement advanced mailbox policies ✅
 
-Planned for Milestone 15.
+**Status:** Achieved (2026-12-16).
 
 **Requirements:**
 - Per-mailbox download policies.
@@ -2462,7 +2462,68 @@ Planned for Milestone 15.
 - Policy inheritance and overrides.
 - Policy validation and reporting.
 
-Multiple upstream accounts are required by G97. This goal covers additional per-mailbox policy controls beyond the initial account-level settings.
+Multiple upstream accounts are required by G97. This goal covers additional
+per-mailbox policy controls beyond the initial account-level settings.
+
+**Acceptance criteria:**
+- A mailbox policy override can be configured per account and mailbox.
+- Policy is validated at startup.
+- Unspecified fields inherit from account and global defaults.
+- Effective policy controls proactive download, on-demand download, and
+  age-based retention.
+- Effective policy is reported through startup logs and `--health`.
+- The full validation suite passes.
+
+**Implementation details:**
+- `src/config/policy.rs` — `PolicyRegistry` and `EffectiveMailboxPolicy`.
+  Resolves global, account, and mailbox layers. Normalizes `INBOX`
+  case-insensitively and matches all other mailbox names exactly.
+- `src/config/settings.rs` — `AccountRetentionConfig`,
+  `MailboxPolicyConfig`, and validation for empty or duplicate mailbox policy
+  names.
+- `src/config/accounts_file.rs` — TOML `[accounts.retention]` and
+  `[[accounts.mailboxes]]` parsing; `download_on_demand` is optional at the
+  account layer and defaults to `true`.
+- `src/service.rs` — `MailboxService` owns the registry; on-demand retrieval is
+  skipped when the effective policy disables it.
+- `src/upstream/sync.rs` — proactive body download uses the effective mailbox
+  policy instead of a single account-wide window.
+- `src/storage/eviction.rs` and `src/database/eviction.rs` — eviction candidates
+  carry account and mailbox identity; `evict_content_with_policies` applies
+  effective age retention per mailbox. The global storage limit remains global.
+- `src/main.rs` — builds the registry after account persistence, logs effective
+  policy, uses policy-aware eviction, and includes effective account and
+  mailbox policy in `--health` when `--accounts-file` is provided.
+
+**Semantics:**
+- `download_recent_days = 0` means all messages.
+- `content_retention_days = 0` disables age-based retention for that scope.
+- A mailbox field set to `null` or omitted inherits the account policy.
+- Global storage limits may still evict content from a mailbox whose
+  age-based retention is disabled.
+
+**Tests added:**
+- `config::policy::tests::mailbox_overrides_inherit_and_disable_retention`
+- `config::policy::tests::zero_download_window_means_all_messages`
+- `config::policy::tests::duplicate_mailbox_overrides_are_rejected`
+- `config::accounts_file::tests::loads_mailbox_policies_and_retention`
+- `config::settings::tests::duplicate_mailbox_policies_are_rejected`
+- `config::settings::tests::zero_download_window_means_all_bodies`
+- `service::tests::on_demand_disabled_does_not_fetch_uncached_content`
+- `upstream::sync::tests::mailbox_policy_controls_proactive_body_downloads`
+- `storage::eviction::tests::per_mailbox_retention_can_disable_eviction`
+
+**Validation:**
+- `cargo fmt --check` — passed.
+- `cargo check` — passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` — passed.
+- `cargo test` — 222 library tests passed; 4 codec tests passed; 16 integration
+  tests passed; 1 real-client test ignored by design; 0 failures.
+- Manual `--health` check with a persisted account reported account policy
+  `30 days / on demand / 90-day retention` and mailbox `INBOX` override
+  `7 days / no on-demand / retention disabled`.
+
+**Commit:** `1791bf6` on `feature/G94-mailbox-policies`.
 
 ### G99 — Add a custom IMAP synchronization-extension adapter ⬜
 
