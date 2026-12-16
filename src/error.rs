@@ -15,6 +15,8 @@ pub enum Error {
     NotFound(String),
     /// The record exists but the requested content is not available locally.
     Unavailable(String),
+    /// A queued modification conflicts with current upstream state.
+    Conflict(String),
     /// A persistent storage operation failed.
     Storage(String),
     /// A metadata database operation failed.
@@ -38,6 +40,7 @@ impl fmt::Display for Error {
             Error::InvalidData(message) => write!(f, "invalid data: {message}"),
             Error::NotFound(message) => write!(f, "not found: {message}"),
             Error::Unavailable(message) => write!(f, "unavailable: {message}"),
+            Error::Conflict(message) => write!(f, "conflict: {message}"),
             Error::Storage(message) => write!(f, "storage error: {message}"),
             Error::Database(message) => write!(f, "database error: {message}"),
             Error::Network(message) => write!(f, "network error: {message}"),

@@ -29,11 +29,15 @@ pub struct ImapOperationApplier<'a>(pub &'a mut ImapUpstream);
 #[async_trait]
 impl OperationApplier for ImapOperationApplier<'_> {
     async fn select(&mut self, mailbox: &str) -> Result<()> {
-        self.0.select_mailbox_read_write(mailbox).await.map(|_| ())
+        self.0
+            .select_mailbox_read_write(mailbox)
+            .await
+            .map(|_| ())
+            .map_err(operation_error)
     }
 
     async fn fetch_flags(&mut self, uids: &[u32]) -> Result<Vec<RemoteFlagUpdate>> {
-        self.0.fetch_flags(uids).await
+        self.0.fetch_flags(uids).await.map_err(operation_error)
     }
 
     async fn store_flags(
@@ -42,15 +46,37 @@ impl OperationApplier for ImapOperationApplier<'_> {
         mode: FlagUpdateMode,
         flags: &Flags,
     ) -> Result<()> {
-        self.0.store_flags(uids, mode, flags).await
+        self.0
+            .store_flags(uids, mode, flags)
+            .await
+            .map_err(operation_error)
     }
 
     async fn copy(&mut self, uids: &[u32], destination: &str) -> Result<()> {
-        self.0.copy_messages(uids, destination).await
+        self.0
+            .copy_messages(uids, destination)
+            .await
+            .map_err(operation_error)
     }
 
     async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
-        self.0.expunge_messages(Some(uids)).await
+        self.0
+            .expunge_messages(Some(uids))
+            .await
+            .map_err(operation_error)
+    }
+}
+
+/// An upstream command rejection cannot succeed by retrying the same operation.
+fn operation_error(error: Error) -> Error {
+    match error {
+        Error::Protocol(message)
+            if message.starts_with("upstream rejected the command")
+                || message.starts_with("upstream rejected an append operation") =>
+        {
+            Error::Conflict(message)
+        }
+        other => other,
     }
 }
 
@@ -174,7 +200,7 @@ async fn handle_replay_error(
 ) -> Result<()> {
     let message = error.to_string();
     match error {
-        Error::Unavailable(_) => {
+        Error::Conflict(_) | Error::Unavailable(_) | Error::NotFound(_) => {
             database
                 .conflict_mailbox_operation(operation.id, &message)
                 .await?;
@@ -488,5 +514,76 @@ mod tests {
         assert_eq!(applier.expunged, vec![vec![7]]);
         assert_eq!(applier.stored.len(), 1);
         assert!(applier.stored[0].2.deleted);
+    }
+    #[tokio::test]
+    async fn upstream_rejection_becomes_a_persistent_conflict() {
+        let (database, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "copy",
+                &json!({"uids": [2], "destination": "Archive"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        applier.failures.lock().unwrap().push_back(Error::Conflict(
+            "upstream rejected the command: destination does not exist".to_string(),
+        ));
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(report.retried, 0);
+        assert!(database
+            .pending_mailbox_operations(account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_upstream_message_becomes_a_conflict() {
+        let (database, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "set_flags",
+                &json!({
+                    "uid": 9,
+                    "mode": "add",
+                    "flags": {"seen": true, "keywords": []},
+                    "base_flags": {"seen": false, "keywords": []},
+                }),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&database, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(report.retried, 0);
+        assert!(applier.stored.is_empty());
+    }
+
+    #[test]
+    fn protocol_rejections_are_mapped_to_conflicts() {
+        let error = operation_error(Error::Protocol(
+            "upstream rejected the command: no such mailbox".to_string(),
+        ));
+        assert!(matches!(error, Error::Conflict(_)));
+
+        let error = operation_error(Error::Protocol(
+            "invalid upstream response: truncated".to_string(),
+        ));
+        assert!(matches!(error, Error::Protocol(_)));
+
+        let error = operation_error(Error::Network("offline".to_string()));
+        assert!(matches!(error, Error::Network(_)));
     }
 }

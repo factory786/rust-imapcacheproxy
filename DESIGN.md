@@ -642,12 +642,15 @@ performs the local change and queues the upstream operation in one request.
 synchronization.
 
 State transitions are `pending -> in_progress -> completed`, with `retry` for
-transient network or protocol failures, `failed` for permanent validation or
-configuration failures, and `conflict` when upstream flags no longer match the
-base flags recorded by a local flag edit. Flag conflicts are persistent and are
-resolved by treating upstream flags as authoritative on the next successful
-synchronization. Pending flag edits suppress upstream flag overwrites so the
-local change is not silently discarded before replay.
+transient network, TLS, authentication, storage, database, or malformed-response
+failures, `failed` for permanent local validation or configuration failures, and
+`conflict` when upstream state no longer matches the operation's base state.
+Conflicts include changed flags, a missing upstream message, a missing mailbox,
+and an upstream command rejection for a copy, move, expunge, or flag update.
+Conflicts are persistent and are resolved by treating upstream state as
+authoritative on the next successful synchronization. Pending flag edits
+suppress upstream flag overwrites so the local change is not silently discarded
+before replay. No automatic overwrite occurs.
 
 Copy and move operations use provisional local destination UIDs until the next
 upstream synchronization replaces them with server-assigned UIDs.

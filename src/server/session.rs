@@ -204,6 +204,7 @@ impl Session {
         let response = match error {
             Error::NotFound(message) => format!("{tag} NO [NONEXISTENT] {message}"),
             Error::Unavailable(message) => format!("{tag} NO [UNAVAILABLE] {message}"),
+            Error::Conflict(message) => format!("{tag} NO [CONFLICT] {message}"),
             Error::Unsupported(message) => format!("{tag} BAD [UNSUPPORTED] {message}"),
             Error::InvalidData(message) | Error::Protocol(message) => {
                 format!("{tag} BAD {message}")

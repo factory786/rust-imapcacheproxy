@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   startup recovery and IMAP SEARCH completeness reporting.
 - Background synchronization scheduler with lifecycle-managed shutdown.
 - Offline flag changes, copy, move, and expunge backed by a persistent
-  operation queue, upstream replay, retry states, and flag conflict detection.
+  operation queue, upstream replay, retry states, and conflict detection for
+  changed flags, missing messages, missing mailboxes, and rejected commands.
 - Graceful listener and scheduler shutdown with database close on Ctrl-C.
 - Per-account health and synchronization status reporting, including a JSON
   `--health` CLI mode and storage usage.
