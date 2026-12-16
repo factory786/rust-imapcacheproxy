@@ -115,6 +115,64 @@ impl Fixture {
             .unwrap()
     }
 
+    pub async fn add_header_only_message(
+        &self,
+        mailbox: &Mailbox,
+        uid: u32,
+        subject: &str,
+        headers: &str,
+        flags: Flags,
+    ) -> Message {
+        self.database
+            .upsert_message_metadata(
+                mailbox,
+                &RemoteMessageMetadata {
+                    uid,
+                    flags,
+                    internal_date: Some(1_797_292_800 + i64::from(uid)),
+                    size: headers.len() as u64,
+                    envelope: Some(Envelope {
+                        subject: Some(subject.to_string()),
+                        from: vec!["Alice <alice@example.com>".to_string()],
+                        ..Envelope::default()
+                    }),
+                    headers: Some(headers.to_string()),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    pub async fn add_envelope_only_message(
+        &self,
+        mailbox: &Mailbox,
+        uid: u32,
+        subject: &str,
+        flags: Flags,
+    ) -> Message {
+        self.database
+            .upsert_message_metadata(
+                mailbox,
+                &RemoteMessageMetadata {
+                    uid,
+                    flags,
+                    internal_date: Some(1_797_292_800 + i64::from(uid)),
+                    size: 128,
+                    envelope: Some(Envelope {
+                        subject: Some(subject.to_string()),
+                        from: vec!["Alice <alice@example.com>".to_string()],
+                        to: vec!["Bob <bob@example.com>".to_string()],
+                        ..Envelope::default()
+                    }),
+                    headers: None,
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
     pub async fn add_message(
         &self,
         mailbox: &Mailbox,

@@ -25,8 +25,10 @@ runtime scheduler drives periodic upstream synchronization when credentials
 are available; without credentials the listener runs in cache-only mode. Lazy
 server-side content retrieval and APPEND remain incomplete. `CREATE` is
 supported as a local-only mailbox for client compatibility; local-only
-mailboxes are visible to clients but are not synchronized upstream. Deletion
-and renaming remain unsupported, and must be performed upstream.
+mailboxes are visible to clients but are not synchronized upstream. Header
+sections are served from cached metadata, and are synthesized from the stored
+envelope when raw headers are unavailable. Deletion and renaming remain
+unsupported, and must be performed upstream.
 
 The M1-service contract is transport-neutral. The current implementation is an
 in-process typed Rust API. Future adapters for a custom IMAP synchronization
