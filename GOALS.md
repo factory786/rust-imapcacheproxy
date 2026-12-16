@@ -2523,7 +2523,7 @@ per-mailbox policy controls beyond the initial account-level settings.
   `30 days / on demand / 90-day retention` and mailbox `INBOX` override
   `7 days / no on-demand / retention disabled`.
 
-**Commit:** `1791bf6` on `feature/G94-mailbox-policies`.
+**Commit:** `1791bf6` on `feature/G94-mailbox-policies`; merged as `9ad2e3a`.
 
 ### G99 — Add a custom IMAP synchronization-extension adapter ⬜
 

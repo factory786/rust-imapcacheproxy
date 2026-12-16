@@ -1299,8 +1299,8 @@ applied to download and retention decisions, and reported through diagnostics.
 The full validation suite passes.
 
 **Status:** Complete. G94 is achieved. Implemented on
-`feature/G94-mailbox-policies` and merged into `agent/master`. See §16.2 for the
-decision record and `GOALS.md` G94 for evidence.
+`feature/G94-mailbox-policies` and merged into `agent/master` as `9ad2e3a`. See
+§16.2 for the decision record and `GOALS.md` G94 for evidence.
 
 ## Milestone 16 — Custom IMAP Synchronization Extension
 
@@ -1500,7 +1500,7 @@ performed before the correction; Milestone 14 evidence is preserved on
   account is required.
 - **Outcome:** G94 achieved. Final validation passed: 222 library tests, 4 codec
   tests, 16 integration tests, and 1 ignored real-client test. Implementation
-  commit: `1791bf6` on `feature/G94-mailbox-policies`.
+  commit: `1791bf6` on `feature/G94-mailbox-policies`, merged as `9ad2e3a`.
 
 ### 2026-12-16 — Milestones 15–18 — Promotion for Bulk Milestone Stack Mode
 
