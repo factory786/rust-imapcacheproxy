@@ -491,7 +491,7 @@ Expose the front-facing IMAP server using configurable bind address and port.
 - Commit: 7c81e5b.
 
 
-### G12 — Validate server protocol behaviour 🟡
+### G12 — Validate server protocol behaviour ✅
 
 Verify that the selected server and adapter preserve correct IMAP semantics.
 
@@ -520,10 +520,20 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
   partial FETCH, IDLE continuation, and only `IMAP4rev1 IDLE` advertised.
 - Sequence numbers are derived from sorted UIDs; UID identity is preserved
   within the selected UIDVALIDITY.
-- Limitation: incoming command literals are not accepted yet. The command
-  reader is line-based and rejects `{n}` arguments; outgoing literals are
-  supported. This is why G12 remains partial.
-- Commit: 7c81e5b.
+- Incoming command literals are accepted for synchronizing (`{n}`) and
+  non-synchronizing (`{n+}`) forms, including multiple literals in one command.
+  Literals are read by declared octet count, decoded as UTF-8 for text
+  arguments, and reconstructed before command dispatch. APPEND content remains
+  raw bytes.
+- Invalid UTF-8 literals and literals above the configured limit return a
+  tagged error without terminating the session.
+- Tests: `command_literals_are_accepted_for_text_arguments` and
+  `invalid_and_oversized_command_literals_keep_the_session_usable` in
+  `tests/imap_integration.rs`.
+- Validation: `cargo fmt --check`, `cargo check`, and `cargo test` passed; 225
+  library tests, 18 integration tests, 4 codec tests, 3 sync-adapter tests, and
+  3 RPC-adapter tests passed; 1 real-client test ignored by design.
+- Commit: pending on `feature/G12-command-literals`.
 
 
 ---

@@ -50,7 +50,7 @@ scheduling.
 | Retention and eviction | ✅ Implemented (global, account, and per-mailbox age retention; global storage limit; metadata preserved) |
 | Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, local-user authorization, failure-isolated synchronization; status transitions and connection limits pending) |
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
-| IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, incoming APPEND literals, UID operations, partial FETCH, IDLE) |
+| IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, incoming command literals including multiple literals, UID operations, partial FETCH, IDLE) |
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
