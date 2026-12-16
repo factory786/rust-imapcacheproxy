@@ -533,7 +533,7 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 - Validation: `cargo fmt --check`, `cargo check`, and `cargo test` passed; 225
   library tests, 18 integration tests, 4 codec tests, 3 sync-adapter tests, and
   3 RPC-adapter tests passed; 1 real-client test ignored by design.
-- Commit: pending on `feature/G12-command-literals`.
+- Commit: `eb592d4` on `feature/G12-command-literals`.
 
 
 ---
