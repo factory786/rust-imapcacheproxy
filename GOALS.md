@@ -571,7 +571,7 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 
 # 3. Core mailbox and data models
 
-### G13 — Implement account model 🟡
+### G13 — Implement account model ✅
 
 Represent upstream accounts independently.
 
@@ -594,9 +594,19 @@ Represent upstream accounts independently.
 - `TlsConfig::validate` rejects blank or whitespace server names and plaintext mode without `allow_plaintext`.
 - `Account::new`/`Account::validate` reject empty names, hosts, and usernames, zero ports, and invalid TLS settings.
 - Tests: `auth_reference_rejects_empty_or_control_values`, `tls_config_rejects_plaintext_without_opt_in`, `tls_config_rejects_blank_server_name`, `account_status_defaults_to_unknown`, `account_new_validates_connection_fields`.
-- The model supports multiple account instances; multi-account configuration and persistence are provided by G97 (runtime synchronization remains pending).
-- Persistence and runtime account-status transitions remain pending (Milestone 3).
-- Commit: `f6609bb` (merge of `feature/G13-account-model`).
+- The model supports multiple account instances; multi-account configuration and persistence are provided by G97.
+- `src/database/accounts.rs` persists account identity, connection settings,
+  credential references, TLS settings, connection limits, backoff, and status.
+- Runtime status transitions are persisted by the scheduler: `Active` after a
+  successful synchronization, `AuthenticationFailed` for authentication
+  errors, `Unreachable` for network or TLS errors, and `Unknown` otherwise.
+- Account identifiers are local database IDs, independent of upstream
+  usernames, and mailbox names are account-scoped.
+- Tests: account model validation tests, `sync_accounts_inserts_and_updates_without_duplicates`,
+  and `runtime_settings_and_status_are_persisted`.
+- Remaining: none.
+- Commit: `f6609bb` (initial model); `81ea4a7` (merge of G97 persistence and
+  runtime status).
 
 ### G14 — Implement mailbox model 🟡
 
@@ -2831,6 +2841,12 @@ does.
 
 This goal is deferred because `async-imap` 0.12 does not expose QRESYNC response
 data. G36 remains partial until this goal is achieved.
+
+**Audit (2026-12-15):** still deferred. `async-imap` 0.12 offers only
+`SELECT`/`SELECT (CONDSTORE)`; it has no QRESYNC parameter API. `imap-proto`
+parses `VANISHED`, but `async-imap` routes it to
+`UnsolicitedResponse::Other` rather than exposing it through mailbox selection
+or UID FETCH results. The existing UID/CONDSTORE fallback remains in use.
 
 ---
 
