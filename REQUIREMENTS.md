@@ -331,6 +331,8 @@ The following values are initial proposed defaults. They should be adjustable wi
 | Local metadata retention | Indefinite | Preserve known message metadata |
 | Local message retention | Indefinite | Do not evict downloaded messages by default |
 | Maximum simultaneous upstream connections | 3 | Limit upstream resource usage |
+| Maximum buffered FETCH section | 64 MiB | Bound MIME-part and filtered-header extraction |
+| Maximum concurrent FETCH commands | 8 | Bound local client FETCH concurrency |
 | Offline operation | Enabled | Serve locally available content |
 | Automatic reconnect | Enabled | Resume synchronization |
 | Local search index | Enabled | Index available message content |
@@ -612,6 +614,8 @@ The implementation must enforce a single mailbox-data ownership boundary:
 - The M1-service contract must be transport-neutral. It must use owned request and response types, not database entities or message-store handles.
 - Contract operations must be versioned, idempotent for mutations, and usable through batch and streaming forms.
 - Future transports must be adapters over the same contract: a custom IMAP synchronization extension, a dedicated internal RPC or Unix socket, and a durable event log or outbox.
+- Every adapter must implement the G98 contract and must not access mailbox tables or message files.
+- Every adapter requires an external synchronizer that owns upstream connections and scheduling. The external synchronizer is not part of M1-service.
 - A custom synchronization extension must not be enabled on the public client listener by default.
 - An event-log adapter must define per-mailbox ordering, at-least-once delivery, duplicate suppression, replay, and checkpoints.
 - Adapters must not implement mailbox policy or bypass M1-service ownership.
@@ -649,7 +653,9 @@ The system must:
 - Avoid duplicate message downloads.
 - Avoid unbounded memory usage.
 - Support large messages and attachments.
-- Stream large message content where practical.
+- Stream full-message, header, and body sections where practical.
+- Bound MIME-part and filtered-header extraction with an explicit size limit.
+- Bound concurrent FETCH commands with an explicit concurrency limit.
 - Keep local cache-hit responses independent of upstream latency.
 - Support graceful shutdown and recovery.
 

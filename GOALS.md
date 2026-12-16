@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization, caching, and front-facing IMAP server implemented through G57
+**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, and large-message streaming implemented through G98 and G78
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -63,11 +63,11 @@ _Last updated: 2026-12-16._
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
-| 12. Reliability and recovery | 5 | 1 | 0 | 0 |
+| 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **71** | **15** | **9** | **5** |
+| **Total** | **72** | **14** | **9** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2009,15 +2009,52 @@ These goals follow the initial offline-read milestone. The architecture must acc
   synchronization uses the same database boundary.
 - Test: `server::tests::multiple_clients_have_independent_sessions`.
 
-### G78 — Implement memory and large-message management 🟡
+### G78 — Implement memory and large-message management ✅
 
-**Implementation evidence:**
-- Body downloads are processed sequentially per synchronization run, bounding
-  concurrent download work to one message.
-- Header, body, and byte-range reads use buffered file readers; MIME-part and
-  full-message reads currently load the stored message into memory.
-- Remaining work: stream full messages and MIME parts to the client without
-  whole-message buffering, and add an explicit size/concurrency limit.
+Keep FETCH memory bounded while supporting large messages.
+
+**Requirements:**
+- Stream full-message, header, and body sections from storage in chunks.
+- Apply partial FETCH offsets and lengths while streaming.
+- Bound sections that must be buffered, including MIME-part extraction and
+  filtered headers, with an explicit size limit.
+- Limit concurrent FETCH commands with an explicit concurrency limit.
+- Return a tagged `NO [LIMIT]` response instead of risking unbounded memory.
+
+**Implementation:**
+- `src/storage/mod.rs` defines `SectionStream` and `MessageStore::open_section`.
+  `FilesystemMessageStore` streams full, header, and body sections and reports
+  their exact lengths.
+- `src/service.rs` exposes `MailboxService::open_section` without leaking the
+  storage handle to the server.
+- `src/server/session.rs` writes each FETCH item directly to the client. Full,
+  header, and body sections stream in 64 KiB chunks. Partial FETCH skips and
+  limits the stream without collecting the message.
+- `max_fetch_bytes` bounds buffered MIME-part and filtered-header sections.
+  Oversized buffered sections close the FETCH response and return
+  `NO [LIMIT]`.
+- `max_concurrent_fetches` is enforced by a Tokio semaphore shared across
+  client sessions.
+- `src/config/settings.rs` defines defaults of 64 MiB and 8 concurrent FETCH
+  commands. `src/main.rs` exposes `--max-fetch-bytes` and
+  `--max-concurrent-fetches`.
+- MIME parts are still parsed with `mailparse`, which requires complete bytes.
+  That path is bounded by `max_fetch_bytes` rather than streamed.
+
+**Validation:**
+- `cargo fmt --check` passed.
+- `cargo check` passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 195 library tests, 4 IMAP codec smoke tests, and 1
+  ignored real-client test.
+- New tests: `storage::filesystem::tests::open_section_streams_full_headers_and_body`,
+  `config::settings::tests::fetch_limits_have_explicit_defaults`,
+  `config::settings::tests::zero_fetch_limits_are_rejected`, and
+  `server::tests::oversized_buffered_mime_part_returns_limit`.
+
+**Commit:** `9088a88`.
+
+**Status:** Achieved.
 
 ### G79 — Implement health and synchronization status reporting ✅
 
@@ -2228,6 +2265,11 @@ Future goal.
 Implement an adapter that exposes the M1-service contract through a dedicated
 internal IMAP listener and a custom capability such as `X-IMAPCACHE-SYNC`.
 
+This adapter is implemented on top of the G98 transport-neutral M1-service
+contract. It requires an external synchronizer process that owns upstream
+connections and scheduling and connects to the internal listener. The
+external synchronizer is not part of M1-service.
+
 **Requirements:**
 - Capability negotiation and versioning.
 - Separate authentication and authorization from client accounts.
@@ -2244,6 +2286,11 @@ Future goal.
 Implement a transport-neutral internal RPC or Unix-socket adapter for process or
 language separation.
 
+This adapter is implemented on top of the G98 transport-neutral M1-service
+contract. It requires an external synchronizer process that owns upstream
+connections and scheduling and connects to the RPC endpoint. The external
+synchronizer is not part of M1-service.
+
 **Requirements:**
 - Owned request and response types.
 - Version negotiation.
@@ -2258,6 +2305,11 @@ language separation.
 Future goal.
 
 Implement a durable event-log or outbox adapter for decoupled synchronization.
+
+This adapter is implemented on top of the G98 transport-neutral M1-service
+contract. It requires an external synchronizer worker that consumes and
+produces events and owns upstream connections and scheduling. The external
+synchronizer is not part of M1-service.
 
 **Requirements:**
 - Per-mailbox ordering.

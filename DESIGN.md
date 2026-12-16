@@ -281,6 +281,20 @@ reuse the client-facing IMAP port.
 These adapters are not implemented in G98. G98 defines the contract and the
 in-process implementation that later adapters must satisfy.
 
+Every adapter is an implementation of the G98 M1-service contract. An adapter
+translates transport framing, authentication, errors, and streaming; it does
+not own mailbox data and does not access the metadata database or message
+store.
+
+Each adapter also requires an **external synchronizer**. The external
+synchronizer owns upstream IMAP connections, synchronization policy, retries,
+and scheduling, and it drives the adapter. M1-service never connects upstream.
+The current in-process adapter uses S1 as its external synchronizer in the same
+process. G99 and G100 use a separate synchronizer process connected to the
+internal IMAP or RPC endpoint. G101 uses an external synchronizer worker that
+consumes and produces durable events. The external synchronizer is not part of
+M1-service.
+
 The backend must:
 
 - Enforce mailbox and message identity rules.
@@ -794,6 +808,26 @@ When a client requests content:
 7. If upstream is unavailable, return an appropriate IMAP response indicating that the requested content cannot currently be provided.
 
 The system must not report an uncached message as nonexistent.
+
+### Large-message and FETCH memory management
+
+FETCH must not require a whole-message buffer when the storage layer can stream
+the requested section.
+
+- Full-message, header, and body sections stream from storage in fixed-size
+  chunks.
+- Partial FETCH applies its offset and length to the stream before writing the
+  IMAP literal.
+- MIME-part extraction uses `mailparse`, which requires complete message bytes.
+  That path is bounded by `max_fetch_bytes`; an oversized buffered section
+  returns a tagged `NO [LIMIT]` response instead of risking unbounded memory.
+- `max_fetch_bytes` also bounds filtered-header sections.
+- `max_concurrent_fetches` bounds concurrent FETCH commands across client
+  sessions with a shared semaphore.
+- Metadata-only FETCH items do not load message content.
+
+The defaults are 64 MiB for `max_fetch_bytes` and 8 for
+`max_concurrent_fetches`. Both are configurable.
 
 ---
 

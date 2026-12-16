@@ -1250,9 +1250,10 @@ serves concurrent clients without corruption, reports health, has a tested
 backup and restore procedure, and all synchronization mailbox-data access goes
 through the typed M1-service API.
 
-**Status:** Partially met. G75, G76, G77, G79, and G80 are achieved. G78 remains
-`🟡 Partial` because full-message and MIME-part streaming and explicit memory
-limits are not complete. G98 is achieved; the service boundary is in place.
+**Status:** Complete. G75, G76, G77, G78, G79, G80, and G98 are achieved.
+Full-message, header, and body FETCH sections stream from storage. MIME-part
+and filtered-header paths are bounded by `max_fetch_bytes`, and concurrent
+FETCH commands are bounded by `max_concurrent_fetches`.
 
 ## Milestone 13 — Security
 
@@ -1294,15 +1295,41 @@ coverage evidence remain partial. See `GOALS.md` Area 14.
 **Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
 specific goal and records it as a new milestone.
 
-## Milestone 16 — M1-service Transport Adapters (Deferred)
+## Milestone 16 — Custom IMAP Synchronization Extension (Deferred)
 
-- Custom IMAP synchronization extension (G99).
-- Dedicated internal RPC or Unix socket (G100).
-- Durable event log or outbox (G101).
+- Implement G99 as an adapter over the G98 transport-neutral M1-service
+  contract.
+- Run an external synchronizer process that owns upstream connections and
+  scheduling and connects to the dedicated internal IMAP listener.
 
-**Status: ⏸️ Deferred.** These adapters must implement the same transport-neutral
-M1-service contract as the current in-process adapter. Do not implement until
-the operator promotes the milestone and records its decision entry.
+**Status: ⏸️ Deferred.** M1-service provides the adapter endpoint only. The
+external synchronizer is not part of M1-service and must not access mailbox
+tables or message files. Do not implement until the operator promotes the
+milestone and records its decision entry.
+
+## Milestone 17 — Dedicated Internal RPC or Unix Socket (Deferred)
+
+- Implement G100 as an adapter over the G98 transport-neutral M1-service
+  contract.
+- Run an external synchronizer process that owns upstream connections and
+  scheduling and connects to the RPC endpoint.
+
+**Status: ⏸️ Deferred.** M1-service provides the RPC server only. The external
+synchronizer is not part of M1-service and must not access mailbox tables or
+message files. Do not implement until the operator promotes the milestone and
+records its decision entry.
+
+## Milestone 18 — Durable Event Log or Outbox (Deferred)
+
+- Implement G101 as an adapter over the G98 transport-neutral M1-service
+  contract.
+- Run an external synchronizer worker that consumes and produces events and
+  owns upstream connections and scheduling.
+
+**Status: ⏸️ Deferred.** M1-service owns event production and replay state. The
+external synchronizer is not part of M1-service and must not access mailbox
+tables or message files. Do not implement until the operator promotes the
+milestone and records its decision entry.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1356,15 +1383,17 @@ for context and are not eligible for selection. The active registry is:
 |---|---|---|---|
 | 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
 | 11 | SMTP and Outbox | G93 | **Deferred** |
-| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | **Partial — G78** |
+| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
 | 15 | Future extensions | G93, G94 | **Deferred** |
-| 16 | M1-service transport adapters | G99, G100, G101 | **Deferred** |
+| 16 | Custom IMAP synchronization extension | G99 | **Deferred** |
+| 17 | Dedicated internal RPC or Unix socket | G100 | **Deferred** |
+| 18 | Durable event log or outbox | G101 | **Deferred** |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestone 10 is complete. The next incomplete,
-non-deferred milestone is Milestone 12, with G78 `🟡 Partial`.
+point for a bulk run. Milestones 10, 12, and 13 are complete. The next
+incomplete, non-deferred milestone is Milestone 14, Testing and validation.
 
 ### 16.2 Milestone decision log
 
@@ -1393,6 +1422,29 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 12 — Large-message memory and adapter milestones
+
+- **Operator request:** Resolve G78. Document that G99, G100, and G101 are
+  implemented using the G98 contract and that each also needs an external
+  synchronizer. Put the adapters in separate milestones.
+- **Milestone and exit condition:** Milestone 12 for G78. Milestones 16, 17,
+  and 18 are deferred adapter milestones. Milestone 12 is complete when G78
+  streams large sections and enforces explicit size and concurrency limits.
+- **Questions asked (with recommendations):** Whether to stream MIME parts
+  through a new parser or bound the existing `mailparse` path; whether adapter
+  goals share one milestone or use one milestone each. Recommendation: keep
+  `mailparse` and bound it, and give each adapter its own milestone.
+- **Operator answers or explicit delegation:** The operator directed G78
+  resolution and separate adapter milestones, and required the external
+  synchronizer dependency to be documented.
+- **Deferrals and partial-goal treatment:** G99, G100, and G101 remain deferred
+  in Milestones 16, 17, and 18. MIME-part extraction remains buffered but is
+  bounded by `max_fetch_bytes`; full-message, header, and body sections stream.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  No live upstream account is required.
+- **Result:** G78 is complete in `9088a88`; Milestone 12 is complete.
 
 ### 2026-12-16 — Milestone 12 — M1-service ownership boundary
 

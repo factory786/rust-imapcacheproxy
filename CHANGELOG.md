@@ -49,7 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code no longer opens the metadata database or message store.
 - The M1-service contract is documented as transport-neutral, with deferred
   adapters for a custom IMAP synchronization extension, internal RPC or Unix
-  socket, and a durable event log or outbox.
+  socket, and a durable event log or outbox. Each adapter has its own deferred
+  milestone and requires an external synchronizer.
+- Full-message, header, and body FETCH sections stream from storage in chunks.
+  Partial FETCH ranges stream without whole-message buffering. Buffered MIME
+  and filtered-header sections are bounded by `max_fetch_bytes`, and concurrent
+  FETCH commands are bounded by `max_concurrent_fetches`.
 - Graceful listener and scheduler shutdown with database close on Ctrl-C.
 - Per-account health and synchronization status reporting, including a JSON
   `--health` CLI mode and storage usage.

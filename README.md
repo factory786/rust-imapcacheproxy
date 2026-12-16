@@ -28,7 +28,9 @@ server-side content retrieval and APPEND remain incomplete.
 The M1-service contract is transport-neutral. The current implementation is an
 in-process typed Rust API. Future adapters for a custom IMAP synchronization
 extension, a dedicated internal RPC or Unix socket, and a durable event log or
-outbox are documented and deferred; they are not implemented yet.
+outbox are documented and deferred; they are not implemented yet. Each future
+adapter is built on the G98 contract and requires an external synchronizer that
+owns upstream connections and scheduling.
 
 | Capability | Status |
 |---|---|
@@ -42,6 +44,7 @@ outbox are documented and deferred; they are not implemented yet.
 | Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, local-user authorization, failure-isolated synchronization; status transitions and connection limits pending) |
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
+| Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
@@ -143,6 +146,8 @@ cargo run -- --accounts-file accounts.toml
 |---|---|---|
 | `--local-addr` | `127.0.0.1:1143` | Address for the local IMAP listener |
 | `--allow-external-listener` | disabled | Permit binding the listener to a non-loopback address |
+| `--max-fetch-bytes` | `67108864` | Largest FETCH section that may be buffered in memory |
+| `--max-concurrent-fetches` | `8` | Maximum concurrent FETCH commands across client sessions |
 | `--accounts-file` | none | TOML file defining multiple upstream accounts |
 | `--account-name` | `default` | Local name for the single CLI-configured account |
 | `--upstream-host` | required without `--accounts-file` | Upstream IMAP host |

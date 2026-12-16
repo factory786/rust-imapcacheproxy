@@ -97,8 +97,9 @@ planning questions.
     SeaORM entities, or filesystem handles. Future custom IMAP synchronization
     extensions, internal RPC, and event-log adapters must map to the same
     operations. Do not put transport-specific behavior or mailbox policy in an
-    adapter. A custom synchronization extension must not be enabled on the
-    public client listener by default.
+    adapter. Every adapter requires an external synchronizer that owns upstream
+    connections and scheduling. A custom synchronization extension must not be
+    enabled on the public client listener by default.
 
 ### Goal and milestone restructuring during implementation
 
