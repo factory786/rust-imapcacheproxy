@@ -1649,13 +1649,18 @@ Advertise only supported local IMAP capabilities.
 - The greeting and CAPABILITY response advertise only `IMAP4rev1 IDLE`.
 - Unsupported FETCH/STATUS/SEARCH items and unknown commands return
   `BAD [UNSUPPORTED]`; upstream extensions are not exposed.
-- `CREATE`, `DELETE`, `RENAME`, and `APPEND` return `NO [CANNOT]` rather than
-  `BAD`, because clients such as Claws Mail treat `BAD` as a protocol failure
-  and close the connection. `SUBSCRIBE` and `UNSUBSCRIBE` are accepted as
-  no-ops. Mailbox mutations must still be performed upstream.
-- Tests: `client_can_list_select_search_and_fetch_cached_messages` and
-  `unsupported_mailbox_mutations_return_no_not_bad`.
-- Commit: 7c81e5b.
+- `CREATE` creates a local-only mailbox visible to clients. It is persisted in
+  the mailbox attributes and excluded from upstream synchronization. Unprefixed
+  names are accepted when the session can access exactly one account, allowing
+  clients such as Claws Mail to create `Queue`, `Sent`, `Drafts`, and `Trash`.
+- `DELETE`, `RENAME`, and `APPEND` return `NO [CANNOT]` rather than `BAD`,
+  because clients such as Claws Mail treat `BAD` as a protocol failure and close
+  the connection. `SUBSCRIBE` and `UNSUBSCRIBE` are accepted as no-ops.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages`,
+  `client_can_create_local_mailbox`,
+  `unsupported_mailbox_mutations_return_no_not_bad`, and
+  `local_only_mailboxes_are_not_synchronized`.
+- Commit: 7c81e5b; local-only CREATE added later.
 
 
 ---

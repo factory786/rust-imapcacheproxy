@@ -12,6 +12,8 @@ use super::{db_error, now_epoch, Database};
 struct StoredMailboxAttributes {
     attributes: MailboxAttributes,
     delimiter: Option<String>,
+    #[serde(default)]
+    local_only: bool,
 }
 
 impl Database {
@@ -33,6 +35,7 @@ impl Database {
         let attributes = serde_json::to_string(&StoredMailboxAttributes {
             attributes: remote.attributes,
             delimiter: remote.delimiter.clone(),
+            local_only: false,
         })
         .map_err(|error| Error::Database(format!("serialize mailbox attributes: {error}")))?;
 
@@ -91,6 +94,72 @@ impl Database {
             .map_err(db_error)?
         };
 
+        Ok(mailbox_from_model(model))
+    }
+
+    /// Create a mailbox that exists only in the local cache.
+    ///
+    /// It is visible to local clients but skipped by upstream synchronization.
+    pub async fn create_local_mailbox(
+        &self,
+        account_id: AccountId,
+        remote_name: &str,
+    ) -> Result<Mailbox> {
+        if remote_name.trim().is_empty()
+            || remote_name.starts_with('/')
+            || remote_name
+                .chars()
+                .any(|character| matches!(character, '\0' | '\r' | '\n'))
+        {
+            return Err(Error::InvalidData(
+                "mailbox name must not be empty, start with '/', or contain control characters"
+                    .to_string(),
+            ));
+        }
+        let account_id = i64::try_from(account_id.get()).map_err(|_| {
+            Error::InvalidData(format!(
+                "account id {} does not fit in the database",
+                account_id.get()
+            ))
+        })?;
+        let existing = mailbox::Entity::find()
+            .filter(mailbox::Column::AccountId.eq(account_id))
+            .filter(mailbox::Column::RemoteName.eq(remote_name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+        if let Some(existing) = existing {
+            return Ok(mailbox_from_model(existing));
+        }
+
+        let attributes = serde_json::to_string(&StoredMailboxAttributes {
+            attributes: MailboxAttributes {
+                has_no_children: true,
+                ..MailboxAttributes::default()
+            },
+            delimiter: Some("/".to_string()),
+            local_only: true,
+        })
+        .map_err(|error| Error::Database(format!("serialize mailbox attributes: {error}")))?;
+        let now = now_epoch();
+        let uidvalidity = u32::try_from(now)
+            .map_err(|_| Error::Database("local UIDVALIDITY exceeds u32".to_string()))?;
+        let model = mailbox::ActiveModel {
+            account_id: Set(account_id),
+            remote_name: Set(remote_name.to_string()),
+            attributes: Set(attributes),
+            uidvalidity: Set(Some(i64::from(uidvalidity))),
+            uidnext: Set(Some(1)),
+            highest_modseq: Set(None),
+            last_sync_at: Set(Some(now)),
+            sync_status: Set("local".to_string()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(self.connection())
+        .await
+        .map_err(db_error)?;
         Ok(mailbox_from_model(model))
     }
 
@@ -212,6 +281,10 @@ fn mailbox_from_model(model: mailbox::Model) -> Mailbox {
         .as_ref()
         .map(|stored| stored.attributes)
         .unwrap_or_default();
+    let local_only = stored
+        .as_ref()
+        .map(|stored| stored.local_only)
+        .unwrap_or(false);
     Mailbox {
         id: MailboxId::new(model.id as u64),
         account: AccountId::new(model.account_id as u64),
@@ -231,6 +304,7 @@ fn mailbox_from_model(model: mailbox::Model) -> Mailbox {
             status: parse_sync_status(&model.sync_status),
             last_error: None,
         },
+        local_only,
     }
 }
 

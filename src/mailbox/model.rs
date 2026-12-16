@@ -366,6 +366,8 @@ pub struct Mailbox {
     pub uidnext: Option<u32>,
     pub highest_modseq: Option<u64>,
     pub sync_state: SyncState,
+    /// Created locally for client compatibility and never synchronized upstream.
+    pub local_only: bool,
 }
 
 /// Message envelope, mirroring the IMAP ENVELOPE fields.

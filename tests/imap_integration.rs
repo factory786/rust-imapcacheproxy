@@ -131,10 +131,9 @@ async fn unsupported_mailbox_mutations_return_no_not_bad() {
     assert!(login.contains("D1 OK"), "login response: {login}");
 
     for (tag, command) in [
-        ("D2", "D2 CREATE \"Queue\""),
-        ("D3", "D3 DELETE \"Queue\""),
-        ("D4", "D4 RENAME \"Queue\" \"Outbox\""),
-        ("D5", "D5 APPEND \"work/INBOX\""),
+        ("D2", "D2 DELETE \"Queue\""),
+        ("D3", "D3 RENAME \"Queue\" \"Outbox\""),
+        ("D4", "D4 APPEND \"work/INBOX\""),
     ] {
         let response = client.command(tag, command).await;
         assert!(
@@ -152,4 +151,42 @@ async fn unsupported_mailbox_mutations_return_no_not_bad() {
         subscribe.contains("D6 OK"),
         "subscribe response: {subscribe}"
     );
+}
+
+#[tokio::test]
+async fn client_can_create_local_mailbox() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("E1", "E1 LOGIN alice secret").await;
+    assert!(login.contains("E1 OK"), "login response: {login}");
+
+    let create = client.command("E2", "E2 CREATE \"Queue\"").await;
+    assert!(create.contains("E2 OK"), "create response: {create}");
+
+    let list = client.command("E3", "E3 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/Queue\""), "list response: {list}");
+
+    let select = client.command("E4", "E4 SELECT \"Queue\"").await;
+    assert!(select.contains("* 0 EXISTS"), "select response: {select}");
+
+    let prefixed = client.command("E5", "E5 SELECT \"work/Queue\"").await;
+    assert!(
+        prefixed.contains("* 0 EXISTS"),
+        "select response: {prefixed}"
+    );
+
+    let nested = client.command("E6", "E6 CREATE \"INBOX/Trash\"").await;
+    assert!(nested.contains("E6 OK"), "nested response: {nested}");
+
+    let nested_select = client.command("E7", "E7 SELECT \"INBOX/Trash\"").await;
+    assert!(
+        nested_select.contains("* 0 EXISTS"),
+        "nested select response: {nested_select}"
+    );
+
+    let repeated = client.command("E8", "E8 CREATE \"Queue\"").await;
+    assert!(repeated.contains("E8 OK"), "repeat response: {repeated}");
 }
