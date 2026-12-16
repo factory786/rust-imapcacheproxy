@@ -761,7 +761,8 @@ The initial default should be:
 - Download complete messages from the most recent 90 days.
 - Retrieve older message bodies on demand.
 - Preserve all downloaded content indefinitely.
-- Allow per-mailbox policy overrides in a future configuration revision.
+- Allow per-account and per-mailbox policy overrides. Effective policy is
+  resolved from global defaults, account defaults, and mailbox overrides.
 
 ## 3.4 Cache Availability States
 
@@ -1260,7 +1261,7 @@ Mailbox and message identities must be scoped to an account. Local clients acces
 
 The local authentication policy must map a client session to the accounts it may access. A failure or misconfiguration in one account must not expose another account's data or stop synchronization of other accounts.
 
-Advanced per-mailbox policy overrides beyond the initial account-level settings remain deferred to G94.
+Per-account and per-mailbox download and retention overrides are implemented by G94. Unspecified mailbox fields inherit from the account policy; account fields inherit from global defaults. A zero retention value disables age-based retention for that scope.
 
 ## 11.3 Multiple Local Clients
 
