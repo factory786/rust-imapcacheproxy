@@ -1498,7 +1498,7 @@ performed before the correction; Milestone 14 evidence is preserved on
   ordering. No live upstream account is required.
 - **Outcome:** G101 achieved. Validation passed: 225 library tests, 4 codec
   tests, 16 integration tests, 3 sync-adapter tests, 3 RPC-adapter tests, and 1
-  ignored real-client test. Commit recorded on `feature/G100-G101-internal-adapters`.
+  ignored real-client test. Commit `e06d3d5` on `feature/G100-G101-internal-adapters`, merged as `af54b01`.
 
 ### 2026-12-16 — Milestone 17 — Dedicated internal RPC or Unix socket (G100)
 
@@ -1549,7 +1549,7 @@ performed before the correction; Milestone 14 evidence is preserved on
   No live upstream account is required.
 - **Outcome:** G100 achieved. Validation passed: 225 library tests, 4 codec
   tests, 16 integration tests, 2 sync-adapter tests, 2 RPC-adapter tests, and 1
-  ignored real-client test. Commit recorded on `feature/G100-G101-internal-adapters`.
+  ignored real-client test. Commit `e06d3d5` on `feature/G100-G101-internal-adapters`, merged as `af54b01`.
 
 ### 2026-12-16 — Milestone 16 — Custom IMAP synchronization extension (G99)
 

@@ -2687,7 +2687,7 @@ synchronizer is not part of M1-service.
 - Manual start with `--rpc-socket` verified the handshake, `accounts` request,
   and `ping` against the real binary.
 
-**Commit:** Pending; recorded on `feature/G100-G101-internal-adapters`.
+**Commit:** `e06d3d5` on `feature/G100-G101-internal-adapters`; merged as `af54b01`.
 
 ### G101 — Add a durable event-log or outbox adapter ✅
 
@@ -2759,7 +2759,7 @@ synchronizer is not part of M1-service.
   sync-adapter tests, and 3 RPC-adapter tests passed; 1 real-client test ignored
   by design; 0 failures.
 
-**Commit:** Pending; recorded on `feature/G100-G101-internal-adapters`.
+**Commit:** `e06d3d5` on `feature/G100-G101-internal-adapters`; merged as `af54b01`.
 
 ### G102 — Implement full QRESYNC/VANISHED synchronization ⏸
 
