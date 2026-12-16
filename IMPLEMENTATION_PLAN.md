@@ -1284,12 +1284,13 @@ default, and diagnostics do not expose secrets.
 real-client, degraded-connectivity, and two-account acceptance scenarios and
 passes reproducibly.
 
-**Status:** Incomplete. The combined two-account acceptance scenario and some
-coverage evidence remain partial. See `GOALS.md` Area 14.
+**Status:** Complete. G86–G92 are achieved. The combined two-account
+acceptance scenario is automated, and degraded-connectivity coverage passes.
+Full QRESYNC/VANISHED remains deferred as backlog goal G102 and is not required
+by this milestone.
 
 ## Milestone 15 — Future Extensions (Deferred)
 
-- SMTP submission and persistent Outbox (G93).
 - Additional mailbox policies and advanced extensions (G94).
 
 **Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
@@ -1385,15 +1386,17 @@ for context and are not eligible for selection. The active registry is:
 | 11 | SMTP and Outbox | G93 | **Deferred** |
 | 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
-| 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
-| 15 | Future extensions | G93, G94 | **Deferred** |
+| 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
+| 15 | Future extensions | G94 | **Deferred** |
 | 16 | Custom IMAP synchronization extension | G99 | **Deferred** |
 | 17 | Dedicated internal RPC or Unix socket | G100 | **Deferred** |
 | 18 | Durable event log or outbox | G101 | **Deferred** |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10, 12, and 13 are complete. The next
-incomplete, non-deferred milestone is Milestone 14, Testing and validation.
+point for a bulk run. Milestones 10, 12, 13, and 14 are complete. No
+non-deferred milestone remains incomplete. Milestones 11, 15, 16, 17, and 18
+are deferred and require explicit operator promotion before a bulk run can
+select them. G102 is deferred backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1422,6 +1425,27 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
+
+- **Operator request:** Start Bulk Milestone Stack Mode.
+- **Milestone and exit condition:** Milestone 14, Testing and validation. Exit
+  condition: the automated suite covers unit, integration, real-client,
+  degraded-connectivity, and two-account acceptance scenarios and passes
+  reproducibly.
+- **Questions asked (with recommendations):** None. This entry reconciles
+  stale registry text with the existing G86–G92 evidence before milestone
+  selection, as required by WORKFLOW.md S2.
+- **Operator answers or explicit delegation:** Not applicable; no
+  implementation branch was created.
+- **Deferrals and partial-goal treatment:** G102 remains deferred backlog and is
+  not required by Milestone 14. G93 is assigned only to Milestone 11;
+  Milestone 15 owns G94 only.
+- **Validation commands and limits:** Documentation-only consistency fix. No
+  code validation was required.
+- **Result:** Milestone 14 is recorded complete. No non-deferred milestone
+  remains incomplete; Milestones 11 and 15–18 remain deferred pending operator
+  promotion.
 
 ### 2026-12-16 — Milestone 14 — Testing and validation
 
