@@ -14,7 +14,7 @@ use crate::mailbox::{
 use crate::storage::{
     publish_message, MessageStore, SectionStream, StorageReference, StoredContent,
 };
-use crate::upstream::{RemoteMailbox, RemoteMessageMetadata};
+use crate::upstream::{ContentFetchCoordinator, RemoteMailbox, RemoteMessageMetadata};
 
 /// A mailbox addressable by its account-scoped local name.
 #[derive(Debug, Clone)]
@@ -41,11 +41,34 @@ pub struct MailboxSnapshot {
 pub struct MailboxService {
     database: Arc<Database>,
     store: Arc<dyn MessageStore>,
+    content_source: Option<Arc<dyn UpstreamContentSource>>,
+    content_coordinator: ContentFetchCoordinator,
+}
+
+/// Fetches complete message content from an account's upstream server.
+#[async_trait::async_trait]
+pub trait UpstreamContentSource: Send + Sync {
+    async fn fetch_content(
+        &self,
+        account: &Account,
+        mailbox: &Mailbox,
+        uid: u32,
+    ) -> Result<Vec<u8>>;
 }
 
 impl MailboxService {
     pub fn new(database: Arc<Database>, store: Arc<dyn MessageStore>) -> Self {
-        Self { database, store }
+        Self {
+            database,
+            store,
+            content_source: None,
+            content_coordinator: ContentFetchCoordinator::new(),
+        }
+    }
+
+    pub fn with_content_source(mut self, source: Arc<dyn UpstreamContentSource>) -> Self {
+        self.content_source = Some(source);
+        self
     }
 
     // ----- Accounts -----------------------------------------------------
@@ -626,6 +649,50 @@ impl MailboxService {
         self.database
             .search_messages(&scoped.mailbox, uidvalidity, query)
             .await
+    }
+
+    /// Fetch and persist complete content for a message when it is not cached.
+    ///
+    /// Concurrent requests for the same message are serialized, and the cache
+    /// is re-checked after acquiring the lock.
+    pub async fn ensure_message_content(&self, message: &Message) -> Result<Message> {
+        if message.content.is_complete() {
+            return Ok(message.clone());
+        }
+        let Some(source) = self.content_source.as_ref() else {
+            return Ok(message.clone());
+        };
+        let mailbox = self
+            .database
+            .find_mailbox(message.identity.mailbox())
+            .await?;
+        if mailbox.local_only {
+            return Ok(message.clone());
+        }
+        let _guard = self
+            .content_coordinator
+            .lock_owned(
+                mailbox.id,
+                message.identity.uidvalidity(),
+                message.identity.uid(),
+            )
+            .await;
+        let latest = self.database.find_message_by_id(message.id).await?;
+        if latest.content.is_complete() {
+            return Ok(latest);
+        }
+        let account = self.database.find_account(mailbox.account).await?;
+        let content = source
+            .fetch_content(&account, &mailbox, latest.identity.uid())
+            .await
+            .map_err(|error| match error {
+                Error::Network(_) | Error::Config(_) => Error::Unavailable(
+                    "message content is not cached and upstream is unavailable".to_string(),
+                ),
+                other => other,
+            })?;
+        self.publish_content(latest.id, &content).await?;
+        self.database.find_message_by_id(latest.id).await
     }
 
     pub fn open_section(

@@ -494,6 +494,11 @@ impl Session {
             return Ok(());
         }
 
+        let needs_content = items.iter().any(|item| {
+            self.content_item(item)
+                .is_some_and(|content| !matches!(content.section, MessageSection::Headers))
+        });
+        let mut selected_messages = Vec::new();
         for (index, message) in snapshot.messages.iter().enumerate() {
             let sequence = index as u32 + 1;
             let uid = message.identity.uid();
@@ -502,9 +507,28 @@ impl Session {
             } else {
                 set.contains(&sequence)
             };
-            if !selected {
-                continue;
+            if selected {
+                selected_messages.push((sequence, message.clone()));
             }
+        }
+        if needs_content {
+            for (_, message) in &mut selected_messages {
+                if message.content.is_complete() {
+                    continue;
+                }
+                match self.backend.ensure_message_content(message).await {
+                    Ok(updated) => *message = updated,
+                    Err(Error::Unavailable(error)) => {
+                        write_line(writer, &format!("{} NO [UNAVAILABLE] {error}", command.tag))
+                            .await?;
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        for (sequence, message) in &selected_messages {
             writer
                 .write_all(format!("* {sequence} FETCH (").as_bytes())
                 .await?;
@@ -517,9 +541,9 @@ impl Session {
                 if let Some(content) = self.content_item(item) {
                     match self.stream_content(writer, message, &content).await {
                         Ok(()) => {}
-                        Err(Error::Unavailable(message)) => {
+                        Err(Error::Unavailable(error)) => {
                             writer.write_all(b")\r\n").await?;
-                            write_line(writer, &format!("{} NO [LIMIT] {message}", command.tag))
+                            write_line(writer, &format!("{} NO [LIMIT] {error}", command.tag))
                                 .await?;
                             return Ok(());
                         }
