@@ -2280,11 +2280,15 @@ Test:
 - Duplicate prevention:
   `repeated_sync_does_not_duplicate_messages` synchronizes the same server twice
   and verifies the UID set remains `[101, 102]` with two messages.
+- Real-server compatibility: untagged `FETCH` updates without `UID` are ignored
+  instead of aborting synchronization. Dovecot may interleave these with
+  `UID FETCH` responses. Covered by
+  `upstream::client::tests::ignores_unsolicited_fetch_without_uid`.
 
 **Validation:**
 - `cargo fmt --check`, `cargo check`, and
   `cargo clippy --all-targets --all-features -- -D warnings` passed.
-- `cargo test` passed: 208 library tests, 3 integration tests, 4 codec tests,
+- `cargo test` passed: 209 library tests, 3 integration tests, 4 codec tests,
   and 1 ignored real-client test.
 
 **Status:** Achieved for the implemented UID/CONDSTORE paths. Full
