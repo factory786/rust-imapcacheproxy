@@ -190,3 +190,81 @@ async fn client_can_create_local_mailbox() {
     let repeated = client.command("E8", "E8 CREATE \"Queue\"").await;
     assert!(repeated.contains("E8 OK"), "repeat response: {repeated}");
 }
+
+#[tokio::test]
+async fn fetch_serves_cached_headers_without_stored_content() {
+    let fixture = Fixture::new().await;
+    fixture
+        .add_header_only_message(
+            &fixture.mailbox,
+            7,
+            "header only",
+            "Subject: header only\r\nFrom: Alice <alice@example.com>\r\n\r\n",
+            imapcacheproxy::mailbox::Flags::default(),
+        )
+        .await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("G1", "G1 LOGIN alice secret").await;
+    assert!(login.contains("G1 OK"), "login response: {login}");
+
+    let select = client.command("G2", "G2 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let fields = client
+        .command(
+            "G3",
+            "G3 UID FETCH 7 (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)])",
+        )
+        .await;
+    assert!(!fields.contains("NIL"), "fields response: {fields}");
+    assert!(fields.contains("Subject: header only"), "{fields}");
+    assert!(
+        fields.contains("From: Alice <alice@example.com>"),
+        "{fields}"
+    );
+
+    let header = client
+        .command("G4", "G4 UID FETCH 7 (BODY.PEEK[HEADER])")
+        .await;
+    assert!(!header.contains("NIL"), "header response: {header}");
+    assert!(header.contains("Subject: header only"), "{header}");
+}
+
+#[tokio::test]
+async fn fetch_synthesizes_headers_from_envelope_when_headers_are_missing() {
+    let fixture = Fixture::new().await;
+    fixture
+        .add_envelope_only_message(
+            &fixture.mailbox,
+            8,
+            "envelope only",
+            imapcacheproxy::mailbox::Flags::default(),
+        )
+        .await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("H1", "H1 LOGIN alice secret").await;
+    assert!(login.contains("H1 OK"), "login response: {login}");
+
+    let select = client.command("H2", "H2 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let fields = client
+        .command(
+            "H3",
+            "H3 UID FETCH 8 (BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO)])",
+        )
+        .await;
+    assert!(!fields.contains("NIL"), "fields response: {fields}");
+    assert!(fields.contains("Subject: envelope only"), "{fields}");
+    assert!(
+        fields.contains("From: Alice <alice@example.com>"),
+        "{fields}"
+    );
+    assert!(fields.contains("To: Bob <bob@example.com>"), "{fields}");
+}

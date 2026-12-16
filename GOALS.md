@@ -1592,12 +1592,18 @@ Support retrieval of:
   BODYSTRUCTURE, BODY, RFC822, RFC822.HEADER, RFC822.TEXT, BODY/HEADER/TEXT
   sections, MIME sections, and partial `<start.length>` retrieval.
 - Cached content is served as IMAP literals without UTF-8 conversion; missing
-  content returns NIL rather than being reported as nonexistent.
+  body content returns NIL rather than being reported as nonexistent.
+- Header sections are served from cached metadata even when the message body
+  file is absent. When raw headers were not cached, headers are synthesized
+  from the stored ENVELOPE, preventing clients such as Claws Mail from failing
+  the entire FETCH with a memory error.
 - Remaining: the server does not yet trigger upstream lazy retrieval for a
   cache miss. G46 provides `get_or_fetch_message_content`; wiring it into the
   server requires an authenticated per-account upstream provider.
-- Tests: `client_can_list_select_search_and_fetch_cached_messages`.
-- Commit: 7c81e5b.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages`,
+  `fetch_serves_cached_headers_without_stored_content`, and
+  `fetch_synthesizes_headers_from_envelope_when_headers_are_missing`.
+- Commit: 7c81e5b; header fallback added later.
 
 
 ### G55 — Implement UID operations ✅

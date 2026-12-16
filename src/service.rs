@@ -1,3 +1,4 @@
+use std::io::Cursor;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -632,11 +633,24 @@ impl MailboxService {
         message: &Message,
         section: &MessageSection,
     ) -> Result<Option<SectionStream>> {
-        let Some(reference) = message.storage_reference.as_deref() else {
-            return Ok(None);
-        };
-        self.store
-            .open_section(&StorageReference::new(reference)?, section)
+        if let Some(reference) = message.storage_reference.as_deref() {
+            if let Some(stream) = self
+                .store
+                .open_section(&StorageReference::new(reference)?, section)?
+            {
+                return Ok(Some(stream));
+            }
+        }
+        if matches!(section, MessageSection::Headers) {
+            if let Some(headers) = message_headers(message) {
+                let length = headers.len() as u64;
+                return Ok(Some(SectionStream {
+                    reader: Box::new(Cursor::new(headers)),
+                    length,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub fn read_section(
@@ -644,12 +658,62 @@ impl MailboxService {
         message: &Message,
         section: &MessageSection,
     ) -> Result<StoredContent> {
-        let Some(reference) = message.storage_reference.as_deref() else {
-            return Ok(StoredContent::NotCached);
-        };
-        let reference = StorageReference::new(reference)?;
-        self.store.read_section(&reference, section)
+        if let Some(reference) = message.storage_reference.as_deref() {
+            let content = self
+                .store
+                .read_section(&StorageReference::new(reference)?, section)?;
+            if matches!(content, StoredContent::Available(_)) {
+                return Ok(content);
+            }
+            if matches!(section, MessageSection::Headers) {
+                if let Some(headers) = message_headers(message) {
+                    return Ok(StoredContent::Available(headers));
+                }
+            }
+            return Ok(content);
+        }
+        if matches!(section, MessageSection::Headers) {
+            if let Some(headers) = message_headers(message) {
+                return Ok(StoredContent::Available(headers));
+            }
+        }
+        Ok(StoredContent::NotCached)
     }
+}
+
+fn message_headers(message: &Message) -> Option<Vec<u8>> {
+    if let Some(headers) = message.headers.as_deref() {
+        return Some(headers.as_bytes().to_vec());
+    }
+    let envelope = message.envelope.as_ref()?;
+    let mut headers = String::new();
+    append_header(&mut headers, "Date", envelope.date.as_deref());
+    append_header(&mut headers, "Subject", envelope.subject.as_deref());
+    let from = joined(&envelope.from);
+    let to = joined(&envelope.to);
+    let cc = joined(&envelope.cc);
+    append_header(&mut headers, "From", from.as_deref());
+    append_header(&mut headers, "To", to.as_deref());
+    append_header(&mut headers, "Cc", cc.as_deref());
+    append_header(&mut headers, "Message-ID", envelope.message_id.as_deref());
+    append_header(&mut headers, "In-Reply-To", envelope.in_reply_to.as_deref());
+    headers.push_str("\r\n");
+    Some(headers.into_bytes())
+}
+
+fn joined(addresses: &[String]) -> Option<String> {
+    (!addresses.is_empty()).then(|| addresses.join(", "))
+}
+
+fn append_header(output: &mut String, name: &str, value: Option<&str>) {
+    let Some(value) = value else {
+        return;
+    };
+    let value = value.replace(['\r', '\n'], " ");
+    output.push_str(name);
+    output.push_str(": ");
+    output.push_str(&value);
+    output.push_str("\r\n");
 }
 
 fn apply_flag_update(base: &Flags, mode: FlagUpdateMode, update: &Flags) -> Flags {
