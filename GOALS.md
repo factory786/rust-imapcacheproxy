@@ -1926,6 +1926,7 @@ These goals follow the initial offline-read milestone. The architecture must acc
   `sync::operations::tests::protocol_rejections_are_mapped_to_conflicts`, and
   `sync::operations::tests::transient_failure_is_retried_and_remains_queued`.
 - APPEND is outside this goal and remains future work.
+- Commit: `56545e8`; merged in `138ec60`.
 
 ---
 

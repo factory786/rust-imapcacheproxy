@@ -1387,7 +1387,8 @@ performed before the correction; Milestone 14 evidence is preserved on
 - **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
   `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
   Stop after Milestone 10 and ask for the Milestone 12 decision record.
-- **Result:** G74 is complete; Milestone 10 is complete.
+- **Result:** G74 is complete in `56545e8`; Milestone 10 is complete
+  after merge `138ec60`.
 
 # 17. Development Rules for Coding Agents
 
