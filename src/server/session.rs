@@ -23,7 +23,7 @@ use super::response::{
     quote,
 };
 
-const CAPABILITIES: &str = "IMAP4rev1 IDLE MOVE UIDPLUS";
+const CAPABILITIES: &str = "IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
 
@@ -1466,6 +1466,9 @@ fn parse_append_args(args: &[String]) -> std::result::Result<(Flags, Option<i64>
 
 fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
     let mut attributes = Vec::new();
+    if let Some(special_use) = special_use_attribute(&mailbox.local_name) {
+        attributes.push(special_use);
+    }
     if mailbox.mailbox.attributes.no_select {
         attributes.push("\\Noselect");
     }
@@ -1479,6 +1482,39 @@ fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
         attributes.push("\\HasNoChildren");
     }
     format!("({})", attributes.join(" "))
+}
+
+fn special_use_attribute(local_name: &str) -> Option<&'static str> {
+    let name = local_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(local_name)
+        .trim()
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "sent"
+        | "sent items"
+        | "sent mail"
+        | "sent messages"
+        | "gesendet"
+        | "envoyés"
+        | "enviados"
+        | "posta inviata"
+        | "verzonden"
+        | "отправленные"
+        | "送信済み"
+        | "보낸편지함" => Some("\\Sent"),
+        "drafts" | "draft" | "entwürfe" | "brouillons" | "borradores" | "bozze" | "concepten"
+        | "черновики" | "下書き" | "임시보관함" => Some("\\Drafts"),
+        "trash" | "deleted items" | "deleted messages" | "papierkorb" | "corbeille"
+        | "papelera" | "cestino" | "prullenbak" | "корзина" | "ゴミ箱" | "휴지통" => {
+            Some("\\Trash")
+        }
+        "junk" | "spam" | "junk e-mail" | "junk email" | "bulk mail" | "unerwünscht"
+        | "indésirables" | "correo no deseado" | "posta indesiderata" | "ongewenst" | "спам"
+        | "迷惑メール" | "스팸" => Some("\\Junk"),
+        _ => None,
+    }
 }
 
 fn resolve_uids(
@@ -1913,6 +1949,20 @@ mod tests {
                 Some((vec!["DATE".to_string()], true))
             ))
         );
+    }
+
+    #[test]
+    fn special_use_names_are_case_insensitive_and_localized() {
+        assert_eq!(special_use_attribute("work/Sent"), Some("\\Sent"));
+        assert_eq!(special_use_attribute("work/sent items"), Some("\\Sent"));
+        assert_eq!(special_use_attribute("work/Gesendet"), Some("\\Sent"));
+        assert_eq!(special_use_attribute("work/DRAFTS"), Some("\\Drafts"));
+        assert_eq!(special_use_attribute("work/Brouillons"), Some("\\Drafts"));
+        assert_eq!(special_use_attribute("work/Trash"), Some("\\Trash"));
+        assert_eq!(special_use_attribute("work/Papierkorb"), Some("\\Trash"));
+        assert_eq!(special_use_attribute("work/Junk E-mail"), Some("\\Junk"));
+        assert_eq!(special_use_attribute("work/Spam"), Some("\\Junk"));
+        assert_eq!(special_use_attribute("work/Archive"), None);
     }
 
     #[test]
