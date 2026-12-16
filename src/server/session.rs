@@ -129,41 +129,52 @@ impl Session {
             }
         };
         let tag = command.tag.clone();
-        if let Some(literal) = literal {
-            if command.name != "APPEND" {
-                write_line(
-                    writer,
-                    &format!("{tag} BAD [UNSUPPORTED] literals are only supported for APPEND"),
-                )
-                .await?;
-                if literal.non_synchronizing {
-                    discard_literal(reader, literal.length).await?;
+        let action = if let Some(literal) = literal {
+            if command.name == "APPEND" {
+                if self.user.is_none() {
+                    write_line(
+                        writer,
+                        &format!("{tag} BAD [AUTHENTICATIONFAILED] authenticate first"),
+                    )
+                    .await?;
+                    if literal.non_synchronizing {
+                        discard_literal(reader, literal.length).await?;
+                    }
+                    writer.flush().await?;
+                    return Ok(Action::Continue);
                 }
-                writer.flush().await?;
-                return Ok(Action::Continue);
+                let Some(content) =
+                    read_literal(reader, writer, &literal, self.max_fetch_bytes, &tag).await?
+                else {
+                    writer.flush().await?;
+                    return Ok(Action::Continue);
+                };
+                self.append(&command, &content, writer).await?;
+                Action::Continue
+            } else {
+                let Some(command) =
+                    read_literal_command(literal, reader, writer, self.max_fetch_bytes, &tag)
+                        .await?
+                else {
+                    writer.flush().await?;
+                    return Ok(Action::Continue);
+                };
+                self.dispatch_parsed(command, reader, writer).await?
             }
-            if self.user.is_none() {
-                write_line(
-                    writer,
-                    &format!("{tag} BAD [AUTHENTICATIONFAILED] authenticate first"),
-                )
-                .await?;
-                if literal.non_synchronizing {
-                    discard_literal(reader, literal.length).await?;
-                }
-                writer.flush().await?;
-                return Ok(Action::Continue);
-            }
-            let Some(content) =
-                read_literal(reader, writer, &literal, self.max_fetch_bytes, &tag).await?
-            else {
-                writer.flush().await?;
-                return Ok(Action::Continue);
-            };
-            self.append(&command, &content, writer).await?;
-            writer.flush().await?;
-            return Ok(Action::Continue);
-        }
+        } else {
+            self.dispatch_parsed(command, reader, writer).await?
+        };
+        writer.flush().await?;
+        Ok(action)
+    }
+
+    async fn dispatch_parsed(
+        &mut self,
+        command: ParsedCommand,
+        reader: &mut BufReader<OwnedReadHalf>,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<Action> {
+        let tag = command.tag.clone();
         match command.name.as_str() {
             "CAPABILITY" => {
                 write_line(writer, &format!("* CAPABILITY {CAPABILITIES}")).await?;
@@ -234,7 +245,6 @@ impl Session {
                 }
             }
         }
-        writer.flush().await?;
         Ok(Action::Continue)
     }
 
@@ -1353,6 +1363,17 @@ struct Literal {
 }
 
 fn parse_literal(line: &str) -> std::result::Result<Option<Literal>, String> {
+    parse_literal_with_prefix(line, false)
+}
+
+fn parse_literal_continuation(line: &str) -> std::result::Result<Option<Literal>, String> {
+    parse_literal_with_prefix(line, true)
+}
+
+fn parse_literal_with_prefix(
+    line: &str,
+    allow_empty_prefix: bool,
+) -> std::result::Result<Option<Literal>, String> {
     let line = line.trim_end_matches(['\r', '\n']);
     let Some(start) = line.rfind('{') else {
         return Ok(None);
@@ -1373,8 +1394,8 @@ fn parse_literal(line: &str) -> std::result::Result<Option<Literal>, String> {
     let length = digits
         .parse::<u64>()
         .map_err(|_| "literal length is too large".to_string())?;
-    let prefix = line[..start].trim_end().to_string();
-    if prefix.is_empty() {
+    let prefix = line[..start].to_string();
+    if !allow_empty_prefix && prefix.trim().is_empty() {
         return Err("literal has no command".to_string());
     }
     Ok(Some(Literal {
@@ -1385,6 +1406,20 @@ fn parse_literal(line: &str) -> std::result::Result<Option<Literal>, String> {
 }
 
 async fn read_literal(
+    reader: &mut BufReader<OwnedReadHalf>,
+    writer: &mut BufWriter<OwnedWriteHalf>,
+    literal: &Literal,
+    limit: u64,
+    tag: &str,
+) -> Result<Option<Vec<u8>>> {
+    let Some(content) = read_literal_payload(reader, writer, literal, limit, tag).await? else {
+        return Ok(None);
+    };
+    consume_literal_terminator(reader).await?;
+    Ok(Some(content))
+}
+
+async fn read_literal_payload(
     reader: &mut BufReader<OwnedReadHalf>,
     writer: &mut BufWriter<OwnedWriteHalf>,
     literal: &Literal,
@@ -1410,8 +1445,96 @@ async fn read_literal(
         .map_err(|_| Error::InvalidData("literal length is too large".to_string()))?;
     let mut content = vec![0u8; length];
     reader.read_exact(&mut content).await?;
-    consume_literal_terminator(reader).await?;
     Ok(Some(content))
+}
+
+async fn read_literal_command(
+    mut literal: Literal,
+    reader: &mut BufReader<OwnedReadHalf>,
+    writer: &mut BufWriter<OwnedWriteHalf>,
+    limit: u64,
+    tag: &str,
+) -> Result<Option<ParsedCommand>> {
+    let mut command = literal.prefix.clone();
+    let mut total = 0u64;
+    loop {
+        let Some(content) = read_literal_payload(reader, writer, &literal, limit, tag).await?
+        else {
+            return Ok(None);
+        };
+        total = total.saturating_add(content.len() as u64);
+        if total > limit {
+            write_line(
+                writer,
+                &format!("{tag} NO [LIMIT] command literals exceed the {limit} byte limit"),
+            )
+            .await?;
+            return Ok(None);
+        }
+        let remainder = read_literal_remainder(reader).await?;
+        let text = match String::from_utf8(content) {
+            Ok(text) => text,
+            Err(_) => {
+                if let Ok(Some(next)) = parse_literal_continuation(&remainder) {
+                    if next.non_synchronizing {
+                        discard_literal(reader, next.length).await?;
+                    }
+                }
+                write_line(
+                    writer,
+                    &format!("{tag} BAD [INVALID] literal is not valid UTF-8"),
+                )
+                .await?;
+                return Ok(None);
+            }
+        };
+        command.push_str(&quote_literal(&text));
+        match parse_literal_continuation(&remainder) {
+            Ok(Some(next)) => {
+                command.push_str(&next.prefix);
+                literal = next;
+            }
+            Ok(None) => {
+                command.push_str(&remainder);
+                break;
+            }
+            Err(error) => {
+                write_line(writer, &format!("{tag} BAD {error}")).await?;
+                return Ok(None);
+            }
+        }
+    }
+    match parse(&command) {
+        Ok(command) => Ok(Some(command)),
+        Err(error) => {
+            write_line(writer, &format!("{tag} BAD {error}")).await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn read_literal_remainder(reader: &mut BufReader<OwnedReadHalf>) -> Result<String> {
+    let mut trailing = String::new();
+    let count = reader.read_line(&mut trailing).await?;
+    if count == 0 || !trailing.ends_with('\n') {
+        return Err(Error::Protocol(
+            "literal was not followed by a line ending".to_string(),
+        ));
+    }
+    Ok(trailing.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn quote_literal(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for character in value.chars() {
+        if character == '"' || character == '\\' {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
 }
 
 async fn discard_literal(reader: &mut BufReader<OwnedReadHalf>, length: u64) -> Result<()> {

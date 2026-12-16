@@ -635,3 +635,70 @@ async fn list_marks_recognized_special_use_mailboxes() {
     );
     assert!(!archive.contains("\\Junk"), "Archive attributes: {archive}");
 }
+
+#[tokio::test]
+async fn command_literals_are_accepted_for_text_arguments() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client
+        .command_with_literals("T1", &["T1 LOGIN {5}", " {6}", ""], &[b"alice", b"secret"])
+        .await;
+    assert!(login.contains("T1 OK"), "literal login response: {login}");
+
+    let create = client
+        .command_with_literals("T2", &["T2 CREATE {11}", ""], &[b"work/My Box"])
+        .await;
+    assert!(
+        create.contains("T2 OK"),
+        "literal create response: {create}"
+    );
+
+    let select = client
+        .command_with_literals("T3", &["T3 SELECT {11}", ""], &[b"work/My Box"])
+        .await;
+    assert!(
+        select.contains("T3 OK"),
+        "literal select response: {select}"
+    );
+
+    let non_sync = client
+        .command_with_non_sync_literal("T4", "T4 SELECT {11+}", b"work/My Box")
+        .await;
+    assert!(
+        non_sync.contains("T4 OK"),
+        "non-synchronizing literal response: {non_sync}"
+    );
+
+    let noop = client.command("T5", "T5 NOOP").await;
+    assert!(noop.contains("T5 OK"), "session after literals: {noop}");
+}
+
+#[tokio::test]
+async fn invalid_and_oversized_command_literals_keep_the_session_usable() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let invalid = client
+        .command_with_literals("U1", &["U1 LOGIN alice {1}", ""], &[&[0xff]])
+        .await;
+    assert!(
+        invalid.contains("U1 BAD [INVALID]"),
+        "invalid literal response: {invalid}"
+    );
+
+    let oversized = client
+        .command_with_literals("U2", &["U2 CREATE {100000000}", ""], &[b""])
+        .await;
+    assert!(
+        oversized.contains("U2 NO [LIMIT]"),
+        "oversized literal response: {oversized}"
+    );
+
+    let noop = client.command("U3", "U3 NOOP").await;
+    assert!(noop.contains("U3 OK"), "session after errors: {noop}");
+}
