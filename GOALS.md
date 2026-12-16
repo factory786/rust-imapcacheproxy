@@ -2436,7 +2436,7 @@ served simultaneously from one local IMAP server.
 
 ---
 
-# 15. Future extensions
+# 15. Future extensions and client compatibility
 
 ### G93 — Implement SMTP submission and persistent Outbox ⏸
 
@@ -2542,6 +2542,58 @@ does.
 
 This goal is deferred because `async-imap` 0.12 does not expose QRESYNC response
 data. G36 remains partial until this goal is achieved.
+
+---
+
+# 15.1 IMAP client compatibility
+
+### G103 — Implement APPEND into local-only mailboxes ⬜
+
+Support client message submission into a mailbox that exists only in the local
+cache.
+
+**Acceptance criteria:**
+- `APPEND` accepts a literal message for a local-only mailbox.
+- The message receives a local UID and is persisted with complete content.
+- Flags and an optional internal date are applied.
+- The appended message is immediately visible to `SELECT`, `STATUS`, `SEARCH`,
+  and `FETCH`.
+- `APPEND` to an upstream mailbox returns `NO` without queueing an operation.
+- Oversized literals are rejected without desynchronizing the session.
+
+### G104 — Implement DELETE and RENAME for local-only mailboxes ⬜
+
+Support removing and renaming mailboxes that exist only in the local cache.
+
+**Acceptance criteria:**
+- `DELETE` removes a local-only mailbox, its messages, and stored content.
+- `RENAME` changes a local-only mailbox name and preserves its messages.
+- Deleting or renaming an upstream mailbox returns `NO [CANNOT]`.
+- Invalid names and name collisions are rejected without partial changes.
+- Changes survive a restart.
+
+### G105 — Implement local COPY and MOVE to local-only mailboxes ⬜
+
+Keep message copies inside the local cache when the destination is local-only.
+
+**Acceptance criteria:**
+- `COPY` and `MOVE` to a local-only mailbox copy metadata and content locally.
+- No upstream operation is queued for a local-only destination.
+- `MOVE` removes the source message and emits the expected `EXPUNGE` response.
+- Copying or moving from a local-only mailbox to an upstream mailbox returns
+  `NO` because no upstream UID exists.
+
+### G106 — Advertise SPECIAL-USE mailbox attributes ⬜
+
+Expose standard special-use attributes for recognized mailbox names.
+
+**Acceptance criteria:**
+- The server advertises `SPECIAL-USE`.
+- `LIST` marks recognized Sent, Drafts, Trash, and Junk mailboxes with
+  `\Sent`, `\Drafts`, `\Trash`, and `\Junk`.
+- Recognition is case-insensitive and supports common localized names.
+- Unrecognized mailboxes receive no special-use attribute.
+- Clients can use the attributes to avoid creating duplicate local folders.
 
 ---
 

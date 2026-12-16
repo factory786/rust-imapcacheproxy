@@ -211,8 +211,10 @@ M1-service
     |
     +-- client query: list, select, status, search, fetch, read section
     |
-    +-- client mutation: update flags, copy, move, delete, expunge
-    |       (local state plus outbound operation, atomically)
+    +-- client mutation: update flags, append, copy, move, delete, expunge,
+    |       create, delete or rename mailboxes
+    |       (local state plus outbound operation, atomically when upstream
+    |        synchronization is required)
     |
     +-- remote state: upsert mailbox, upsert metadata, apply flags,
     |       publish content, remove message
@@ -979,6 +981,16 @@ The local server must advertise only extensions it can implement correctly.
 Upstream capabilities must not automatically be forwarded to local clients.
 
 For example, if the upstream server supports QRESYNC but the local server does not, the local server must not advertise QRESYNC merely because upstream supports it.
+
+The server advertises `SPECIAL-USE` and returns `\Sent`, `\Drafts`, `\Trash`,
+and `\Junk` for recognized mailbox names. Special-use recognition is a
+presentation concern; it does not change mailbox identity or synchronization
+state.
+
+Local-only mailboxes are a client-compatibility mechanism. APPEND, DELETE,
+RENAME, and local COPY/MOVE operate on them without an upstream identity. When
+an operation would require an upstream identity that does not exist, the
+M1-service rejects it rather than queueing an invalid operation.
 
 ---
 

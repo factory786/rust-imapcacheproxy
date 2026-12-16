@@ -1332,6 +1332,21 @@ external synchronizer is not part of M1-service and must not access mailbox
 tables or message files. Do not implement until the operator promotes the
 milestone and records its decision entry.
 
+## Milestone 19 — IMAP Client Compatibility Completion
+
+- Implement APPEND into local-only mailboxes (G103).
+- Implement DELETE and RENAME for local-only mailboxes (G104).
+- Implement local COPY and MOVE into local-only mailboxes (G105).
+- Advertise SPECIAL-USE attributes for recognized mailbox names (G106).
+
+**Exit condition:** Clients can append to, delete, rename, and copy or move into
+local-only mailboxes without queuing invalid upstream operations, and they can
+recognize Sent, Drafts, Trash, and Junk folders through SPECIAL-USE. The full
+validation suite passes.
+
+**Status:** Incomplete. This milestone was promoted by the operator on
+2026-12-16 and is not deferred. Upstream APPEND remains backlog.
+
 ## 16.1 Milestone registry, goal ownership, and mapping
 
 Milestones and goals have a strict one-to-many relationship:
@@ -1391,12 +1406,13 @@ for context and are not eligible for selection. The active registry is:
 | 16 | Custom IMAP synchronization extension | G99 | **Deferred** |
 | 17 | Dedicated internal RPC or Unix socket | G100 | **Deferred** |
 | 18 | Durable event log or outbox | G101 | **Deferred** |
+| 19 | IMAP client compatibility completion | G103, G104, G105, G106 | **Incomplete** |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10, 12, 13, and 14 are complete. No
-non-deferred milestone remains incomplete. Milestones 11, 15, 16, 17, and 18
-are deferred and require explicit operator promotion before a bulk run can
-select them. G102 is deferred backlog and is not assigned to a milestone.
+point for a bulk run. Milestones 10, 12, 13, and 14 are complete. Milestone 19
+is the earliest incomplete non-deferred milestone. Milestones 11, 15, 16, 17,
+and 18 are deferred and require explicit operator promotion before a bulk run
+can select them. G102 is deferred backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1425,6 +1441,46 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 19 — IMAP client compatibility completion
+
+- **Operator request:** "use your recommendations and as well as record all
+  questions/all answers/accepted answers in some documentation, may be some
+  decision registry or EPISODIC memory or combined. go ahead"
+- **Milestone and exit condition:** Milestone 19, IMAP client compatibility
+  completion. Exit condition: clients can append to, delete, rename, and copy
+  or move into local-only mailboxes without queuing invalid upstream
+  operations, and can recognize Sent, Drafts, Trash, and Junk through
+  SPECIAL-USE; the full validation suite passes.
+- **Questions asked (with recommendations):**
+  1. Which milestone should be promoted? Recommendation: add Milestone 19 with
+     G103–G106. Alternative: promote Milestone 11, which is security-sensitive.
+  2. Should APPEND be local-only in this milestone? Recommendation: yes;
+     queued upstream APPEND remains backlog.
+  3. Should DELETE and RENAME remain local-only? Recommendation: yes; remote
+     mailbox mutations remain unsupported.
+  4. Should COPY/MOVE to a local-only destination stay local? Recommendation:
+     yes; no upstream operation may be queued for a local-only destination.
+  5. Should SPECIAL-USE flags be advertised? Recommendation: yes, for matching
+     mailbox names.
+  6. Run limit? Recommendation: complete Milestone 19, report, then ask before
+     Milestone 11 because SMTP is security-sensitive.
+- **Operator answers or explicit delegation:** "use your recommendations".
+  All six recommendations are accepted.
+- **Accepted decisions:** Milestone 19 is promoted with required goals G103,
+  G104, G105, and G106. APPEND targets local-only mailboxes only. DELETE and
+  RENAME target local-only mailboxes only. COPY/MOVE to a local-only
+  destination is local and queues no upstream operation; moving or copying
+  from a local-only mailbox to an upstream mailbox is rejected. SPECIAL-USE is
+  advertised for recognized Sent, Drafts, Trash, and Junk names. The run stops
+  after Milestone 19.
+- **Deferrals and partial-goal treatment:** Upstream queued APPEND is backlog.
+  Milestone 11 (G93 SMTP/Outbox) remains deferred and security-sensitive.
+  Milestones 15–18 and G102 remain deferred.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  targeted protocol integration tests, and post-merge verification. No live
+  upstream account is required.
 
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 

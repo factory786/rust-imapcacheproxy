@@ -463,6 +463,9 @@ It must support the relevant commands and response types, including:
 - STORE
 - COPY
 - MOVE
+- APPEND
+- DELETE
+- RENAME
 - EXPUNGE
 - UID variants of applicable commands
 - IDLE
@@ -488,6 +491,17 @@ The implementation must not rely on line-based parsing alone because IMAP litera
 The proxy must correctly handle message bodies, partial FETCH requests, MIME sections, and binary-safe message content.
 
 Mailbox names exposed to local clients must be account-scoped so that mailboxes from different upstream accounts cannot collide. The initial proposed namespace is `<account>/<remote-mailbox>`. The local server must route LIST, STATUS, SELECT, EXAMINE, SEARCH, FETCH, STORE, COPY, MOVE, and EXPUNGE operations to the account identified by the namespace.
+
+Mailboxes created locally with `CREATE` are local-only. `APPEND`, `DELETE`, and
+`RENAME` must operate on local-only mailboxes without contacting upstream or
+queuing an invalid upstream operation. `COPY` and `MOVE` whose destination is
+local-only must remain local. Operations that require an upstream mailbox
+identity must be rejected when only a local identity exists.
+
+The server must advertise `SPECIAL-USE` only when it returns the corresponding
+LIST attributes. Recognized Sent, Drafts, Trash, and Junk mailboxes must be
+marked with the standard special-use attributes so clients can reuse them
+instead of creating duplicates.
 
 The implementation must advertise only capabilities that it actually supports.
 
