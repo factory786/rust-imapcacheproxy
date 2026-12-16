@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 6 | 0 | 1 | 0 |
-| 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **78** | **12** | **5** | **5** |
+| 14. Testing and validation | 7 | 0 | 0 | 0 |
+| 15. Future extensions | 0 | 0 | 0 | 6 |
+| **Total** | **79** | **12** | **4** | **6** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1144,7 +1144,8 @@ Use QRESYNC and CONDSTORE when supported.
 - UID-based search remains the fallback for message discovery and deletion.
 - QRESYNC `VANISHED` parsing is not implemented. `async-imap` 0.12 does not
   expose QRESYNC response data, so the implementation does not claim QRESYNC
-  support; deletion reconciliation uses UID comparison instead.
+  support; deletion reconciliation uses UID comparison instead. Full
+  QRESYNC/VANISHED synchronization is tracked by G102.
 - `cargo test`: 124 unit tests and 4 protocol integration tests pass.
 - Commit: b481a5f.
 
@@ -2244,16 +2245,50 @@ Test:
 
 **Status:** Achieved.
 
-### G89 — Implement upstream synchronization tests ⬜
+### G89 — Implement upstream synchronization tests ✅
 
 Test:
 - Initial synchronization.
 - Incremental synchronization.
-- QRESYNC.
+- QRESYNC capability detection. Full QRESYNC/VANISHED synchronization is
+  tracked separately by G102.
 - Fallback synchronization.
 - Reconnection.
 - Remote deletions.
 - Duplicate prevention.
+
+**Implementation:**
+- Initial synchronization:
+  `upstream::sync::tests::synchronizes_accounts_independently_and_schedules_bodies`
+  and `connects_and_synchronizes_configured_accounts_concurrently`.
+- Incremental synchronization:
+  `incremental_sync_adds_only_new_messages` and
+  `incremental_sync_updates_flags_and_removes_deleted_messages`.
+- QRESYNC capability detection:
+  `upstream::client::tests::maps_advertised_capabilities` and
+  `unsupported_capabilities_default_to_false`. Full QRESYNC/VANISHED remains
+  deferred to G102 because `async-imap` 0.12 does not expose QRESYNC response
+  data.
+- Fallback synchronization:
+  `fallback_sync_without_condstore_reconciles_flags`.
+- Reconnection: `checkpoint_survives_restart_and_resumes_sync`,
+  `deletion_after_restart_is_reconciled`,
+  `transient_fetch_failure_recovers_on_reconnect`, and
+  `idle_connection_failure_is_reported`.
+- Remote deletions: `incremental_sync_updates_flags_and_removes_deleted_messages`
+  and `deletion_after_restart_is_reconciled`.
+- Duplicate prevention:
+  `repeated_sync_does_not_duplicate_messages` synchronizes the same server twice
+  and verifies the UID set remains `[101, 102]` with two messages.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 208 library tests, 3 integration tests, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved for the implemented UID/CONDSTORE paths. Full
+QRESYNC/VANISHED synchronization is deferred to G102.
 
 ### G90 — Implement IMAP integration tests ✅
 
@@ -2468,6 +2503,24 @@ synchronizer is not part of M1-service.
 - Replay and checkpoint semantics.
 - Remote-state events must not become client mutations.
 - Conformance tests against the M1-service contract.
+
+### G102 — Implement full QRESYNC/VANISHED synchronization ⏸
+
+Future goal.
+
+Complete QRESYNC synchronization once the upstream client exposes QRESYNC
+response data, including `VANISHED`, or replace the client layer with one that
+does.
+
+**Requirements:**
+- Parse and apply QRESYNC `VANISHED (EARLIER)` responses.
+- Reconcile expunged UIDs without a full UID scan.
+- Persist and validate the QRESYNC modseq checkpoint.
+- Fall back to UID/CONDSTORE when the upstream does not advertise QRESYNC.
+- Test initial, incremental, reconnection, and remote-deletion paths.
+
+This goal is deferred because `async-imap` 0.12 does not expose QRESYNC response
+data. G36 remains partial until this goal is achieved.
 
 ---
 

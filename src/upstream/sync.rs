@@ -741,6 +741,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_sync_does_not_duplicate_messages() {
+        let server = spawn_tls(TestServerOptions {
+            uids: vec![101, 102],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, 993, 993).await;
+
+        let first = sync_one(&service, &account, &server).await;
+        assert_eq!(first.messages, 2);
+        let second = sync_one(&service, &account, &server).await;
+        assert_eq!(second.messages, 0);
+
+        let mailbox = inbox(&database, &account).await;
+        assert_eq!(
+            database
+                .list_message_uids(&mailbox, mailbox.uidvalidity.unwrap())
+                .await
+                .unwrap(),
+            vec![101, 102]
+        );
+        assert_eq!(
+            database
+                .list_messages(&mailbox, mailbox.uidvalidity.unwrap())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn fallback_sync_without_condstore_reconciles_flags() {
         let first_server = spawn_tls(TestServerOptions {
             capabilities: "IMAP4rev1".to_string(),

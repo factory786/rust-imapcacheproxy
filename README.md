@@ -120,6 +120,13 @@ cargo run -- --accounts-file accounts.toml
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
 address with username `alice` and the configured local password.
 
+The default suite includes protocol integration tests that start a local server
+with a temporary database and cached message:
+
+```sh
+cargo test --test imap_integration
+```
+
 External-client compatibility is covered by an ignored integration test that
 runs Mutt, Alpine, and GNU Emacs Gnus against a temporary local server:
 

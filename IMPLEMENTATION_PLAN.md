@@ -1447,7 +1447,12 @@ performed before the correction; Milestone 14 evidence is preserved on
   `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, and
   the opt-in real-client test where the tools are available. No live upstream
   account is required.
-- **Result:** In progress.
+- **Result:** G86–G92 achieved. The suite now covers reusable integration
+  fixtures, UID/UIDVALIDITY mapping, transactions and failed writes, large
+  messages, protocol flows, offline and degraded upstream behavior, and a
+  two-account acceptance workflow with account-prefixed mailboxes served
+  simultaneously. Full QRESYNC/VANISHED remains deferred as G102; G36 stays
+  partial. Real-client tests remain opt-in.
 
 ### 2026-12-16 — Milestone 12 — Large-message memory and adapter milestones
 
