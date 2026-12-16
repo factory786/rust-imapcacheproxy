@@ -1,5 +1,6 @@
 mod support;
 
+use imapcacheproxy::mailbox::Flags;
 use support::{Fixture, TestClient};
 
 #[tokio::test]
@@ -25,4 +26,96 @@ async fn local_server_serves_cached_mail_over_imap() {
     assert!(fetch.contains("BODY[HEADER] {"), "fetch response: {fetch}");
     assert!(fetch.contains("Subject: integration test"));
     assert!(fetch.contains("A4 OK"), "fetch response: {fetch}");
+}
+
+#[tokio::test]
+async fn protocol_flow_covers_status_search_fetch_and_flags() {
+    let fixture = Fixture::new().await;
+    fixture
+        .add_message(
+            &fixture.mailbox,
+            2,
+            "second message",
+            b"Subject: second message\r\nFrom: Alice <alice@example.com>\r\n\r\nsecond body\r\n",
+            Flags::default(),
+        )
+        .await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("B1", "B1 LOGIN alice secret").await;
+    assert!(login.contains("B1 OK"), "login response: {login}");
+
+    let status = client
+        .command("B2", "B2 STATUS \"work/INBOX\" (MESSAGES UNSEEN)")
+        .await;
+    assert!(status.contains("MESSAGES 2"), "status response: {status}");
+    assert!(status.contains("UNSEEN 2"), "status response: {status}");
+
+    let select = client.command("B3", "B3 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let search = client.command("B4", "B4 SEARCH UNSEEN").await;
+    assert!(search.contains("* SEARCH 1 2"), "search response: {search}");
+
+    let uid_search = client.command("B5", "B5 UID SEARCH ALL").await;
+    assert!(
+        uid_search.contains("* SEARCH 1 2"),
+        "uid search response: {uid_search}"
+    );
+
+    let metadata = client.command("B6", "B6 FETCH 1 (UID FLAGS)").await;
+    assert!(metadata.contains("UID 1"), "fetch response: {metadata}");
+
+    let headers = client
+        .command("B7", "B7 UID FETCH 2 (BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+        .await;
+    assert!(
+        headers.contains("BODY[HEADER.FIELDS (SUBJECT)] {"),
+        "header response: {headers}"
+    );
+    assert!(headers.contains("Subject: second message"));
+
+    let partial = client.command("B8", "B8 UID FETCH 1 (BODY[]<0.10>)").await;
+    assert!(
+        partial.contains("BODY[]<0> {10}"),
+        "partial response: {partial}"
+    );
+    assert!(partial.contains("Subject: i"));
+
+    let store = client.command("B9", "B9 UID STORE 1 +FLAGS (\\Seen)").await;
+    assert!(store.contains("FLAGS (\\Seen)"), "store response: {store}");
+
+    let unseen = client.command("B10", "B10 SEARCH UNSEEN").await;
+    assert!(unseen.contains("* SEARCH 2"), "search response: {unseen}");
+}
+
+#[tokio::test]
+async fn authentication_failure_and_missing_mailbox_are_reported() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let failure = client.command("C1", "C1 LOGIN \"alice\" \"wrong\"").await;
+    assert!(
+        failure.contains("C1 NO [AUTHENTICATIONFAILED]"),
+        "failure response: {failure}"
+    );
+
+    let login = client.command("C2", "C2 LOGIN \"alice\" \"secret\"").await;
+    assert!(login.contains("C2 OK"), "login response: {login}");
+
+    let examine = client.command("C3", "C3 EXAMINE \"work/INBOX\"").await;
+    assert!(
+        examine.contains("[READ-ONLY]"),
+        "examine response: {examine}"
+    );
+
+    let missing = client.command("C4", "C4 SELECT \"work/MISSING\"").await;
+    assert!(
+        missing.contains("C4 NO [NONEXISTENT]"),
+        "missing response: {missing}"
+    );
 }

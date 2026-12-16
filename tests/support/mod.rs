@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use imapcacheproxy::config::{AccountConfig, SecurityMode, UpstreamConfig};
 use imapcacheproxy::database::{Database, DatabaseConfig};
-use imapcacheproxy::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MessageId};
+use imapcacheproxy::mailbox::{
+    AccountId, Envelope, Flags, Mailbox, MailboxAttributes, Message, MessageId,
+};
 use imapcacheproxy::server::{bind, LocalBackend, ServerConfig, StaticAuthenticator};
 use imapcacheproxy::storage::{publish_message, FilesystemMessageStore, MessageStore};
 use imapcacheproxy::upstream::{RemoteMailbox, RemoteMessageMetadata};
@@ -21,6 +23,7 @@ pub struct Fixture {
     pub database: Arc<Database>,
     pub store: Arc<dyn MessageStore>,
     pub account_id: AccountId,
+    pub mailbox: Mailbox,
 }
 
 impl Drop for Fixture {
@@ -74,45 +77,82 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let content = b"Subject: integration test\r\nFrom: Alice <alice@example.com>\r\n\r\nbody for integration tests\r\n";
-        let message = database
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(dir.join("messages")).unwrap());
+        let fixture = Self {
+            dir,
+            database,
+            store,
+            account_id,
+            mailbox,
+        };
+        fixture
+            .add_message(
+                &fixture.mailbox,
+                1,
+                "integration test",
+                b"Subject: integration test\r\nFrom: Alice <alice@example.com>\r\n\r\nbody for integration tests\r\n",
+                Flags::default(),
+            )
+            .await;
+        fixture
+    }
+
+    pub async fn add_mailbox(&self, name: &str) -> Mailbox {
+        self.database
+            .upsert_mailbox(
+                self.account_id,
+                &RemoteMailbox {
+                    remote_name: name.to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(1),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    pub async fn add_message(
+        &self,
+        mailbox: &Mailbox,
+        uid: u32,
+        subject: &str,
+        content: &[u8],
+        flags: Flags,
+    ) -> Message {
+        let headers = format!("Subject: {subject}\r\nFrom: Alice <alice@example.com>\r\n\r\n");
+        let message = self
+            .database
             .upsert_message_metadata(
-                &mailbox,
+                mailbox,
                 &RemoteMessageMetadata {
-                    uid: 1,
-                    flags: Flags::default(),
-                    internal_date: Some(1_797_292_800),
+                    uid,
+                    flags,
+                    internal_date: Some(1_797_292_800 + i64::from(uid)),
                     size: content.len() as u64,
                     envelope: Some(Envelope {
-                        subject: Some("integration test".to_string()),
+                        subject: Some(subject.to_string()),
                         from: vec!["Alice <alice@example.com>".to_string()],
                         ..Envelope::default()
                     }),
-                    headers: Some(
-                        "Subject: integration test\r\nFrom: Alice <alice@example.com>\r\n\r\n"
-                            .to_string(),
-                    ),
+                    headers: Some(headers),
                     mime: None,
                 },
             )
             .await
             .unwrap();
-        let store: Arc<dyn MessageStore> =
-            Arc::new(FilesystemMessageStore::open(dir.join("messages")).unwrap());
         publish_message(
-            store.as_ref(),
-            database.as_ref(),
+            self.store.as_ref(),
+            self.database.as_ref(),
             MessageId::new(message.id.get()),
             content,
         )
         .await
         .unwrap();
-        Self {
-            dir,
-            database,
-            store,
-            account_id,
-        }
+        message
     }
 
     pub async fn start_server(&self) -> imapcacheproxy::server::ServerHandle {

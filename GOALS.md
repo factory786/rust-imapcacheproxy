@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 3 | 0 | 4 | 0 |
+| 14. Testing and validation | 4 | 0 | 3 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **75** | **12** | **8** | **5** |
+| **Total** | **76** | **12** | **7** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2255,9 +2255,33 @@ Test:
 - Remote deletions.
 - Duplicate prevention.
 
-### G90 — Implement IMAP integration tests ⬜
+### G90 — Implement IMAP integration tests ✅
 
 Test the integrated server using real clients and protocol test cases.
+
+**Implementation:**
+- `tests/support/mod.rs` now supports multiple mailboxes and messages with
+  configurable flags, so integration tests exercise real persisted state.
+- `tests/imap_integration.rs::local_server_serves_cached_mail_over_imap`
+  covers greeting, LOGIN, LIST, SELECT, and a header FETCH over TCP.
+- `tests/imap_integration.rs::protocol_flow_covers_status_search_fetch_and_flags`
+  covers STATUS, multi-message SEARCH and UID SEARCH, FETCH metadata,
+  `BODY.PEEK[HEADER.FIELDS]`, partial `BODY[]<0.10>`, UID STORE, and the
+  resulting UNSEEN change.
+- `tests/imap_integration.rs::authentication_failure_and_missing_mailbox_are_reported`
+  covers authentication failure, recovery after a failed LOGIN, EXAMINE
+  read-only mode, and a nonexistent mailbox.
+- `tests/real_clients.rs` remains the opt-in Mutt, Alpine, and GNU Emacs Gnus
+  compatibility test.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 202 library tests, 3 integration tests, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved. Real-client execution remains opt-in because the external
+clients are not installed in the default test environment.
 
 ### G91 — Implement offline and degraded connectivity tests ⬜
 
