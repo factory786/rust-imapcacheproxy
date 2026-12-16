@@ -1,8 +1,10 @@
 mod accounts_file;
+mod file;
 mod policy;
 mod settings;
 
 pub use accounts_file::load_accounts_file;
+pub use file::load_config_file;
 pub use policy::{EffectiveMailboxPolicy, PolicyRegistry, DEFAULT_DOWNLOAD_WINDOW_DAYS};
 pub use settings::{
     AccountConfig, AccountRetentionConfig, Config, MailboxPolicyConfig, RetentionConfig,

@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use imapcacheproxy::config::{
-    load_accounts_file, AccountConfig, Config, PolicyRegistry, RetentionConfig, SecurityMode,
-    SyncPolicyConfig, SyncToken, UpstreamConfig,
+    load_accounts_file, load_config_file, AccountConfig, Config, PolicyRegistry, RetentionConfig,
+    SecurityMode, SyncPolicyConfig, SyncToken, UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
@@ -66,6 +66,22 @@ struct Cli {
     /// Maximum concurrent FETCH commands across client sessions.
     #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_MAX_CONCURRENT_FETCHES)]
     max_concurrent_fetches: usize,
+
+    /// Interval between background synchronization polls, in seconds.
+    #[arg(long, default_value_t = 300)]
+    polling_interval_seconds: u64,
+
+    /// Interval between full reconciliation passes, in seconds.
+    #[arg(long, default_value_t = 86_400)]
+    full_reconciliation_interval_seconds: u64,
+
+    /// Default logging filter when RUST_LOG is not set.
+    #[arg(long, default_value = "info")]
+    log_level: String,
+
+    /// TOML file defining the complete application configuration.
+    #[arg(long)]
+    config_file: Option<PathBuf>,
 
     /// TOML file defining multiple upstream accounts.
     #[arg(long)]
@@ -217,6 +233,11 @@ impl Cli {
             },
             max_fetch_bytes: self.max_fetch_bytes,
             max_concurrent_fetches: self.max_concurrent_fetches,
+            polling_interval: Duration::from_secs(self.polling_interval_seconds),
+            full_reconciliation_interval: Duration::from_secs(
+                self.full_reconciliation_interval_seconds,
+            ),
+            log_level: self.log_level,
             sync_listen: self.sync_listen,
             sync_token,
             sync_max_literal_bytes: self.sync_max_literal_bytes,
@@ -282,13 +303,19 @@ impl Drop for SyncSchedulerRuntime {
 
 async fn start_sync_scheduler(
     service: Arc<MailboxService>,
+    polling_interval: Duration,
+    full_reconciliation_interval: Duration,
 ) -> Result<Option<SyncSchedulerRuntime>> {
     let accounts = service
         .list_accounts()
         .await
         .context("failed to load accounts for synchronization")?;
     let credentials = EnvironmentCredentialProvider;
-    let scheduler = SyncScheduler::new(SchedulerConfig::default());
+    let scheduler = SyncScheduler::new(SchedulerConfig {
+        polling_interval,
+        full_reconciliation_interval,
+        ..SchedulerConfig::default()
+    });
     let mut enabled = 0;
     for account in &accounts {
         if credentials.password(&account.auth).is_ok() {
@@ -526,10 +553,12 @@ async fn print_health(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
     let cli = Cli::parse();
     if cli.health {
+        env_logger::Builder::from_env(
+            env_logger::Env::default().default_filter_or(cli.log_level.clone()),
+        )
+        .init();
         return print_health(
             cli.database_path.clone(),
             cli.storage_path.clone(),
@@ -538,8 +567,15 @@ async fn main() -> Result<()> {
         )
         .await;
     }
-    let config = cli.into_config().context("invalid configuration")?;
+    let config = match cli.config_file.clone() {
+        Some(path) => load_config_file(&path).context("invalid configuration")?,
+        None => cli.into_config().context("invalid configuration")?,
+    };
     config.validate().context("invalid configuration")?;
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or(config.log_level.clone()),
+    )
+    .init();
 
     if let Some(parent) = config.database_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -723,7 +759,12 @@ async fn main() -> Result<()> {
         anyhow::bail!("internal RPC adapter is only supported on Unix");
     }
     let backend = Arc::clone(&service);
-    let sync_scheduler = start_sync_scheduler(Arc::clone(&service)).await?;
+    let sync_scheduler = start_sync_scheduler(
+        Arc::clone(&service),
+        config.polling_interval,
+        config.full_reconciliation_interval,
+    )
+    .await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
         .ok()
         .filter(|user| !user.trim().is_empty())

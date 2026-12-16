@@ -285,6 +285,12 @@ pub struct Config {
     pub max_fetch_bytes: u64,
     /// Maximum concurrent FETCH commands across client sessions.
     pub max_concurrent_fetches: usize,
+    /// Interval between background synchronization polls.
+    pub polling_interval: Duration,
+    /// Interval between full reconciliation passes.
+    pub full_reconciliation_interval: Duration,
+    /// Default logging filter when `RUST_LOG` is not set.
+    pub log_level: String,
     /// Optional dedicated internal synchronization listener.
     pub sync_listen: Option<SocketAddr>,
     /// Token required by the internal synchronization listener.
@@ -312,6 +318,9 @@ impl Default for Config {
             retention: RetentionConfig::default(),
             max_fetch_bytes: DEFAULT_MAX_FETCH_BYTES,
             max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
+            polling_interval: Duration::from_secs(5 * 60),
+            full_reconciliation_interval: Duration::from_secs(24 * 60 * 60),
+            log_level: "info".to_string(),
             sync_listen: None,
             sync_token: None,
             sync_max_literal_bytes: DEFAULT_SYNC_MAX_LITERAL_BYTES,
@@ -350,6 +359,19 @@ impl Config {
             return Err(Error::Config(
                 "max_concurrent_fetches must be greater than zero".to_string(),
             ));
+        }
+        if self.polling_interval.is_zero() {
+            return Err(Error::Config(
+                "polling_interval must be greater than zero".to_string(),
+            ));
+        }
+        if self.full_reconciliation_interval.is_zero() {
+            return Err(Error::Config(
+                "full_reconciliation_interval must be greater than zero".to_string(),
+            ));
+        }
+        if self.log_level.trim().is_empty() {
+            return Err(Error::Config("log_level must not be empty".to_string()));
         }
         if let Some(socket) = &self.rpc_socket {
             if socket.as_os_str().is_empty() {
@@ -470,6 +492,41 @@ mod tests {
             config.max_concurrent_fetches,
             DEFAULT_MAX_CONCURRENT_FETCHES
         );
+    }
+
+    #[test]
+    fn synchronization_and_logging_defaults_are_explicit() {
+        let config = Config::default();
+        assert_eq!(config.polling_interval, Duration::from_secs(300));
+        assert_eq!(
+            config.full_reconciliation_interval,
+            Duration::from_secs(86_400)
+        );
+        assert_eq!(config.log_level, "info");
+    }
+
+    #[test]
+    fn zero_sync_intervals_and_blank_log_level_are_rejected() {
+        let mut config = valid_config();
+        config.polling_interval = Duration::ZERO;
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("polling_interval")
+        ));
+
+        let mut config = valid_config();
+        config.full_reconciliation_interval = Duration::ZERO;
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("full_reconciliation_interval")
+        ));
+
+        let mut config = valid_config();
+        config.log_level = "  ".to_string();
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("log_level")
+        ));
     }
 
     #[test]

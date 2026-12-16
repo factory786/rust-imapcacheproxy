@@ -241,7 +241,7 @@ Ensure the selected IMAP server, database, storage engine, and search engine can
 - Database-specific dependencies are isolated.
 - Internal interfaces use project-owned data models.
 
-### G6 — Establish configuration-driven behaviour 🟡
+### G6 — Establish configuration-driven behaviour ✅
 
 Implement centralized configuration with sensible defaults.
 
@@ -267,9 +267,24 @@ Implement centralized configuration with sensible defaults.
 
 **Implementation evidence (2026-12-15):**
 - `Config`, `UpstreamConfig`, and `SecurityMode` in `src/config/settings.rs` with documented defaults.
-- `Config::validate` rejects non-loopback listeners unless explicitly allowed, empty hosts/usernames, zero ports, and empty paths.
-- CLI mapping in `src/main.rs` and a TOML accounts file via `--accounts-file`. The full documented setting set remains incomplete.
-- Multi-account configuration is provided by G97; runtime synchronization remains pending.
+- `Config::validate` rejects non-loopback listeners unless explicitly allowed, empty hosts/usernames, zero ports, empty paths, zero sync intervals, zero fetch limits, and blank log levels.
+- `src/config/file.rs` loads the complete application configuration from one
+  TOML file via `--config-file`, including listener, paths, fetch limits,
+  polling and full-reconciliation intervals, logging, retention, internal
+  adapters, and `[[accounts]]`.
+- `--accounts-file` remains available for account-only configuration; CLI flags
+  cover single-account and global overrides when no full config file is used.
+- The scheduler receives the configured polling and full-reconciliation
+  intervals; `log_level` supplies the default `env_logger` filter while
+  `RUST_LOG` can still override it.
+- Secrets remain environment-backed; configuration files contain credential
+  references only.
+- Tests: `synchronization_and_logging_defaults_are_explicit`,
+  `zero_sync_intervals_and_blank_log_level_are_rejected`,
+  `loads_global_settings_and_accounts_from_one_file`, and
+  `omitted_settings_use_documented_defaults`.
+- Remaining: none.
+- Commit: pending on `feature/G6-configuration-settings`.
 
 ### G97 — Support multiple upstream IMAP accounts 🟡
 
