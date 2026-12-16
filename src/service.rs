@@ -308,18 +308,34 @@ impl MailboxService {
         account_ids: &[AccountId],
         local_name: &str,
     ) -> Result<ScopedMailbox> {
-        let (account_name, remote_name) = split_local_mailbox_name(local_name)?;
-        for account_id in account_ids {
-            let account = self.database.find_account(*account_id).await?;
-            if account.name != account_name {
-                continue;
+        if let Ok((account_name, remote_name)) = split_local_mailbox_name(local_name) {
+            for account_id in account_ids {
+                let account = self.database.find_account(*account_id).await?;
+                if account.name != account_name {
+                    continue;
+                }
+                if let Some(mailbox) = self
+                    .database
+                    .list_mailboxes(*account_id)
+                    .await?
+                    .into_iter()
+                    .find(|mailbox| mailbox.remote_name == remote_name)
+                {
+                    return Ok(ScopedMailbox {
+                        mailbox,
+                        local_name: local_name.to_string(),
+                    });
+                }
             }
+        }
+        if account_ids.len() == 1 {
+            let account_id = account_ids[0];
             if let Some(mailbox) = self
                 .database
-                .list_mailboxes(*account_id)
+                .list_mailboxes(account_id)
                 .await?
                 .into_iter()
-                .find(|mailbox| mailbox.remote_name == remote_name)
+                .find(|mailbox| mailbox.remote_name == local_name)
             {
                 return Ok(ScopedMailbox {
                     mailbox,
@@ -328,6 +344,53 @@ impl MailboxService {
             }
         }
         Err(Error::NotFound(format!("mailbox {local_name}")))
+    }
+
+    /// Create a mailbox visible only to local clients.
+    ///
+    /// Names prefixed with an accessible account are routed to that account.
+    /// Unprefixed names are accepted when the session can access exactly one
+    /// account. The mailbox is skipped by upstream synchronization.
+    pub async fn create_mailbox(
+        &self,
+        account_ids: &[AccountId],
+        local_name: &str,
+    ) -> Result<ScopedMailbox> {
+        if let Ok((account_name, remote_name)) = split_local_mailbox_name(local_name) {
+            for account_id in account_ids {
+                let account = self.database.find_account(*account_id).await?;
+                if account.name != account_name {
+                    continue;
+                }
+                let mailbox = self
+                    .database
+                    .create_local_mailbox(*account_id, remote_name)
+                    .await?;
+                return Ok(ScopedMailbox {
+                    local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+                    mailbox,
+                });
+            }
+        }
+        if account_ids.len() == 1 {
+            let account_id = account_ids[0];
+            let account = self.database.find_account(account_id).await?;
+            let mailbox = self
+                .database
+                .create_local_mailbox(account_id, local_name)
+                .await?;
+            return Ok(ScopedMailbox {
+                local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+                mailbox,
+            });
+        }
+        if split_local_mailbox_name(local_name).is_err() {
+            return Err(Error::Unavailable(
+                "mailbox name must be account-scoped when multiple accounts are accessible"
+                    .to_string(),
+            ));
+        }
+        Err(Error::NotFound(format!("account for mailbox {local_name}")))
     }
 
     pub async fn snapshot(&self, scoped: ScopedMailbox) -> Result<MailboxSnapshot> {

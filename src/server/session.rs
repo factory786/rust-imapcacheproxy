@@ -147,6 +147,7 @@ impl Session {
                     "SELECT" => self.select(&command, writer, false).await,
                     "EXAMINE" => self.select(&command, writer, true).await,
                     "STATUS" => self.status(&command, writer).await,
+                    "CREATE" => self.create_mailbox(&command, writer).await,
                     "SEARCH" => self.search(&command, writer, false).await,
                     "FETCH" => self.fetch(&command, writer, false).await,
                     "STORE" => self.store_flags(&command, writer, false).await,
@@ -163,7 +164,7 @@ impl Session {
                     "SUBSCRIBE" | "UNSUBSCRIBE" => {
                         write_line(writer, &format!("{tag} OK {} completed", command.name)).await
                     }
-                    "CREATE" | "DELETE" | "RENAME" | "APPEND" => {
+                    "DELETE" | "RENAME" | "APPEND" => {
                         write_line(
                             writer,
                             &format!(
@@ -330,6 +331,28 @@ impl Session {
             &format!("{} OK [{mode}] {} completed", command.tag, command.name),
         )
         .await?;
+        Ok(())
+    }
+
+    async fn create_mailbox(
+        &self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let Some(name) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD CREATE requires a mailbox", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        match self.backend.create_mailbox(self.accounts(), name).await {
+            Ok(_) => {
+                write_line(writer, &format!("{} OK CREATE completed", command.tag)).await?;
+            }
+            Err(error) => self.respond_error(&command.tag, error, writer).await?,
+        }
         Ok(())
     }
 
@@ -1428,6 +1451,7 @@ mod tests {
             uidnext: uids.iter().copied().max().map(|uid| uid + 1),
             highest_modseq: None,
             sync_state: SyncState::default(),
+            local_only: false,
         };
         let mut messages = uids
             .iter()

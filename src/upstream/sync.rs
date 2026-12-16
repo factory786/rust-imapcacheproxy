@@ -204,7 +204,7 @@ pub async fn sync_account(
 
     for mailbox in mailboxes
         .iter()
-        .filter(|mailbox| !mailbox.attributes.no_select)
+        .filter(|mailbox| !mailbox.local_only && !mailbox.attributes.no_select)
     {
         context
             .service
@@ -773,6 +773,36 @@ mod tests {
                 .len(),
             2
         );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_only_mailboxes_are_not_synchronized() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new("INBOX", "\\HasNoChildren", 1, 10, Some(1))],
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, 993, 993).await;
+
+        let created = service
+            .create_mailbox(&[account.id], "Queue")
+            .await
+            .unwrap();
+        assert!(created.mailbox.local_only);
+
+        let report = sync_one(&service, &account, &server).await;
+        assert_eq!(report.mailboxes, 1);
+
+        let resolved = service
+            .resolve_mailbox(&[account.id], "Queue")
+            .await
+            .unwrap();
+        assert!(resolved.mailbox.local_only);
         database.close().await.unwrap();
     }
 
