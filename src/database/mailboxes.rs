@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, Mailbox, MailboxAttributes, MailboxId, SyncState, SyncStatus};
 use crate::upstream::RemoteMailbox;
 
-use super::entities::{mailbox, message, sync_state};
+use super::entities::{mailbox, message, pending_operation, sync_state};
 use super::{db_error, now_epoch, Database};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,17 +105,7 @@ impl Database {
         account_id: AccountId,
         remote_name: &str,
     ) -> Result<Mailbox> {
-        if remote_name.trim().is_empty()
-            || remote_name.starts_with('/')
-            || remote_name
-                .chars()
-                .any(|character| matches!(character, '\0' | '\r' | '\n'))
-        {
-            return Err(Error::InvalidData(
-                "mailbox name must not be empty, start with '/', or contain control characters"
-                    .to_string(),
-            ));
-        }
+        validate_mailbox_name(remote_name)?;
         let account_id = i64::try_from(account_id.get()).map_err(|_| {
             Error::InvalidData(format!(
                 "account id {} does not fit in the database",
@@ -161,6 +151,71 @@ impl Database {
         .await
         .map_err(db_error)?;
         Ok(mailbox_from_model(model))
+    }
+
+    /// Rename a local-only mailbox.
+    pub async fn rename_local_mailbox(&self, id: MailboxId, new_name: &str) -> Result<Mailbox> {
+        validate_mailbox_name(new_name)?;
+        let id = i64::try_from(id.get())
+            .map_err(|_| Error::InvalidData(format!("mailbox id {} does not fit", id.get())))?;
+        let model = mailbox::Entity::find_by_id(id)
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
+        let existing = mailbox_from_model(model.clone());
+        if !existing.local_only {
+            return Err(Error::Unsupported(
+                "only local-only mailboxes can be renamed".to_string(),
+            ));
+        }
+        if existing.remote_name == new_name {
+            return Ok(existing);
+        }
+        let collision = mailbox::Entity::find()
+            .filter(mailbox::Column::AccountId.eq(model.account_id))
+            .filter(mailbox::Column::RemoteName.eq(new_name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?;
+        if collision.is_some() {
+            return Err(Error::Conflict(format!(
+                "mailbox {new_name} already exists"
+            )));
+        }
+        let mut active: mailbox::ActiveModel = model.into();
+        active.remote_name = Set(new_name.to_string());
+        active.updated_at = Set(now_epoch());
+        let updated = active.update(self.connection()).await.map_err(db_error)?;
+        Ok(mailbox_from_model(updated))
+    }
+
+    /// Delete a mailbox and its local message rows.
+    ///
+    /// Callers must remove stored content before invoking this method.
+    pub async fn delete_mailbox(&self, id: MailboxId) -> Result<()> {
+        let id = i64::try_from(id.get())
+            .map_err(|_| Error::InvalidData(format!("mailbox id {} does not fit", id.get())))?;
+        message::Entity::delete_many()
+            .filter(message::Column::MailboxId.eq(id))
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        sync_state::Entity::delete_many()
+            .filter(sync_state::Column::MailboxId.eq(id))
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        pending_operation::Entity::delete_many()
+            .filter(pending_operation::Column::MailboxId.eq(id))
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        mailbox::Entity::delete_by_id(id)
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        Ok(())
     }
 
     /// List the mailboxes persisted for an account.
@@ -273,6 +328,21 @@ impl Database {
             .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
         Ok(model.into())
     }
+}
+
+fn validate_mailbox_name(remote_name: &str) -> Result<()> {
+    if remote_name.trim().is_empty()
+        || remote_name.starts_with('/')
+        || remote_name
+            .chars()
+            .any(|character| matches!(character, '\0' | '\r' | '\n'))
+    {
+        return Err(Error::InvalidData(
+            "mailbox name must not be empty, start with '/', or contain control characters"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn mailbox_from_model(model: mailbox::Model) -> Mailbox {
