@@ -248,7 +248,7 @@ Supported future adapter directions:
 |---|---|---|
 | In-process typed API | Current implementation; lowest overhead | Current |
 | Custom IMAP synchronization extension | Expose the same operations on a dedicated internal IMAP listener with a capability such as `X-IMAPCACHE-SYNC` | Current (G99) |
-| Dedicated internal RPC / Unix socket | Process or language separation with a typed internal protocol | Deferred (G100) |
+| Dedicated internal RPC / Unix socket | Process or language separation with a typed internal protocol | Current (G100) |
 | Durable event log / outbox | Decoupled, replayable synchronization events | Deferred (G101) |
 
 The following rules keep those adapters possible:
@@ -280,6 +280,49 @@ turn remote-state application into client mutations.
 The internal RPC adapter must use a dedicated socket or endpoint and must not
 reuse the client-facing IMAP port.
 
+#### G101 durable event log
+
+The G101 adapter stores remote-state events in `sync_events` and consumer
+checkpoints in `sync_event_checkpoints`. Each event has a stable id, an
+account, a mailbox, a mailbox-local sequence, a type, a JSON payload, and a
+creation timestamp. The sequence is assigned inside the append transaction, so
+events for one mailbox are totally ordered.
+
+Reads return events after the consumer checkpoint or an explicit sequence.
+Reading does not advance the checkpoint. `event-ack` advances the checkpoint
+only for the next expected sequence; duplicate acknowledgements are no-ops and
+out-of-order acknowledgements return `conflict`. Resetting a checkpoint makes
+the mailbox log replayable. This gives at-least-once delivery with duplicate
+suppression at the consumer.
+
+The log stores remote-state metadata only, not message content. Appending an
+event never enqueues a client operation. The external synchronizer decides
+which remote-state changes to record and how to process them; the M1-service
+owns durability, ordering, checkpoints, and replay state.
+
+#### G100 internal RPC adapter
+
+The G100 adapter is implemented in `src/internal/rpc.rs` and shares contract
+execution with the G99 adapter through `src/internal/contract.rs`. It uses a
+Unix-domain socket, not a TCP port. The socket is created with mode `0600` and
+requires a token that is independent of client passwords. The adapter rejects a
+path that exists and is not a socket; a stale socket is removed at bind time and
+the socket file is removed on shutdown.
+
+Frames use a one-byte kind and a four-byte big-endian length. Kind `0` carries
+JSON control payloads and kind `1` carries binary content. The first control
+frame is a version-and-token handshake. Subsequent calls are `request`,
+`batch`, `content-put`, `content-get`, or `ping`. Requests use the same owned
+`SyncRequestEnvelope` and `SyncResponse` types as G99. Responses use
+`SyncOutcome` and `SyncErrorKind`.
+
+The adapter enforces a maximum frame size, applies a per-request timeout, and
+aborts active connections on shutdown. It does not open upstream connections,
+does not access mailbox tables or message files, and does not implement mailbox
+policy. The external synchronizer remains responsible for upstream connections,
+scheduling, retries, and policy decisions. The adapter is available on Unix
+platforms only.
+
 #### G99 custom IMAP synchronization adapter
 
 The G99 adapter is implemented in `src/internal/`. It is a dedicated listener,
@@ -310,8 +353,8 @@ implement mailbox policy. An external synchronizer remains responsible for
 upstream connections, scheduling, retries, and policy decisions.
 
 G98 defined the contract and the in-process implementation. G99 adds the
-custom IMAP synchronization adapter. G100 and G101 remain future adapters; they
-must satisfy the same contract.
+custom IMAP synchronization adapter, G100 adds the Unix-domain RPC adapter, and
+G101 adds the durable event log.
 
 Every adapter is an implementation of the G98 M1-service contract. An adapter
 translates transport framing, authentication, errors, and streaming; it does

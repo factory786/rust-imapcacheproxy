@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::config::{EffectiveMailboxPolicy, PolicyRegistry};
 use crate::database::{
     Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, PendingBodyDownload,
+    SyncEvent,
 };
 use crate::error::{Error, Result};
 use crate::mailbox::{
@@ -270,6 +271,58 @@ impl MailboxService {
 
     pub async fn fail_body_download(&self, id: i64, error: &str) -> Result<()> {
         self.database.fail_body_download(id, error).await
+    }
+
+    // ----- Durable remote-state event log ------------------------------
+
+    /// Append a remote-state event to a mailbox-local ordered log.
+    pub async fn append_sync_event(
+        &self,
+        account: AccountId,
+        mailbox: MailboxId,
+        event_type: &str,
+        payload: &serde_json::Value,
+    ) -> Result<SyncEvent> {
+        let mailbox_record = self.find_mailbox(mailbox).await?;
+        if mailbox_record.account != account {
+            return Err(Error::InvalidData(format!(
+                "mailbox {} does not belong to account {}",
+                mailbox.get(),
+                account.get()
+            )));
+        }
+        self.database
+            .append_sync_event(account, mailbox, event_type, payload)
+            .await
+    }
+
+    /// Read events after the consumer checkpoint or an explicit sequence.
+    pub async fn read_sync_events(
+        &self,
+        consumer: &str,
+        mailbox: MailboxId,
+        after_sequence: Option<u64>,
+        limit: u32,
+    ) -> Result<(Vec<SyncEvent>, u64)> {
+        self.database
+            .read_sync_events(consumer, mailbox, after_sequence, limit)
+            .await
+    }
+
+    /// Acknowledge one event in order.
+    pub async fn ack_sync_event(&self, consumer: &str, event_id: i64) -> Result<u64> {
+        self.database.ack_sync_event(consumer, event_id).await
+    }
+
+    /// Reset a consumer checkpoint so the mailbox log can be replayed.
+    pub async fn reset_sync_event_checkpoint(
+        &self,
+        consumer: &str,
+        mailbox: MailboxId,
+    ) -> Result<()> {
+        self.database
+            .reset_sync_event_checkpoint(consumer, mailbox)
+            .await
     }
 
     pub async fn enqueue_mailbox_operation(

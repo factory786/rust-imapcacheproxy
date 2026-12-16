@@ -1323,11 +1323,11 @@ record and `GOALS.md` G99 for evidence.
 - Run an external synchronizer process that owns upstream connections and
   scheduling and connects to the RPC endpoint.
 
-**Status:** Incomplete. Milestone 16 is complete; this milestone is now the
-earliest incomplete non-deferred milestone. M1-service provides the RPC server
-only. The external synchronizer is not part of M1-service and must not access
-mailbox tables or message files. Security review is required before the
-transport and authentication design is implemented.
+**Status:** Complete. G100 is achieved. The Unix-domain RPC adapter is
+implemented on `feature/G100-G101-internal-adapters` and merged into `agent/master`.
+M1-service provides the RPC endpoint only. The external synchronizer remains a
+separate process and must not access mailbox tables or message files. See §16.2
+for the decision record and `GOALS.md` G100 for evidence.
 
 ## Milestone 18 — Durable Event Log or Outbox
 
@@ -1414,16 +1414,15 @@ for context and are not eligible for selection. The active registry is:
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
 | 15 | Advanced mailbox policies | G94 | Complete |
 | 16 | Custom IMAP synchronization extension | G99 | Complete |
-| 17 | Dedicated internal RPC or Unix socket | G100 | **Incomplete** |
-| 18 | Durable event log or outbox | G101 | **Incomplete** |
+| 17 | Dedicated internal RPC or Unix socket | G100 | Complete |
+| 18 | Durable event log or outbox | G101 | Complete |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete.
-Milestones 15 and 16 are complete. Milestone 17 is now the earliest incomplete
-non-deferred milestone. Milestone 18 remains active and must run after
-Milestone 17. Milestone 11 remains deferred by operator decision. G102 remains
-deferred backlog and is not assigned to a milestone.
+Milestones 15, 16, 17, and 18 are complete. Milestone 11 remains deferred by
+operator decision. G102 remains deferred backlog and is not assigned to a
+milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1452,6 +1451,105 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestone 18 — Durable event log or outbox (G101)
+
+- **Operator request:** Continue Bulk Milestone Stack Mode after Milestone 17.
+  Do not re-ask answered questions; apply recommendations and proceed.
+- **Milestone and exit condition:** Milestone 18 / G101. A durable per-mailbox
+  event log persists remote-state events, supports at-least-once reads,
+  in-order acknowledgement, duplicate suppression, checkpoints, and replay,
+  and exposes the operations through the shared contract. The full validation
+  suite passes.
+- **Questions asked (with recommendations):**
+  1. Event log or outbox? Recommendation: event log with consumer checkpoints;
+     it directly supports replay and decoupled workers.
+  2. Where should events live? Recommendation: the existing metadata database,
+     with `sync_events` and `sync_event_checkpoints`.
+  3. How should per-mailbox ordering work? Recommendation: a transactional
+     mailbox-local sequence, serialized in-process.
+  4. How should at-least-once work? Recommendation: reads do not advance the
+     checkpoint; acknowledgement does.
+  5. How should duplicate suppression work? Recommendation: stable event ids
+     and idempotent duplicate acknowledgement.
+  6. How should out-of-order acknowledgement behave? Recommendation: reject it
+     with `conflict`.
+  7. How should replay work? Recommendation: delete the consumer checkpoint
+     with `event-checkpoint-reset`.
+  8. Should events contain message content? Recommendation: no; store metadata
+     and use the existing content operations.
+  9. How should remote events avoid client mutations? Recommendation: event
+     append only writes the log; it never enqueues operations.
+  10. Run limit? Recommendation: complete Milestone 18, report, and stop.
+- **Operator answers or explicit delegation:** Prior instruction delegated
+  answered and recommendation-only decisions to the agent and required
+  continuation under BMSM.
+- **Accepted decisions:** Implemented as recommended. Events are durable and
+  per-mailbox ordered. Reads are at-least-once. Acknowledgement is in order
+  and idempotent. Checkpoints can be reset for replay. Payloads contain
+  metadata only. Appending an event never enqueues a client operation.
+- **Deferrals and partial-goal treatment:** Event retention and compaction,
+  cross-process append serialization beyond SQLite's writer model, and a
+  standalone worker binary remain outside this goal. Milestone 11 remains
+  deferred.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  event-log conformance tests through both adapters, and concurrent-append
+  ordering. No live upstream account is required.
+- **Outcome:** G101 achieved. Validation passed: 225 library tests, 4 codec
+  tests, 16 integration tests, 3 sync-adapter tests, 3 RPC-adapter tests, and 1
+  ignored real-client test. Commit recorded on `feature/G100-G101-internal-adapters`.
+
+### 2026-12-16 — Milestone 17 — Dedicated internal RPC or Unix socket (G100)
+
+- **Operator request:** Continue Bulk Milestone Stack Mode after Milestone 16.
+  Do not re-ask answered questions; apply recommendations and proceed.
+- **Milestone and exit condition:** Milestone 17 / G100. A dedicated
+  Unix-domain RPC adapter exposes the G98 contract with version negotiation,
+  owned request/response types, streaming content, authentication context,
+  shared errors, frame limits, timeouts, and conformance tests. The full
+  validation suite passes.
+- **Questions asked (with recommendations):**
+  1. Unix socket or TCP RPC? Recommendation: Unix-domain socket; it avoids a
+     network listener and supports filesystem permissions.
+  2. Where should it live? Recommendation: `src/internal/rpc.rs`, sharing
+     contract execution with G99 through `src/internal/contract.rs`.
+  3. How should framing work? Recommendation: one-byte kind plus a four-byte
+     big-endian length; JSON control frames and binary content frames.
+  4. How should authentication work? Recommendation: a separate RPC token in
+     the first version-and-token handshake.
+  5. What permissions should the socket have? Recommendation: mode `0600`.
+  6. Should it be enabled by default? Recommendation: no; require
+     `--rpc-socket`.
+  7. How should content stream? Recommendation: `content-put` declares a
+     length and sends a binary frame; `content-get` returns a length and a
+     binary frame.
+  8. How should backpressure and cancellation work? Recommendation: one frame
+     at a time, a maximum frame size, a per-request timeout, and abort active
+     connections on shutdown.
+  9. How should stale sockets be handled? Recommendation: remove a path only
+     when it is a socket; reject regular files.
+  10. Run limit? Recommendation: complete Milestone 17, report, then continue
+      to Milestone 18 under BMSM.
+- **Operator answers or explicit delegation:** Prior instruction delegated
+  answered and recommendation-only decisions to the agent and required
+  continuation under BMSM.
+- **Accepted decisions:** Implemented as recommended. The adapter is a
+  Unix-domain socket with mode `0600` and a separate token. It shares contract
+  execution and idempotency with G99. It uses length-prefixed frames, enforces
+  frame limits and timeouts, and removes its socket on shutdown. The external
+  synchronizer remains separate.
+- **Deferrals and partial-goal treatment:** A full external synchronizer
+  binary, cross-platform Windows transport, and multi-process deployment remain
+  outside this goal. G101 remains active and unimplemented. Milestone 11 remains
+  deferred.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  RPC conformance tests, socket-permission checks, and a manual binary check.
+  No live upstream account is required.
+- **Outcome:** G100 achieved. Validation passed: 225 library tests, 4 codec
+  tests, 16 integration tests, 2 sync-adapter tests, 2 RPC-adapter tests, and 1
+  ignored real-client test. Commit recorded on `feature/G100-G101-internal-adapters`.
 
 ### 2026-12-16 — Milestone 16 — Custom IMAP synchronization extension (G99)
 

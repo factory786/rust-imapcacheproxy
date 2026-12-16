@@ -7,5 +7,5 @@ pub use policy::{EffectiveMailboxPolicy, PolicyRegistry, DEFAULT_DOWNLOAD_WINDOW
 pub use settings::{
     AccountConfig, AccountRetentionConfig, Config, MailboxPolicyConfig, RetentionConfig,
     SecurityMode, SyncPolicyConfig, SyncToken, UpstreamConfig, DEFAULT_MAX_CONCURRENT_FETCHES,
-    DEFAULT_MAX_FETCH_BYTES, DEFAULT_SYNC_MAX_LITERAL_BYTES,
+    DEFAULT_MAX_FETCH_BYTES, DEFAULT_RPC_MAX_FRAME_BYTES, DEFAULT_SYNC_MAX_LITERAL_BYTES,
 };

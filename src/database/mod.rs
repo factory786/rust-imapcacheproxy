@@ -6,6 +6,7 @@
 mod accounts;
 mod content_state;
 pub mod entities;
+mod events;
 mod eviction;
 mod health;
 mod mailboxes;
@@ -26,6 +27,7 @@ use sea_orm::{ConnectOptions, Database as SeaDatabase, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 
 use crate::error::{Error, Result};
+pub use events::SyncEvent;
 pub use health::{AccountHealth, HealthReport, HealthTotals};
 pub use operations::{MailboxOperation, PendingBodyDownload};
 pub use sync_state::{MailboxSyncCheckpoint, MailboxSyncCursor};
@@ -155,6 +157,7 @@ impl DatabaseConfig {
 #[derive(Debug, Clone)]
 pub struct Database {
     connection: DatabaseConnection,
+    event_append_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Database {
@@ -178,7 +181,10 @@ impl Database {
         }
 
         let connection = SeaDatabase::connect(options).await.map_err(db_error)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            event_append_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        })
     }
 
     /// Access the underlying SeaORM connection.

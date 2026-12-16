@@ -655,6 +655,24 @@ The implementation must enforce a single mailbox-data ownership boundary:
 - Adapter errors must use the shared taxonomy.
 - The adapter must not open upstream connections or expose database or
   message-store handles.
+- The dedicated internal RPC adapter must use a Unix-domain socket or an
+  equivalent dedicated endpoint, never the client-facing IMAP port.
+- It must create a Unix-domain socket with restrictive permissions and require
+  a control-plane token that is independent of client passwords.
+- It must negotiate a protocol version, carry owned request and response
+  payloads, support batch calls and streaming content, and enforce frame-size
+  limits and request timeouts.
+- It must share the contract error taxonomy and idempotency semantics with the
+  other adapters.
+- The durable event log must assign a total order per mailbox and persist
+  events and consumer checkpoints across restarts.
+- Reads must not advance a checkpoint. Acknowledgement must advance it in
+  order, tolerate duplicate acknowledgements, and reject out-of-order
+  acknowledgements.
+- Consumers must be able to reset a checkpoint and replay a mailbox log.
+- Remote-state events must not enqueue client mutations.
+- Event payloads must not duplicate message content that belongs in the
+  message store.
 
 ## 11. Security Requirements
 

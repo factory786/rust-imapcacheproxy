@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, per-mailbox policies, and the custom IMAP synchronization adapter implemented through G98, G78, G94, and G99
+**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, per-mailbox policies, internal synchronization adapters, and the durable event log implemented through G98, G78, G94, G99, G100, and G101
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -66,8 +66,8 @@ _Last updated: 2026-12-16._
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
-| 15. Future extensions | 6 | 0 | 2 | 2 |
-| **Total** | **85** | **13** | **6** | **2** |
+| 15. Future extensions | 8 | 0 | 0 | 2 |
+| **Total** | **87** | **13** | **4** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2610,9 +2610,9 @@ external synchronizer is not part of M1-service.
 
 **Commit:** `bb050c6` on `feature/G99-sync-extension`; merged as `290a5e0`.
 
-### G100 — Add a dedicated internal RPC or Unix-socket adapter ⬜
+### G100 — Add a dedicated internal RPC or Unix-socket adapter ✅
 
-Planned for Milestone 17.
+**Status:** Achieved (2026-12-16).
 
 Implement a transport-neutral internal RPC or Unix-socket adapter for process or
 language separation.
@@ -2631,9 +2631,67 @@ synchronizer is not part of M1-service.
 - Backpressure, timeouts, and cancellation.
 - Conformance tests against the M1-service contract.
 
-### G101 — Add a durable event-log or outbox adapter ⬜
+**Acceptance criteria:**
+- The adapter uses a dedicated Unix-domain socket, not the client IMAP port.
+- The socket is created with mode `0600`.
+- A control-plane token is required and compared in constant time.
+- The handshake negotiates protocol version 1.
+- Requests and responses use the shared owned DTOs.
+- Batch calls and streaming content frames are supported.
+- Frame size limits and per-request timeouts are enforced.
+- Shutdown aborts active connections and removes the socket file.
+- The full validation suite passes.
 
-Planned for Milestone 18.
+**Implementation details:**
+- `src/internal/rpc.rs` — Unix-domain listener, frame codec, handshake,
+  request execution, content frames, timeouts, and socket lifecycle.
+- `src/internal/contract.rs` — shared contract execution and idempotency cache
+  used by both G99 and G100.
+- `src/config/settings.rs` — `rpc_socket`, `rpc_token`, and
+  `rpc_max_frame_bytes` with validation.
+- `src/main.rs` — starts the RPC listener only when `--rpc-socket` is
+  configured and stops it with the client listener.
+- `tests/rpc_adapter.rs` — conformance tests for handshake, contract calls,
+  batch, content, queues, errors, and socket permissions.
+
+**Protocol summary:**
+- First JSON frame: `{"version":1,"token":"..."}`.
+- Response: `{"version":1,"capability":"X-IMAPCACHE-SYNC"}`.
+- Calls: `request`, `batch`, `content-put`, `content-get`, and `ping`.
+- Frame header: one-byte kind and four-byte big-endian length.
+- Kind `0` is JSON; kind `1` is binary content.
+- Responses use `SyncOutcome`, `SyncResponse`, and `SyncErrorKind`.
+- Per-request timeout is 120 seconds; oversized frames are rejected.
+
+**Security properties:**
+- Unix-domain socket only; no TCP listener.
+- Socket mode `0600`.
+- Separate `IMAPCACHEPROXY_RPC_TOKEN`; never a client password.
+- Constant-time token comparison.
+- Token is redacted from debug output.
+- Stale socket files are removed only when the path is a socket.
+- A path that exists and is not a socket is rejected.
+
+**Tests added:**
+- `tests/rpc_adapter.rs::rpc_adapter_negotiates_and_exposes_the_contract`
+- `tests/rpc_adapter.rs::rpc_adapter_drives_body_and_operation_queues`
+- `config::settings::tests::rpc_socket_requires_token_and_frame_limit`
+
+**Validation:**
+- `cargo fmt --check` — passed.
+- `cargo check` — passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` — passed.
+- `cargo test` — 225 library tests, 4 codec tests, 16 integration tests, 2
+  sync-adapter tests, and 2 RPC-adapter tests passed; 1 real-client test ignored
+  by design; 0 failures.
+- Manual start with `--rpc-socket` verified the handshake, `accounts` request,
+  and `ping` against the real binary.
+
+**Commit:** Pending; recorded on `feature/G100-G101-internal-adapters`.
+
+### G101 — Add a durable event-log or outbox adapter ✅
+
+**Status:** Achieved (2026-12-16).
 
 Implement a durable event-log or outbox adapter for decoupled synchronization.
 
@@ -2649,6 +2707,59 @@ synchronizer is not part of M1-service.
 - Replay and checkpoint semantics.
 - Remote-state events must not become client mutations.
 - Conformance tests against the M1-service contract.
+
+**Acceptance criteria:**
+- Events are persisted in the metadata database with a stable id and a
+  mailbox-local sequence.
+- The sequence is assigned transactionally, so concurrent appends for one
+  mailbox remain totally ordered.
+- Reads do not advance a consumer checkpoint.
+- Acknowledgement advances the checkpoint only in order.
+- Duplicate acknowledgements are no-ops; out-of-order acknowledgements return
+  `conflict`.
+- A consumer can reset its checkpoint and replay the mailbox log.
+- Remote-state events do not enqueue client operations.
+- The full validation suite passes.
+
+**Implementation details:**
+- `src/database/migrations/m20261215_000005_create_sync_events.rs` — creates
+  `sync_events` and `sync_event_checkpoints`.
+- `src/database/entities/sync_event.rs` and
+  `src/database/entities/sync_event_checkpoint.rs` — SeaORM models.
+- `src/database/events.rs` — transactional append, checkpointed reads,
+  in-order acknowledgement, duplicate suppression, and reset.
+- `src/service.rs` — M1-service methods for append, read, ack, and reset.
+- `src/internal/protocol.rs` — `SyncEvent`, `events-read`, `event-ack`,
+  `event-checkpoint-reset`, and `event-append`.
+- `src/internal/contract.rs` — shared handlers used by G99 and G100.
+- `tests/sync_adapter.rs` and `tests/rpc_adapter.rs` — adapter conformance
+  tests, including concurrent ordering and replay.
+
+**Semantics:**
+- `sequence` is per mailbox and starts at 1.
+- `event-append` returns the stored event and sequence.
+- `events-read` returns events after the checkpoint or an explicit
+  `after_sequence`, plus the current checkpoint.
+- `event-ack` returns the new checkpoint.
+- `event-checkpoint-reset` deletes the checkpoint and returns `ok`.
+- Event payloads are JSON metadata. Message content remains in the message
+  store.
+
+**Tests added:**
+- `tests/sync_adapter.rs::adapter_exposes_durable_ordered_event_log`
+- `tests/rpc_adapter.rs::rpc_adapter_exposes_the_durable_event_log`
+- `database::schema_tests::core_schema_tables_exist` now checks both event
+  tables.
+
+**Validation:**
+- `cargo fmt --check` — passed.
+- `cargo check` — passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` — passed.
+- `cargo test` — 225 library tests, 4 codec tests, 16 integration tests, 3
+  sync-adapter tests, and 3 RPC-adapter tests passed; 1 real-client test ignored
+  by design; 0 failures.
+
+**Commit:** Pending; recorded on `feature/G100-G101-internal-adapters`.
 
 ### G102 — Implement full QRESYNC/VANISHED synchronization ⏸
 
