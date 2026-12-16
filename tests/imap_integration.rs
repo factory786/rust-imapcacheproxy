@@ -506,3 +506,66 @@ async fn rename_rejects_existing_local_mailbox_name() {
     let select = client.command("P5", "P5 SELECT \"work/Sent\"").await;
     assert!(select.contains("P5 OK"), "select response: {select}");
 }
+
+#[tokio::test]
+async fn copy_and_move_to_local_only_mailbox_stay_local() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("Q1", "Q1 LOGIN alice secret").await;
+    assert!(login.contains("Q1 OK"), "login response: {login}");
+    let sent = client.command("Q2", "Q2 CREATE \"work/Sent\"").await;
+    assert!(sent.contains("Q2 OK"), "create response: {sent}");
+    let archive = client.command("Q3", "Q3 CREATE \"work/Archive\"").await;
+    assert!(archive.contains("Q3 OK"), "create response: {archive}");
+
+    let content = b"Subject: copied\r\n\r\ncopy body\r\n";
+    let prefix = format!("Q4 APPEND \"work/Sent\" {{{}}}", content.len());
+    let append = client.command_with_literal("Q4", &prefix, content).await;
+    assert!(append.contains("Q4 OK"), "append response: {append}");
+
+    let select = client.command("Q5", "Q5 SELECT \"work/Sent\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+    let copy = client.command("Q6", "Q6 COPY 1 \"work/Archive\"").await;
+    assert!(copy.contains("Q6 OK"), "copy response: {copy}");
+    let select = client.command("Q7", "Q7 SELECT \"work/Archive\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+    let fetch = client.command("Q8", "Q8 UID FETCH 1 (BODY.PEEK[])").await;
+    assert!(fetch.contains("copy body"), "fetch response: {fetch}");
+
+    let select = client.command("Q9", "Q9 SELECT \"work/Sent\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+    let move_response = client.command("Q10", "Q10 MOVE 1 \"work/Archive\"").await;
+    assert!(
+        move_response.contains("Q10 OK"),
+        "move response: {move_response}"
+    );
+    assert!(
+        move_response.contains("* 1 EXPUNGE"),
+        "move response: {move_response}"
+    );
+    let select = client.command("Q11", "Q11 SELECT \"work/Sent\"").await;
+    assert!(select.contains("* 0 EXISTS"), "select response: {select}");
+    let select = client.command("Q12", "Q12 SELECT \"work/Archive\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let select = client.command("Q13", "Q13 SELECT \"work/Sent\"").await;
+    assert!(select.contains("* 0 EXISTS"), "select response: {select}");
+    let copy_upstream = client.command("Q14", "Q14 COPY 1 \"work/INBOX\"").await;
+    assert!(
+        copy_upstream.contains("Q14 NO [CANNOT]"),
+        "copy response: {copy_upstream}"
+    );
+
+    let pending = fixture
+        .database
+        .pending_mailbox_operations(fixture.account_id)
+        .await
+        .unwrap();
+    assert!(
+        pending.is_empty(),
+        "unexpected queued operations: {pending:?}"
+    );
+}

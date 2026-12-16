@@ -673,7 +673,11 @@ impl MailboxService {
         Ok(removed)
     }
 
-    /// Copy or move messages to another local mailbox and queue the upstream operation.
+    /// Copy or move messages to another local mailbox.
+    ///
+    /// A local-only destination keeps the operation entirely local. A
+    /// local-only source cannot be transferred to an upstream mailbox because
+    /// no upstream UID exists.
     pub async fn transfer(
         &self,
         source: &ScopedMailbox,
@@ -682,6 +686,12 @@ impl MailboxService {
         uids: &[u32],
         move_messages: bool,
     ) -> Result<()> {
+        if source.mailbox.local_only && !destination.mailbox.local_only {
+            return Err(Error::Unsupported(
+                "copy or move from a local-only mailbox to an upstream mailbox is not supported"
+                    .to_string(),
+            ));
+        }
         let mut copied_uids = Vec::new();
         for uid in uids {
             let Some(message) = self
@@ -737,7 +747,7 @@ impl MailboxService {
                 }
             }
         }
-        if !copied_uids.is_empty() {
+        if !copied_uids.is_empty() && !destination.mailbox.local_only {
             self.database
                 .enqueue_mailbox_operation(
                     source.mailbox.account,

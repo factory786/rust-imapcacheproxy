@@ -1150,7 +1150,8 @@ impl Session {
                 return Ok(());
             }
         };
-        self.backend
+        if let Err(error) = self
+            .backend
             .transfer(
                 &snapshot.scoped,
                 snapshot.uidvalidity,
@@ -1158,7 +1159,22 @@ impl Session {
                 &uids,
                 move_messages,
             )
-            .await?;
+            .await
+        {
+            if matches!(error, Error::Unsupported(_)) {
+                write_line(
+                    writer,
+                    &format!(
+                        "{} NO [CANNOT] copy or move from a local-only mailbox to an upstream mailbox is not supported",
+                        command.tag
+                    ),
+                )
+                .await?;
+                return Ok(());
+            }
+            self.respond_error(&command.tag, error, writer).await?;
+            return Ok(());
+        }
         if move_messages {
             for uid in &uids {
                 if let Some(index) = snapshot
