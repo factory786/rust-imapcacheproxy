@@ -160,6 +160,19 @@ impl Session {
                         write_line(writer, &format!("{tag} OK CLOSE completed")).await
                     }
                     "CHECK" => write_line(writer, &format!("{tag} OK CHECK completed")).await,
+                    "SUBSCRIBE" | "UNSUBSCRIBE" => {
+                        write_line(writer, &format!("{tag} OK {} completed", command.name)).await
+                    }
+                    "CREATE" | "DELETE" | "RENAME" | "APPEND" => {
+                        write_line(
+                            writer,
+                            &format!(
+                                "{tag} NO [CANNOT] {} is not supported; change mailboxes upstream",
+                                command.name
+                            ),
+                        )
+                        .await
+                    }
                     other => {
                         write_line(
                             writer,

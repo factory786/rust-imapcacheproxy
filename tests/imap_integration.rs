@@ -119,3 +119,37 @@ async fn authentication_failure_and_missing_mailbox_are_reported() {
         "missing response: {missing}"
     );
 }
+
+#[tokio::test]
+async fn unsupported_mailbox_mutations_return_no_not_bad() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("D1", "D1 LOGIN alice secret").await;
+    assert!(login.contains("D1 OK"), "login response: {login}");
+
+    for (tag, command) in [
+        ("D2", "D2 CREATE \"Queue\""),
+        ("D3", "D3 DELETE \"Queue\""),
+        ("D4", "D4 RENAME \"Queue\" \"Outbox\""),
+        ("D5", "D5 APPEND \"work/INBOX\""),
+    ] {
+        let response = client.command(tag, command).await;
+        assert!(
+            response.contains(&format!("{tag} NO [CANNOT]")),
+            "{command} response: {response}"
+        );
+        assert!(
+            !response.contains(&format!("{tag} BAD")),
+            "{command}: {response}"
+        );
+    }
+
+    let subscribe = client.command("D6", "D6 SUBSCRIBE \"work/INBOX\"").await;
+    assert!(
+        subscribe.contains("D6 OK"),
+        "subscribe response: {subscribe}"
+    );
+}
