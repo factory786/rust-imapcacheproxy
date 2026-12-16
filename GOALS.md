@@ -2620,7 +2620,7 @@ real-client test.
 
 **Commit:** `3f0037f`.
 
-### G105 — Implement local COPY and MOVE to local-only mailboxes ⬜
+### G105 — Implement local COPY and MOVE to local-only mailboxes ✅
 
 Keep message copies inside the local cache when the destination is local-only.
 
@@ -2630,6 +2630,33 @@ Keep message copies inside the local cache when the destination is local-only.
 - `MOVE` removes the source message and emits the expected `EXPUNGE` response.
 - Copying or moving from a local-only mailbox to an upstream mailbox returns
   `NO` because no upstream UID exists.
+
+**Implementation:**
+- `MailboxService::transfer` copies metadata and content locally and queues an
+  upstream operation only when the destination is not local-only.
+- A local-only source with an upstream destination is rejected before any
+  local mutation.
+- `server::session` maps that rejection to `NO [CANNOT]` and keeps the session
+  usable.
+
+**Tests:**
+- `tests/imap_integration.rs::copy_and_move_to_local_only_mailbox_stay_local`
+  verifies local copy, local move, `EXPUNGE`, content preservation, and that no
+  pending upstream operation is queued.
+
+**Known limitation:** moving a message from an upstream mailbox to a
+local-only mailbox does not modify the upstream source, because the accepted
+Milestone 19 decision forbids queueing an upstream operation for a local-only
+destination. The source message can reappear after the next upstream
+synchronization. Upstream queued APPEND and a local-destination move policy
+remain backlog.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 212 library tests, 15 integration tests, 4 codec tests, and 1 ignored
+real-client test.
+
+**Commit:** `59ba90c`.
 
 ### G106 — Advertise SPECIAL-USE mailbox attributes ⬜
 
