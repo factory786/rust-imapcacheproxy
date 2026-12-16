@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 5 | 0 | 2 | 0 |
+| 14. Testing and validation | 6 | 0 | 1 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **77** | **12** | **6** | **5** |
+| **Total** | **78** | **12** | **5** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2323,7 +2323,7 @@ Test:
 
 **Status:** Achieved.
 
-### G92 — Establish end-to-end acceptance tests ⬜
+### G92 — Establish end-to-end acceptance tests ✅
 
 Verify the complete workflow:
 
@@ -2346,6 +2346,37 @@ Verify the complete workflow:
 - Results are documented.
 - Critical operations have automated coverage.
 - Two accounts remain independent throughout the workflow.
+
+**Implementation:**
+- `upstream::sync::tests::acceptance_two_accounts_sync_and_serve_through_local_imap`
+  runs the workflow against two fake upstream servers and a real local IMAP
+  listener:
+  1. Persists two accounts through `Database::sync_accounts`.
+  2. Connects and synchronizes both accounts.
+  3. Downloads queued recent bodies with `process_pending_body_downloads`.
+  4. Stops both upstream connections and servers.
+  5. Starts the local server and authenticates one local user for both accounts.
+  6. Lists `work/INBOX` and `personal/INBOX` from one session.
+  7. Selects each mailbox from two concurrent clients.
+  8. Fetches headers concurrently from both accounts.
+  9. Fetches full cached bodies from both accounts after upstream shutdown.
+- `upstream::sync::tests::one_account_failure_does_not_stop_other_accounts`
+  synchronizes one reachable and one unreachable account through
+  `sync_configured_accounts` and verifies the reachable account still completes.
+- `upstream::sync::tests::checkpoint_survives_restart_and_resumes_sync` and
+  `incremental_sync_adds_only_new_messages` cover upstream restoration and
+  resumed incremental synchronization.
+
+**Results:** The acceptance test passes with two independent account prefixes
+served simultaneously from one local IMAP server.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 207 library tests, 3 integration tests, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved.
 
 ---
 

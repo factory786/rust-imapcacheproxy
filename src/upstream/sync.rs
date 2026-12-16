@@ -375,11 +375,15 @@ mod tests {
     use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
     use crate::database::{Database, DatabaseConfig};
     use crate::mailbox::{AccountId, AuthReference, TlsMode};
+    use crate::server::{bind, ServerConfig, StaticAuthenticator};
     use crate::service::MailboxService;
     use crate::storage::{FilesystemMessageStore, MessageStore};
     use crate::upstream::credentials::StaticCredentialProvider;
     use crate::upstream::test_server::{spawn_tls, TestMailbox, TestServer, TestServerOptions};
     use crate::upstream::{TlsConnectorFactory, UpstreamConnectionConfig};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::TcpStream;
 
     use super::*;
 
@@ -631,6 +635,61 @@ mod tests {
             .into_iter()
             .find(|mailbox| mailbox.remote_name == "INBOX")
             .unwrap()
+    }
+
+    struct LocalClient {
+        reader: BufReader<OwnedReadHalf>,
+        writer: OwnedWriteHalf,
+    }
+
+    impl LocalClient {
+        async fn connect(addr: std::net::SocketAddr) -> Self {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            let (reader, writer) = stream.into_split();
+            Self {
+                reader: BufReader::new(reader),
+                writer,
+            }
+        }
+
+        async fn line(&mut self) -> String {
+            let mut line = String::new();
+            self.reader.read_line(&mut line).await.unwrap();
+            line
+        }
+
+        async fn command(&mut self, tag: &str, command: &str) -> String {
+            self.writer.write_all(command.as_bytes()).await.unwrap();
+            self.writer.write_all(b"\r\n").await.unwrap();
+            self.writer.flush().await.unwrap();
+            self.read_until(tag).await
+        }
+
+        async fn read_until(&mut self, tag: &str) -> String {
+            let mut output = String::new();
+            loop {
+                let line = self.line().await;
+                output.push_str(&line);
+                if let Some(length) = literal_length(&line) {
+                    let mut bytes = vec![0u8; length];
+                    self.reader.read_exact(&mut bytes).await.unwrap();
+                    output.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                if line.starts_with(&format!("{tag} ")) {
+                    break;
+                }
+            }
+            output
+        }
+    }
+
+    fn literal_length(line: &str) -> Option<usize> {
+        let end = line.trim_end_matches(['\r', '\n']);
+        let start = end.rfind('{')?;
+        if !end.ends_with('}') {
+            return None;
+        }
+        end[start + 1..end.len() - 1].parse().ok()
     }
 
     #[tokio::test]
@@ -1098,6 +1157,142 @@ mod tests {
         );
 
         db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn acceptance_two_accounts_sync_and_serve_through_local_imap() {
+        let work_server = spawn_tls(TestServerOptions::default()).await;
+        let personal_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new("INBOX", "\\HasNoChildren", 5, 202, Some(9))],
+            uids: vec![201],
+            header: b"Subject: personal\r\nFrom: Personal <personal@example.com>\r\n\r\n"
+                .to_vec(),
+            body: b"Subject: personal\r\nFrom: Personal <personal@example.com>\r\n\r\npersonal body\r\n"
+                .to_vec(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = Arc::new(make_service(&database, &dir));
+        let (work, personal) = accounts(
+            &database,
+            work_server.addr.port(),
+            personal_server.addr.port(),
+        )
+        .await;
+        let mut work_source = connect(&work_server).await;
+        let mut personal_source = connect(&personal_server).await;
+        let context = AccountSyncContext::new(&service);
+        sync_account(&mut work_source, &context, &work)
+            .await
+            .unwrap();
+        sync_account(&mut personal_source, &context, &personal)
+            .await
+            .unwrap();
+        crate::upstream::process_pending_body_downloads(&mut work_source, &service, work.id, 10)
+            .await
+            .unwrap();
+        crate::upstream::process_pending_body_downloads(
+            &mut personal_source,
+            &service,
+            personal.id,
+            10,
+        )
+        .await
+        .unwrap();
+        drop(work_source);
+        drop(personal_source);
+        drop(work_server);
+        drop(personal_server);
+
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![work.id, personal.id])
+            .unwrap();
+        let server = bind(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+            service,
+            Arc::new(auth),
+        )
+        .await
+        .unwrap();
+
+        let mut first = LocalClient::connect(server.local_addr).await;
+        first.line().await;
+        let mut second = LocalClient::connect(server.local_addr).await;
+        second.line().await;
+
+        let first_login = first.command("A1", "A1 LOGIN alice secret").await;
+        assert!(first_login.contains("A1 OK"), "{first_login}");
+        let second_login = second.command("B1", "B1 LOGIN alice secret").await;
+        assert!(second_login.contains("B1 OK"), "{second_login}");
+
+        let list = first.command("A2", "A2 LIST \"\" \"*\"").await;
+        assert!(list.contains("\"work/INBOX\""), "{list}");
+        assert!(list.contains("\"personal/INBOX\""), "{list}");
+
+        let work_select = first.command("A3", "A3 SELECT \"work/INBOX\"").await;
+        assert!(work_select.contains("[UIDVALIDITY 1]"), "{work_select}");
+        let personal_select = second.command("B2", "B2 SELECT \"personal/INBOX\"").await;
+        assert!(
+            personal_select.contains("[UIDVALIDITY 5]"),
+            "{personal_select}"
+        );
+
+        let (work_fetch, personal_fetch) = tokio::join!(
+            first.command("A4", "A4 UID FETCH 101 (BODY.PEEK[HEADER])"),
+            second.command("B3", "B3 UID FETCH 201 (BODY.PEEK[HEADER])"),
+        );
+        assert!(work_fetch.contains("Subject: test"), "{work_fetch}");
+        assert!(
+            personal_fetch.contains("Subject: personal"),
+            "{personal_fetch}"
+        );
+
+        let work_body = first.command("A5", "A5 UID FETCH 101 (BODY[])").await;
+        assert!(work_body.contains("body"), "{work_body}");
+        let personal_body = second.command("B4", "B4 UID FETCH 201 (BODY[])").await;
+        assert!(personal_body.contains("personal body"), "{personal_body}");
+
+        server.shutdown().await.unwrap();
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_account_failure_does_not_stop_other_accounts() {
+        let good = spawn_tls(TestServerOptions::default()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, personal) = accounts(&database, good.addr.port(), bad_port).await;
+        let work_id = work.id;
+        let personal_id = personal.id;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![good.certificate.clone()]).unwrap();
+
+        let outcomes =
+            sync_configured_accounts(&service, &credentials, &tls, &[work, personal]).await;
+
+        assert_eq!(outcomes.len(), 2);
+        let work_outcome = outcomes
+            .iter()
+            .find(|outcome| outcome.account == work_id)
+            .unwrap();
+        let personal_outcome = outcomes
+            .iter()
+            .find(|outcome| outcome.account == personal_id)
+            .unwrap();
+        assert!(work_outcome.result.is_ok(), "{:?}", work_outcome.result);
+        assert!(personal_outcome.result.is_err());
+        assert_eq!(database.list_mailboxes(work_id).await.unwrap().len(), 1);
+        database.close().await.unwrap();
     }
 
     #[tokio::test]
