@@ -254,6 +254,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unavailable_upstream_is_reported() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let settings = UpstreamConnectionConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            security: TlsMode::Implicit,
+            tls_server_name: Some("127.0.0.1".to_string()),
+            allow_plaintext: false,
+            connection_timeout: Duration::from_millis(500),
+        };
+        let system = TlsConnectorFactory::from_system(None).unwrap();
+        let error = connect(&settings, &system).await.unwrap_err();
+        assert!(matches!(error, Error::Network(_)), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn connection_timeout_is_reported() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

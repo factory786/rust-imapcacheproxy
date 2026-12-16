@@ -510,6 +510,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cached_content_is_served_without_upstream_access() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let body_fetches = Arc::clone(&server.body_fetches);
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut source, &service, account).await;
+
+        let first = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(!first.from_cache);
+        assert_eq!(body_fetches.load(Ordering::Relaxed), 1);
+
+        drop(server);
+        let second = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(second.from_cache);
+        assert_eq!(second.content, first.content);
+        assert_eq!(body_fetches.load(Ordering::Relaxed), 1);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_fetch_failure_recovers_on_reconnect() {
+        let failing = spawn_tls(TestServerOptions {
+            close_on_fetch: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let mut source = connect(&failing).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let account = account(&database).await;
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut source, &service, account).await;
+
+        let error = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)), "{error:?}");
+
+        let healthy = spawn_tls(TestServerOptions::default()).await;
+        let mut recovered = connect(&healthy).await;
+        let fetched = get_or_fetch_message_content(&mut recovered, &service, &mailbox, 101)
+            .await
+            .unwrap();
+        assert!(!fetched.from_cache);
+        assert_eq!(
+            fetched.content,
+            b"Subject: test\r\nFrom: Test <user@example.com>\r\n\r\nbody\r\n"
+        );
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rejects_oversized_messages_without_losing_metadata() {
         let options = TestServerOptions {
             body: vec![b'x'; 100],

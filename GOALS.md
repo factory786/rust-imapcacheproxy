@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 4 | 0 | 3 | 0 |
+| 14. Testing and validation | 5 | 0 | 2 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **76** | **12** | **7** | **5** |
+| **Total** | **77** | **12** | **6** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2283,7 +2283,7 @@ Test the integrated server using real clients and protocol test cases.
 **Status:** Achieved. Real-client execution remains opt-in because the external
 clients are not installed in the default test environment.
 
-### G91 — Implement offline and degraded connectivity tests ⬜
+### G91 — Implement offline and degraded connectivity tests ✅
 
 Test:
 - Upstream unavailable.
@@ -2292,6 +2292,36 @@ Test:
 - Cached message access.
 - Missing content.
 - Automatic recovery.
+
+**Implementation:**
+- Upstream unavailable:
+  `upstream::connection::tests::unavailable_upstream_is_reported` connects to a
+  closed local port and asserts a network error.
+- Slow upstream:
+  `upstream::connection::tests::connection_timeout_is_reported` accepts TCP but
+  never completes TLS, and asserts the configured timeout is reported.
+- Intermittent connectivity:
+  `upstream::fetch::tests::offline_cache_miss_returns_unavailable` closes the
+  upstream during a body FETCH. `upstream::sync::tests::idle_connection_failure_is_reported`
+  covers an IDLE connection closing.
+- Cached message access:
+  `upstream::fetch::tests::cached_content_is_served_without_upstream_access`
+  drops the upstream after caching and verifies the content is served from
+  cache with no additional body fetch.
+- Missing content: `offline_cache_miss_returns_unavailable` verifies an
+  uncached message is reported as unavailable rather than nonexistent.
+- Automatic recovery:
+  `upstream::fetch::tests::transient_fetch_failure_recovers_on_reconnect`
+  fails a body fetch, reconnects to a healthy upstream, and completes the
+  download.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 205 library tests, 3 integration tests, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved.
 
 ### G92 — Establish end-to-end acceptance tests ⬜
 
