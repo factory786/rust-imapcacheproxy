@@ -1088,13 +1088,17 @@ fn resolve_uids(
     uid_mode: bool,
 ) -> std::result::Result<Vec<u32>, String> {
     if uid_mode {
-        let max = snapshot
+        let available = snapshot
             .messages
             .iter()
             .map(|message| message.identity.uid())
-            .max()
-            .unwrap_or(0);
-        return parse_sequence_set(set_text, max).map(|set| set.into_iter().collect());
+            .collect::<std::collections::BTreeSet<_>>();
+        let max = available.iter().next_back().copied().unwrap_or(0);
+        return parse_sequence_set(set_text, max).map(|set| {
+            set.into_iter()
+                .filter(|uid| available.contains(uid))
+                .collect()
+        });
     }
     let set = parse_sequence_set(set_text, snapshot.messages.len() as u32)?;
     Ok(set
@@ -1387,6 +1391,10 @@ fn filter_headers(headers: &[u8], fields: &[String], invert: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mailbox::{
+        ContentAvailability, Mailbox, MailboxAttributes, MailboxId, MessageId, MessageIdentity,
+        SyncState,
+    };
 
     #[test]
     fn list_patterns_support_star_and_percent() {
@@ -1394,6 +1402,77 @@ mod tests {
         assert!(list_matches("work/%", "work/INBOX"));
         assert!(!list_matches("work/%", "work/Archive/2026"));
         assert!(list_matches("work/*", "work/Archive/2026"));
+    }
+
+    fn snapshot_with_uids(uids: &[u32]) -> MailboxSnapshot {
+        let mailbox = Mailbox {
+            id: MailboxId::new(2),
+            account: AccountId::new(1),
+            remote_name: "INBOX".to_string(),
+            delimiter: Some("/".to_string()),
+            attributes: MailboxAttributes::default(),
+            uidvalidity: Some(7),
+            uidnext: uids.iter().copied().max().map(|uid| uid + 1),
+            highest_modseq: None,
+            sync_state: SyncState::default(),
+        };
+        let mut messages = uids
+            .iter()
+            .enumerate()
+            .map(|(index, uid)| Message {
+                id: MessageId::new(index as u64 + 1),
+                identity: MessageIdentity::new(AccountId::new(1), MailboxId::new(2), 7, *uid)
+                    .unwrap(),
+                message_id: None,
+                internal_date: None,
+                size: 0,
+                flags: Flags::default(),
+                envelope: None,
+                headers: None,
+                mime: None,
+                content: ContentAvailability::MetadataAvailable,
+                storage_reference: None,
+            })
+            .collect::<Vec<_>>();
+        messages.sort_by_key(|message| message.identity.uid());
+        MailboxSnapshot {
+            scoped: ScopedMailbox {
+                mailbox,
+                local_name: "work/INBOX".to_string(),
+            },
+            uidvalidity: 7,
+            uidnext: 31,
+            messages,
+            recent: 0,
+            unseen: 0,
+        }
+    }
+
+    #[test]
+    fn sequence_numbers_map_to_uid_order() {
+        let snapshot = snapshot_with_uids(&[30, 10, 20]);
+        assert_eq!(resolve_uids(&snapshot, "1,3", false).unwrap(), vec![10, 30]);
+        assert_eq!(resolve_uids(&snapshot, "2:*", false).unwrap(), vec![20, 30]);
+        assert_eq!(resolve_uids(&snapshot, "1", false).unwrap(), vec![10]);
+    }
+
+    #[test]
+    fn uid_mode_uses_uid_values_not_positions() {
+        let snapshot = snapshot_with_uids(&[30, 10, 20]);
+        assert_eq!(resolve_uids(&snapshot, "15:25", true).unwrap(), vec![20]);
+        assert_eq!(resolve_uids(&snapshot, "*", true).unwrap(), vec![30]);
+        assert_eq!(
+            resolve_uids(&snapshot, "10,30", true).unwrap(),
+            vec![10, 30]
+        );
+    }
+
+    #[test]
+    fn sequence_sets_reject_zero_and_unknown_values() {
+        let snapshot = snapshot_with_uids(&[10, 20]);
+        assert!(resolve_uids(&snapshot, "0", false).is_err());
+        assert!(resolve_uids(&snapshot, "99", false).unwrap().is_empty());
+        assert!(resolve_uids(&snapshot, "99", true).unwrap().is_empty());
     }
 
     #[test]

@@ -338,6 +338,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uidvalidity_change_removes_previous_generation() {
+        use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+        use crate::mailbox::{AccountId, Flags, MailboxAttributes};
+        use crate::upstream::{RemoteMailbox, RemoteMessageMetadata};
+
+        let dir = TestDir::new();
+        let database = open(&dir).await;
+        database.run_migrations().await.unwrap();
+        let stored = database
+            .sync_accounts(&[AccountConfig {
+                name: "work".to_string(),
+                upstream: UpstreamConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 1,
+                    security: SecurityMode::Plaintext,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "test".to_string(),
+                allow_plaintext: true,
+                ..AccountConfig::default()
+            }])
+            .await
+            .unwrap();
+        let account = AccountId::new(stored[0].id as u64);
+        let mailbox = database
+            .upsert_mailbox(
+                account,
+                &RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(8),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 7,
+                    flags: Flags::default(),
+                    internal_date: None,
+                    size: 0,
+                    envelope: None,
+                    headers: None,
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(database
+            .find_message_in_mailbox(&mailbox, 1, 7)
+            .await
+            .unwrap()
+            .is_some());
+
+        let reset = database
+            .upsert_mailbox(
+                account,
+                &RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(2),
+                    uidnext: Some(1),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(database
+            .find_message_in_mailbox(&reset, 1, 7)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(database
+            .list_message_uids(&reset, 2)
+            .await
+            .unwrap()
+            .is_empty());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn migrations_are_idempotent() {
         let dir = TestDir::new();
         let database = open(&dir).await;

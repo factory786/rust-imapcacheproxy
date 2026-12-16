@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 1 | 1 | 5 | 0 |
+| 14. Testing and validation | 2 | 0 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **73** | **13** | **9** | **5** |
+| **Total** | **74** | **12** | **9** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2171,7 +2171,7 @@ Create unit, integration, and system test infrastructure.
 
 **Status:** Achieved.
 
-### G87 — Implement mailbox and identity unit tests 🟡
+### G87 — Implement mailbox and identity unit tests ✅
 
 Test:
 - Mailbox identity.
@@ -2180,9 +2180,28 @@ Test:
 - Message state transitions.
 - Sequence number calculation.
 
-**Implementation evidence (2026-12-15):**
-- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, account/TLS/auth-reference validation, MIME section/structure validation, and backend request validation.
-- UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
+**Implementation:**
+- Existing model tests cover message identity scoping, validation, content
+  availability predicates, flag defaults/keywords, and sync-state defaults.
+- `server::session::tests::sequence_numbers_map_to_uid_order` verifies that
+  sequence numbers resolve against UID-sorted messages.
+- `server::session::tests::uid_mode_uses_uid_values_not_positions` verifies UID
+  sets are interpreted as UID values, including ranges and `*`.
+- `server::session::tests::sequence_sets_reject_zero_and_unknown_values`
+  verifies invalid sequence numbers and nonexistent UIDs.
+- `database::tests::uidvalidity_change_removes_previous_generation` verifies
+  that a UIDVALIDITY change deletes messages and cursors from the previous
+  generation.
+- UID FETCH now filters parsed UID sets to existing messages instead of
+  carrying nonexistent UID values through the request.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 199 library tests, 1 integration test, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved.
 
 ### G88 — Implement storage and database tests ⬜
 
