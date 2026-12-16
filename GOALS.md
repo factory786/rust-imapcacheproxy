@@ -52,7 +52,7 @@ _Last updated: 2026-12-16._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 1 | 4 | 3 | 0 |
+| 1. Foundation and architecture | 2 | 4 | 2 | 0 |
 | 2. IMAP server integration | 5 | 1 | 0 | 0 |
 | 3. Core models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
@@ -67,7 +67,7 @@ _Last updated: 2026-12-16._
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **70** | **15** | **10** | **5** |
+| **Total** | **71** | **15** | **9** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -308,7 +308,7 @@ local IMAP endpoint.
 - Remaining: persisted per-account status transitions and connection-limit enforcement.
 - Commit: `9f5b004` (merge of G97 multi-account support).
 
-### G98 — Enforce the M1-service ownership boundary ⬜
+### G98 — Enforce the M1-service ownership boundary ✅
 
 Make M1-service the sole owner of local mailbox data and expose a typed internal
 API to the front-facing server and S1.
@@ -331,7 +331,25 @@ API to the front-facing server and S1.
 - The contract is documented as transport-neutral; G99–G101 adapters are deferred.
 - The full validation suite passes.
 
-**Status:** Not achieved.
+**Implementation:**
+- `src/service.rs` defines `MailboxService`, `MailboxSnapshot`, and `ScopedMailbox`. The database and message-store handles are private.
+- `src/server/backend.rs` re-exports `MailboxService` as the client-facing `LocalBackend`; the server session uses the same typed service.
+- `src/main.rs` constructs one `MailboxService` and passes it to both the front-facing server and the synchronization scheduler.
+- `src/upstream/discovery.rs`, `src/upstream/fetch.rs`, `src/upstream/sync.rs`, and `src/sync/operations.rs` now call the service. Their production code no longer imports `Database` or `MessageStore`.
+- Remote-state application uses `apply_remote_flags` and does not enqueue outbound operations. Client mutation uses `update_flags`, which enqueues atomically with the local change.
+- Content publication, section reads, content removal, checkpoints, pending body downloads, and operation-queue transitions are service operations.
+- Service tests cover remote flags without an outbound operation, client flags with an outbound operation, content publication/removal, and service-owned content reads.
+
+**Validation:**
+- `cargo fmt --check` passed.
+- `cargo check` passed.
+- `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 191 library tests, 4 IMAP codec smoke tests, and 1 ignored real-client test that requires Mutt, Alpine, and Emacs.
+- No live upstream account was required.
+
+**Commit:** `91adf48`.
+
+**Status:** Achieved.
 
 ---
 

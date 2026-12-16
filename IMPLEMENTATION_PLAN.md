@@ -1252,7 +1252,7 @@ through the typed M1-service API.
 
 **Status:** Partially met. G75, G76, G77, G79, and G80 are achieved. G78 remains
 `🟡 Partial` because full-message and MIME-part streaming and explicit memory
-limits are not complete. G98 is the current service-boundary work.
+limits are not complete. G98 is achieved; the service boundary is in place.
 
 ## Milestone 13 — Security
 
@@ -1356,7 +1356,7 @@ for context and are not eligible for selection. The active registry is:
 |---|---|---|---|
 | 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
 | 11 | SMTP and Outbox | G93 | **Deferred** |
-| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | **Partial — G78, G98** |
+| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | **Partial — G78** |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
 | 15 | Future extensions | G93, G94 | **Deferred** |
@@ -1364,8 +1364,7 @@ for context and are not eligible for selection. The active registry is:
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestone 10 is complete. The next incomplete,
-non-deferred milestone is Milestone 12, with G78 `🟡 Partial` and G98
-`⬜ Not achieved`.
+non-deferred milestone is Milestone 12, with G78 `🟡 Partial`.
 
 ### 16.2 Milestone decision log
 

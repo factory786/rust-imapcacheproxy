@@ -43,7 +43,7 @@ outbox are documented and deferred; they are not implemented yet.
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, UID operations, partial FETCH, IDLE; incoming literals pending) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
-| M1-service ownership boundary | 🟡 Partial (typed service owns mailbox data; S1 direct database/store access is being removed under G98) |
+| M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |

@@ -44,8 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline flag changes, copy, move, and expunge backed by a persistent
   operation queue, upstream replay, retry states, and conflict detection for
   changed flags, missing messages, missing mailboxes, and rejected commands.
-- M1-service ownership boundary: mailbox data access is moving behind a typed
-  internal service used by both the front-facing server and S1.
+- M1-service ownership boundary: mailbox data access is enforced behind a typed
+  internal service used by both the front-facing server and S1. S1 production
+  code no longer opens the metadata database or message store.
 - The M1-service contract is documented as transport-neutral, with deferred
   adapters for a custom IMAP synchronization extension, internal RPC or Unix
   socket, and a durable event log or outbox.
