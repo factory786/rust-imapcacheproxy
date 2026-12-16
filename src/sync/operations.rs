@@ -3,9 +3,10 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::database::{Database, MailboxOperation};
+use crate::database::MailboxOperation;
 use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, FlagUpdateMode, Flags};
+use crate::service::MailboxService;
 use crate::upstream::{ImapUpstream, RemoteFlagUpdate};
 
 /// Upstream operations needed to replay local modifications.
@@ -91,17 +92,17 @@ pub struct OperationReplayReport {
 
 /// Replay queued modifications in creation order.
 pub async fn replay_pending_operations(
-    database: &Database,
+    service: &MailboxService,
     account: AccountId,
     applier: &mut dyn OperationApplier,
 ) -> Result<OperationReplayReport> {
-    let operations = database.pending_mailbox_operations(account).await?;
+    let operations = service.pending_mailbox_operations(account).await?;
     let mut report = OperationReplayReport::default();
     for operation in operations {
-        let mailbox = match database.find_mailbox(operation.mailbox).await {
+        let mailbox = match service.find_mailbox(operation.mailbox).await {
             Ok(mailbox) => mailbox,
             Err(Error::NotFound(_)) => {
-                database
+                service
                     .fail_mailbox_operation(operation.id, "mailbox no longer exists")
                     .await?;
                 report.failed += 1;
@@ -110,24 +111,24 @@ pub async fn replay_pending_operations(
             Err(error) => return Err(error),
         };
         if mailbox.attributes.no_select {
-            database
+            service
                 .fail_mailbox_operation(operation.id, "mailbox is not selectable")
                 .await?;
             report.failed += 1;
             continue;
         }
         if let Err(error) = applier.select(&mailbox.remote_name).await {
-            handle_replay_error(database, &operation, error, &mut report).await?;
+            handle_replay_error(service, &operation, error, &mut report).await?;
             continue;
         }
         let outcome = apply_operation(applier, &operation).await;
         match outcome {
             Ok(()) => {
-                database.complete_mailbox_operation(operation.id).await?;
+                service.complete_mailbox_operation(operation.id).await?;
                 report.completed += 1;
             }
             Err(error) => {
-                handle_replay_error(database, &operation, error, &mut report).await?;
+                handle_replay_error(service, &operation, error, &mut report).await?;
             }
         }
     }
@@ -193,7 +194,7 @@ async fn apply_operation(
 }
 
 async fn handle_replay_error(
-    database: &Database,
+    service: &MailboxService,
     operation: &MailboxOperation,
     error: Error,
     report: &mut OperationReplayReport,
@@ -201,19 +202,19 @@ async fn handle_replay_error(
     let message = error.to_string();
     match error {
         Error::Conflict(_) | Error::Unavailable(_) | Error::NotFound(_) => {
-            database
+            service
                 .conflict_mailbox_operation(operation.id, &message)
                 .await?;
             report.conflicts += 1;
         }
         Error::Config(_) | Error::InvalidData(_) | Error::Unsupported(_) => {
-            database
+            service
                 .fail_mailbox_operation(operation.id, &message)
                 .await?;
             report.failed += 1;
         }
         _ => {
-            database
+            service
                 .retry_mailbox_operation(operation.id, &message)
                 .await?;
             report.retried += 1;
@@ -277,9 +278,12 @@ fn equivalent_flags(left: &Flags, right: &Flags) -> bool {
 mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::json;
+
+    use crate::database::{Database, DatabaseConfig};
+    use crate::storage::{FilesystemMessageStore, MessageStore};
 
     use super::*;
 
@@ -339,14 +343,19 @@ mod tests {
         }
     }
 
-    async fn database() -> (Database, AccountId, crate::mailbox::MailboxId) {
+    async fn database() -> (
+        Arc<Database>,
+        MailboxService,
+        AccountId,
+        crate::mailbox::MailboxId,
+    ) {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "imapcacheproxy-operations-{}-{}.sqlite",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let database = Database::connect(&crate::database::DatabaseConfig::sqlite(&path).unwrap())
+        let database = Database::connect(&DatabaseConfig::sqlite(&path).unwrap())
             .await
             .unwrap();
         database.run_migrations().await.unwrap();
@@ -380,12 +389,22 @@ mod tests {
             )
             .await
             .unwrap();
-        (database, AccountId::new(account as u64), mailbox.id)
+        let database = Arc::new(database);
+        let content_dir = path.with_extension("content");
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(content_dir).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        (
+            database,
+            service,
+            AccountId::new(account as u64),
+            mailbox.id,
+        )
     }
 
     #[tokio::test]
     async fn flag_operation_is_replayed_and_completed() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         let base = Flags::default();
         database
             .enqueue_mailbox_operation(
@@ -409,7 +428,7 @@ mod tests {
             }],
             ..FakeApplier::default()
         };
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.completed, 1);
@@ -425,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn changed_upstream_flags_become_a_persistent_conflict() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         database
             .enqueue_mailbox_operation(
                 account,
@@ -451,7 +470,7 @@ mod tests {
             }],
             ..FakeApplier::default()
         };
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.conflicts, 1);
@@ -465,7 +484,7 @@ mod tests {
 
     #[tokio::test]
     async fn transient_failure_is_retried_and_remains_queued() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         database
             .enqueue_mailbox_operation(
                 account,
@@ -482,7 +501,7 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(Error::Network("connection reset".to_string()));
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.retried, 1);
@@ -494,7 +513,7 @@ mod tests {
 
     #[tokio::test]
     async fn move_replays_copy_store_and_expunge() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         database
             .enqueue_mailbox_operation(
                 account,
@@ -506,7 +525,7 @@ mod tests {
             .await
             .unwrap();
         let mut applier = FakeApplier::default();
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.completed, 1);
@@ -517,7 +536,7 @@ mod tests {
     }
     #[tokio::test]
     async fn upstream_rejection_becomes_a_persistent_conflict() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         database
             .enqueue_mailbox_operation(
                 account,
@@ -532,7 +551,7 @@ mod tests {
         applier.failures.lock().unwrap().push_back(Error::Conflict(
             "upstream rejected the command: destination does not exist".to_string(),
         ));
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.conflicts, 1);
@@ -546,7 +565,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_upstream_message_becomes_a_conflict() {
-        let (database, account, mailbox) = database().await;
+        let (database, service, account, mailbox) = database().await;
         database
             .enqueue_mailbox_operation(
                 account,
@@ -563,7 +582,7 @@ mod tests {
             .await
             .unwrap();
         let mut applier = FakeApplier::default();
-        let report = replay_pending_operations(&database, account, &mut applier)
+        let report = replay_pending_operations(&service, account, &mut applier)
             .await
             .unwrap();
         assert_eq!(report.conflicts, 1);

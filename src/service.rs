@@ -1,0 +1,831 @@
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::database::{
+    Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, PendingBodyDownload,
+};
+use crate::error::{Error, Result};
+use crate::mailbox::{
+    local_mailbox_name, split_local_mailbox_name, Account, AccountId, FlagUpdate, FlagUpdateMode,
+    Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery, SearchResult,
+};
+use crate::storage::{publish_message, MessageStore, StorageReference, StoredContent};
+use crate::upstream::{RemoteMailbox, RemoteMessageMetadata};
+
+/// A mailbox addressable by its account-scoped local name.
+#[derive(Debug, Clone)]
+pub struct ScopedMailbox {
+    pub mailbox: Mailbox,
+    pub local_name: String,
+}
+
+/// Local state needed to answer SELECT, STATUS, SEARCH, and FETCH.
+#[derive(Debug, Clone)]
+pub struct MailboxSnapshot {
+    pub scoped: ScopedMailbox,
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub messages: Vec<Message>,
+    pub recent: u32,
+    pub unseen: u32,
+}
+
+/// M1-service: the sole owner of local mailbox data.
+///
+/// Database and message-store handles are private. The front-facing server
+/// and S1 use only the typed operations exposed here.
+pub struct MailboxService {
+    database: Arc<Database>,
+    store: Arc<dyn MessageStore>,
+}
+
+impl MailboxService {
+    pub fn new(database: Arc<Database>, store: Arc<dyn MessageStore>) -> Self {
+        Self { database, store }
+    }
+
+    // ----- Accounts -----------------------------------------------------
+
+    pub async fn list_accounts(&self) -> Result<Vec<Account>> {
+        self.database.list_accounts().await
+    }
+
+    pub async fn find_account(&self, id: AccountId) -> Result<Account> {
+        self.database.find_account(id).await
+    }
+
+    // ----- Mailbox queries ---------------------------------------------
+
+    pub async fn list_account_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
+        self.database.list_mailboxes(account).await
+    }
+
+    pub async fn find_mailbox(&self, id: MailboxId) -> Result<Mailbox> {
+        self.database.find_mailbox(id).await
+    }
+
+    pub async fn upsert_mailbox(
+        &self,
+        account: AccountId,
+        remote: &RemoteMailbox,
+    ) -> Result<Mailbox> {
+        self.database.upsert_mailbox(account, remote).await
+    }
+
+    pub async fn mark_mailbox_sync_started(&self, id: MailboxId) -> Result<()> {
+        self.database.mark_mailbox_sync_started(id).await
+    }
+
+    pub async fn mark_mailbox_sync_completed(
+        &self,
+        id: MailboxId,
+        uidnext: Option<u32>,
+        highest_modseq: Option<u64>,
+    ) -> Result<()> {
+        self.database
+            .mark_mailbox_sync_completed(id, uidnext, highest_modseq)
+            .await
+    }
+
+    pub async fn mark_mailbox_sync_failed(&self, id: MailboxId, error: &str) -> Result<()> {
+        self.database.mark_mailbox_sync_failed(id, error).await
+    }
+
+    // ----- Synchronization state ---------------------------------------
+
+    pub async fn load_mailbox_cursor(&self, mailbox: MailboxId) -> Result<MailboxSyncCursor> {
+        self.database.load_mailbox_cursor(mailbox).await
+    }
+
+    pub async fn load_mailbox_checkpoint(
+        &self,
+        mailbox: MailboxId,
+    ) -> Result<MailboxSyncCheckpoint> {
+        self.database.load_mailbox_checkpoint(mailbox).await
+    }
+
+    pub async fn save_mailbox_cursor(
+        &self,
+        mailbox: MailboxId,
+        cursor: MailboxSyncCursor,
+        status: &str,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        self.database
+            .save_mailbox_cursor(mailbox, cursor, status, last_error)
+            .await
+    }
+
+    pub async fn reset_mailbox_cursor(&self, mailbox: MailboxId) -> Result<()> {
+        self.database.reset_mailbox_cursor(mailbox).await
+    }
+
+    // ----- Remote message state ----------------------------------------
+
+    pub async fn max_message_uid(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+    ) -> Result<Option<u32>> {
+        self.database.max_message_uid(mailbox, uidvalidity).await
+    }
+
+    pub async fn upsert_message_metadata(
+        &self,
+        mailbox: &Mailbox,
+        remote: &RemoteMessageMetadata,
+    ) -> Result<Message> {
+        self.database.upsert_message_metadata(mailbox, remote).await
+    }
+
+    pub async fn list_message_uids(&self, mailbox: &Mailbox, uidvalidity: u32) -> Result<Vec<u32>> {
+        self.database.list_message_uids(mailbox, uidvalidity).await
+    }
+
+    pub async fn find_message_in_mailbox(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+        uid: u32,
+    ) -> Result<Option<Message>> {
+        self.database
+            .find_message_in_mailbox(mailbox, uidvalidity, uid)
+            .await
+    }
+
+    pub async fn find_message_by_id(&self, id: MessageId) -> Result<Message> {
+        self.database.find_message_by_id(id).await
+    }
+
+    /// Apply upstream flags. Remote-state application never queues an
+    /// outbound operation.
+    pub async fn apply_remote_flags(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+        uid: u32,
+        flags: &Flags,
+    ) -> Result<bool> {
+        self.database
+            .update_message_flags(mailbox, uidvalidity, uid, flags)
+            .await
+    }
+
+    /// Remove a message that disappeared upstream. Content removal is owned by
+    /// the service, not by S1.
+    pub async fn delete_message_by_uid(
+        &self,
+        mailbox: &Mailbox,
+        uidvalidity: u32,
+        uid: u32,
+    ) -> Result<Option<Message>> {
+        let message = self
+            .database
+            .delete_message_by_uid(mailbox, uidvalidity, uid)
+            .await?;
+        if let Some(message) = &message {
+            self.remove_content(message)?;
+        }
+        Ok(message)
+    }
+
+    pub async fn allocate_local_uid(&self, mailbox: &Mailbox) -> Result<u32> {
+        self.database.allocate_local_uid(mailbox).await
+    }
+
+    pub async fn pending_flag_uids(
+        &self,
+        mailbox: MailboxId,
+    ) -> Result<std::collections::BTreeSet<u32>> {
+        self.database.pending_flag_uids(mailbox).await
+    }
+
+    // ----- Operation queue ----------------------------------------------
+
+    pub async fn enqueue_body_download(
+        &self,
+        account: AccountId,
+        mailbox: MailboxId,
+        message: MessageId,
+    ) -> Result<bool> {
+        self.database
+            .enqueue_body_download(account, mailbox, message)
+            .await
+    }
+
+    pub async fn pending_body_downloads(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<PendingBodyDownload>> {
+        self.database.pending_body_downloads(account).await
+    }
+
+    pub async fn complete_body_download(&self, id: i64) -> Result<()> {
+        self.database.complete_body_download(id).await
+    }
+
+    pub async fn fail_body_download(&self, id: i64, error: &str) -> Result<()> {
+        self.database.fail_body_download(id, error).await
+    }
+
+    pub async fn enqueue_mailbox_operation(
+        &self,
+        account: AccountId,
+        mailbox: MailboxId,
+        message: Option<MessageId>,
+        operation_type: &str,
+        data: &serde_json::Value,
+    ) -> Result<i64> {
+        self.database
+            .enqueue_mailbox_operation(account, mailbox, message, operation_type, data)
+            .await
+    }
+
+    pub async fn pending_mailbox_operations(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<MailboxOperation>> {
+        self.database.pending_mailbox_operations(account).await
+    }
+
+    pub async fn complete_mailbox_operation(&self, id: i64) -> Result<()> {
+        self.database.complete_mailbox_operation(id).await
+    }
+
+    pub async fn retry_mailbox_operation(&self, id: i64, error: &str) -> Result<()> {
+        self.database.retry_mailbox_operation(id, error).await
+    }
+
+    pub async fn conflict_mailbox_operation(&self, id: i64, error: &str) -> Result<()> {
+        self.database.conflict_mailbox_operation(id, error).await
+    }
+
+    pub async fn fail_mailbox_operation(&self, id: i64, error: &str) -> Result<()> {
+        self.database.fail_mailbox_operation(id, error).await
+    }
+
+    // ----- Content ------------------------------------------------------
+
+    pub async fn publish_content(&self, id: MessageId, content: &[u8]) -> Result<StorageReference> {
+        publish_message(self.store.as_ref(), self.database.as_ref(), id, content).await
+    }
+
+    pub fn load_content(&self, message: &Message) -> Result<Option<Vec<u8>>> {
+        let Some(reference) = message.storage_reference.as_deref() else {
+            return Ok(None);
+        };
+        self.store.load(&StorageReference::new(reference)?)
+    }
+
+    fn remove_content(&self, message: &Message) -> Result<()> {
+        let Some(reference) = message.storage_reference.as_deref() else {
+            return Ok(());
+        };
+        self.store.remove(&StorageReference::new(reference)?)
+    }
+
+    pub async fn list_mailboxes(&self, account_ids: &[AccountId]) -> Result<Vec<ScopedMailbox>> {
+        let mut result = Vec::new();
+        for account_id in account_ids {
+            let account = self.database.find_account(*account_id).await?;
+            for mailbox in self.database.list_mailboxes(*account_id).await? {
+                let local_name = local_mailbox_name(&account.name, &mailbox.remote_name)?;
+                result.push(ScopedMailbox {
+                    mailbox,
+                    local_name,
+                });
+            }
+        }
+        result.sort_by(|left, right| left.local_name.cmp(&right.local_name));
+        Ok(result)
+    }
+
+    pub async fn resolve_mailbox(
+        &self,
+        account_ids: &[AccountId],
+        local_name: &str,
+    ) -> Result<ScopedMailbox> {
+        let (account_name, remote_name) = split_local_mailbox_name(local_name)?;
+        for account_id in account_ids {
+            let account = self.database.find_account(*account_id).await?;
+            if account.name != account_name {
+                continue;
+            }
+            if let Some(mailbox) = self
+                .database
+                .list_mailboxes(*account_id)
+                .await?
+                .into_iter()
+                .find(|mailbox| mailbox.remote_name == remote_name)
+            {
+                return Ok(ScopedMailbox {
+                    mailbox,
+                    local_name: local_name.to_string(),
+                });
+            }
+        }
+        Err(Error::NotFound(format!("mailbox {local_name}")))
+    }
+
+    pub async fn snapshot(&self, scoped: ScopedMailbox) -> Result<MailboxSnapshot> {
+        let uidvalidity = scoped.mailbox.uidvalidity.ok_or_else(|| {
+            Error::Unavailable(format!(
+                "mailbox {} has not been synchronized",
+                scoped.local_name
+            ))
+        })?;
+        let messages = self
+            .database
+            .list_messages(&scoped.mailbox, uidvalidity)
+            .await?;
+        let recent = messages
+            .iter()
+            .filter(|message| message.flags.recent)
+            .count() as u32;
+        let unseen = messages
+            .iter()
+            .filter(|message| !message.flags.seen)
+            .count() as u32;
+        let max_uid = messages
+            .iter()
+            .map(|message| message.identity.uid())
+            .max()
+            .unwrap_or(0);
+        let uidnext = scoped
+            .mailbox
+            .uidnext
+            .unwrap_or_else(|| max_uid.saturating_add(1))
+            .max(1);
+        Ok(MailboxSnapshot {
+            scoped,
+            uidvalidity,
+            uidnext,
+            messages,
+            recent,
+            unseen,
+        })
+    }
+
+    /// Apply a local flag change and queue it for upstream replay.
+    pub async fn update_flags(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        update: &FlagUpdate,
+    ) -> Result<Vec<Message>> {
+        let mut updated = Vec::new();
+        for uid in &update.uids {
+            let Some(message) = self
+                .database
+                .find_message_in_mailbox(&scoped.mailbox, uidvalidity, *uid)
+                .await?
+            else {
+                continue;
+            };
+            let base = message.flags.clone();
+            let flags = apply_flag_update(&base, update.mode, &update.flags);
+            if !self
+                .database
+                .update_message_flags(&scoped.mailbox, uidvalidity, *uid, &flags)
+                .await?
+            {
+                continue;
+            }
+            self.database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    Some(message.id),
+                    "set_flags",
+                    &json!({
+                        "uid": uid,
+                        "mode": flag_mode_name(update.mode),
+                        "flags": flags,
+                        "base_flags": base,
+                    }),
+                )
+                .await?;
+            updated.push(Message { flags, ..message });
+        }
+        Ok(updated)
+    }
+
+    /// Delete messages locally and queue the upstream expunge.
+    pub async fn expunge(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        uids: Option<Vec<u32>>,
+    ) -> Result<Vec<u32>> {
+        let explicit = uids.is_some();
+        let candidates = match uids {
+            Some(uids) => uids,
+            None => self
+                .database
+                .list_messages(&scoped.mailbox, uidvalidity)
+                .await?
+                .into_iter()
+                .filter(|message| message.flags.deleted)
+                .map(|message| message.identity.uid())
+                .collect(),
+        };
+        let mut removed = Vec::new();
+        for uid in candidates {
+            if explicit {
+                let Some(message) = self
+                    .database
+                    .find_message_in_mailbox(&scoped.mailbox, uidvalidity, uid)
+                    .await?
+                else {
+                    continue;
+                };
+                if !message.flags.deleted {
+                    continue;
+                }
+            }
+            if let Some(message) = self
+                .database
+                .delete_message_by_uid(&scoped.mailbox, uidvalidity, uid)
+                .await?
+            {
+                if let Some(reference) = message.storage_reference.as_deref() {
+                    let reference = StorageReference::new(reference)?;
+                    self.store.remove(&reference)?;
+                }
+                removed.push(uid);
+            }
+        }
+        if !removed.is_empty() {
+            self.database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    None,
+                    "expunge",
+                    &json!({ "uids": removed }),
+                )
+                .await?;
+        }
+        Ok(removed)
+    }
+
+    /// Copy or move messages to another local mailbox and queue the upstream operation.
+    pub async fn transfer(
+        &self,
+        source: &ScopedMailbox,
+        source_uidvalidity: u32,
+        destination: &ScopedMailbox,
+        uids: &[u32],
+        move_messages: bool,
+    ) -> Result<()> {
+        let mut copied_uids = Vec::new();
+        for uid in uids {
+            let Some(message) = self
+                .database
+                .find_message_in_mailbox(&source.mailbox, source_uidvalidity, *uid)
+                .await?
+            else {
+                continue;
+            };
+            let new_uid = self
+                .database
+                .allocate_local_uid(&destination.mailbox)
+                .await?;
+            let copied = self
+                .database
+                .upsert_message_metadata(
+                    &destination.mailbox,
+                    &RemoteMessageMetadata {
+                        uid: new_uid,
+                        flags: message.flags.clone(),
+                        internal_date: message.internal_date,
+                        size: message.size,
+                        envelope: message.envelope.clone(),
+                        headers: message.headers.clone(),
+                        mime: message.mime.clone(),
+                    },
+                )
+                .await?;
+            if let Some(reference) = message.storage_reference.as_deref() {
+                let reference = StorageReference::new(reference)?;
+                if let Some(content) = self.store.load(&reference)? {
+                    publish_message(
+                        self.store.as_ref(),
+                        self.database.as_ref(),
+                        copied.id,
+                        &content,
+                    )
+                    .await?;
+                }
+            }
+            copied_uids.push(*uid);
+            if move_messages {
+                let removed = self
+                    .database
+                    .delete_message_by_uid(&source.mailbox, source_uidvalidity, *uid)
+                    .await?;
+                if let Some(reference) = removed
+                    .as_ref()
+                    .and_then(|message| message.storage_reference.as_deref())
+                {
+                    let reference = StorageReference::new(reference)?;
+                    self.store.remove(&reference)?;
+                }
+            }
+        }
+        if !copied_uids.is_empty() {
+            self.database
+                .enqueue_mailbox_operation(
+                    source.mailbox.account,
+                    source.mailbox.id,
+                    None,
+                    if move_messages { "move" } else { "copy" },
+                    &json!({
+                        "uids": copied_uids,
+                        "destination": destination.mailbox.remote_name,
+                    }),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn search_messages(
+        &self,
+        scoped: &ScopedMailbox,
+        uidvalidity: u32,
+        query: &SearchQuery,
+    ) -> Result<SearchResult> {
+        self.database
+            .search_messages(&scoped.mailbox, uidvalidity, query)
+            .await
+    }
+
+    pub fn read_section(
+        &self,
+        message: &Message,
+        section: &MessageSection,
+    ) -> Result<StoredContent> {
+        let Some(reference) = message.storage_reference.as_deref() else {
+            return Ok(StoredContent::NotCached);
+        };
+        let reference = StorageReference::new(reference)?;
+        self.store.read_section(&reference, section)
+    }
+}
+
+fn apply_flag_update(base: &Flags, mode: FlagUpdateMode, update: &Flags) -> Flags {
+    let mut flags = base.clone();
+    match mode {
+        FlagUpdateMode::Replace => flags = update.clone(),
+        FlagUpdateMode::Add => {
+            flags.seen |= update.seen;
+            flags.answered |= update.answered;
+            flags.flagged |= update.flagged;
+            flags.deleted |= update.deleted;
+            flags.draft |= update.draft;
+            flags.recent |= update.recent;
+            flags.keywords.extend(update.keywords.iter().cloned());
+        }
+        FlagUpdateMode::Remove => {
+            flags.seen &= !update.seen;
+            flags.answered &= !update.answered;
+            flags.flagged &= !update.flagged;
+            flags.deleted &= !update.deleted;
+            flags.draft &= !update.draft;
+            flags.recent &= !update.recent;
+            for keyword in &update.keywords {
+                flags.keywords.remove(keyword);
+            }
+        }
+    }
+    flags
+}
+
+fn flag_mode_name(mode: FlagUpdateMode) -> &'static str {
+    match mode {
+        FlagUpdateMode::Add => "add",
+        FlagUpdateMode::Remove => "remove",
+        FlagUpdateMode::Replace => "replace",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+    use crate::database::{Database, DatabaseConfig};
+    use crate::storage::{FilesystemMessageStore, MessageStore, StorageReference};
+    use crate::upstream::RemoteMessageMetadata;
+
+    use super::*;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "imapcacheproxy-service-{}-{}",
+                std::process::id(),
+                nonce
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fixture {
+        service: MailboxService,
+        database: Arc<Database>,
+        store: Arc<FilesystemMessageStore>,
+        _dir: TestDir,
+        account: AccountId,
+        mailbox: Mailbox,
+        message: Message,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = TestDir::new();
+        let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
+        let database = Arc::new(Database::connect(&config).await.unwrap());
+        database.run_migrations().await.unwrap();
+        let account = AccountId::new(
+            database
+                .sync_accounts(&[AccountConfig {
+                    name: "work".to_string(),
+                    upstream: UpstreamConfig {
+                        host: "imap.example.test".to_string(),
+                        port: 993,
+                        security: SecurityMode::Tls,
+                        username: "alice".to_string(),
+                    },
+                    auth_reference: "WORK_PASSWORD".to_string(),
+                    ..AccountConfig::default()
+                }])
+                .await
+                .unwrap()[0]
+                .id as u64,
+        );
+        let mailbox = database
+            .upsert_mailbox(
+                account,
+                &crate::upstream::RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: Default::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(10),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        let message = database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 1,
+                    flags: Flags::default(),
+                    internal_date: Some(1),
+                    size: 4,
+                    envelope: None,
+                    headers: Some("Subject: test\r\n\r\n".to_string()),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store.clone());
+        Fixture {
+            service,
+            database,
+            store,
+            _dir: dir,
+            account,
+            mailbox,
+            message,
+        }
+    }
+
+    fn scoped(fixture: &Fixture) -> ScopedMailbox {
+        ScopedMailbox {
+            mailbox: fixture.mailbox.clone(),
+            local_name: "work/INBOX".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_flag_application_does_not_queue_an_outbound_operation() {
+        let fixture = fixture().await;
+        let uidvalidity = fixture.mailbox.uidvalidity.unwrap();
+        let flags = Flags {
+            seen: true,
+            ..Flags::default()
+        };
+        assert!(fixture
+            .service
+            .apply_remote_flags(&fixture.mailbox, uidvalidity, 1, &flags)
+            .await
+            .unwrap());
+        assert!(fixture
+            .service
+            .pending_mailbox_operations(fixture.account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn client_flag_update_queues_an_outbound_operation() {
+        let fixture = fixture().await;
+        let uidvalidity = fixture.mailbox.uidvalidity.unwrap();
+        let update = FlagUpdate {
+            uids: vec![1],
+            mode: FlagUpdateMode::Add,
+            flags: Flags {
+                seen: true,
+                ..Flags::default()
+            },
+        };
+        fixture
+            .service
+            .update_flags(&scoped(&fixture), uidvalidity, &update)
+            .await
+            .unwrap();
+        let operations = fixture
+            .service
+            .pending_mailbox_operations(fixture.account)
+            .await
+            .unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0].operation_type, "set_flags");
+    }
+
+    #[tokio::test]
+    async fn content_is_published_and_removed_through_the_service() {
+        let fixture = fixture().await;
+        let reference = fixture
+            .service
+            .publish_content(fixture.message.id, b"body")
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.store.load(&reference).unwrap().unwrap(),
+            b"body".to_vec()
+        );
+        let stored = fixture
+            .service
+            .find_message_by_id(fixture.message.id)
+            .await
+            .unwrap();
+        assert!(stored.content.is_complete());
+
+        fixture
+            .service
+            .delete_message_by_uid(&fixture.mailbox, 1, 1)
+            .await
+            .unwrap();
+        assert!(fixture
+            .service
+            .find_message_in_mailbox(&fixture.mailbox, 1, 1)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(fixture.store.load(&reference).unwrap().is_none());
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_owns_the_store_handle() {
+        let fixture = fixture().await;
+        let reference = fixture
+            .service
+            .publish_content(fixture.message.id, b"body")
+            .await
+            .unwrap();
+        assert!(StorageReference::new(reference.as_str()).is_ok());
+        let stored = fixture
+            .service
+            .find_message_by_id(fixture.message.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.service.load_content(&stored).unwrap().unwrap(),
+            b"body".to_vec()
+        );
+        fixture.database.close().await.unwrap();
+    }
+}

@@ -4,10 +4,9 @@ use std::collections::BTreeSet;
 
 use futures_util::future::join_all;
 
-use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{Account, AccountId};
-use crate::storage::{MessageStore, StorageReference};
+use crate::service::MailboxService;
 
 use super::credentials::CredentialProvider;
 use super::discovery::discover_and_persist_mailboxes;
@@ -42,17 +41,15 @@ impl Default for CachePolicy {
 
 /// Shared dependencies for account synchronization.
 pub struct AccountSyncContext<'a> {
-    pub database: &'a Database,
-    pub store: &'a dyn MessageStore,
+    pub service: &'a MailboxService,
     pub batch_size: usize,
     pub cache_policy: CachePolicy,
 }
 
 impl<'a> AccountSyncContext<'a> {
-    pub fn new(database: &'a Database, store: &'a dyn MessageStore) -> Self {
+    pub fn new(service: &'a MailboxService) -> Self {
         Self {
-            database,
-            store,
+            service,
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
             cache_policy: CachePolicy::default(),
         }
@@ -109,8 +106,7 @@ pub struct AccountSyncOutcome {
 /// Each account owns its own connection and failure, so a slow or failing
 /// account does not serialize the others.
 pub async fn sync_configured_accounts(
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     credentials: &dyn CredentialProvider,
     tls: &TlsConnectorFactory,
     accounts: &[Account],
@@ -134,7 +130,7 @@ pub async fn sync_configured_accounts(
                 }
             }
         };
-        let context = AccountSyncContext::new(database, store);
+        let context = AccountSyncContext::new(service);
         let result = sync_account(&mut source, &context, account).await;
         let _ = source.logout().await;
         AccountSyncOutcome {
@@ -185,14 +181,14 @@ pub async fn sync_account(
     account: &Account,
 ) -> Result<AccountSyncReport> {
     let capabilities = source.capabilities().await?;
-    discover_and_persist_mailboxes(source, context.database, account.id).await?;
+    discover_and_persist_mailboxes(source, context.service, account.id).await?;
     let replay = crate::sync::replay_pending_operations(
-        context.database,
+        context.service,
         account.id,
         &mut crate::sync::operations::ImapOperationApplier(source),
     )
     .await?;
-    let mailboxes = context.database.list_mailboxes(account.id).await?;
+    let mailboxes = context.service.list_account_mailboxes(account.id).await?;
 
     let mut report = AccountSyncReport {
         account: account.id,
@@ -211,13 +207,13 @@ pub async fn sync_account(
         .filter(|mailbox| !mailbox.attributes.no_select)
     {
         context
-            .database
+            .service
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
         match sync_mailbox(source, context, account.id, mailbox, capabilities).await {
             Ok(result) => {
                 context
-                    .database
+                    .service
                     .mark_mailbox_sync_completed(
                         mailbox.id,
                         result.status.uidnext,
@@ -232,12 +228,12 @@ pub async fn sync_account(
             }
             Err(error) => {
                 context
-                    .database
+                    .service
                     .mark_mailbox_sync_failed(mailbox.id, &error.to_string())
                     .await?;
-                if let Ok(cursor) = context.database.load_mailbox_cursor(mailbox.id).await {
+                if let Ok(cursor) = context.service.load_mailbox_cursor(mailbox.id).await {
                     let _ = context
-                        .database
+                        .service
                         .save_mailbox_cursor(mailbox.id, cursor, "failed", Some(&error.to_string()))
                         .await;
                 }
@@ -270,10 +266,10 @@ async fn sync_mailbox(
             mailbox.remote_name
         ))
     })?;
-    let mut cursor = context.database.load_mailbox_cursor(mailbox.id).await?;
+    let mut cursor = context.service.load_mailbox_cursor(mailbox.id).await?;
     if cursor.last_uid_checked.is_none() {
         cursor.last_uid_checked = context
-            .database
+            .service
             .max_message_uid(mailbox, uidvalidity)
             .await?;
     }
@@ -287,13 +283,13 @@ async fn sync_mailbox(
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
             let message = context
-                .database
+                .service
                 .upsert_message_metadata(mailbox, &remote)
                 .await?;
             if !message.content.is_complete()
                 && context.should_download_body(message.internal_date, now)
                 && context
-                    .database
+                    .service
                     .enqueue_body_download(account, mailbox.id, message.id)
                     .await?
             {
@@ -312,15 +308,15 @@ async fn sync_mailbox(
     } else {
         source.fetch_flags(&upstream_uids).await?
     };
-    let pending_flags = context.database.pending_flag_uids(mailbox.id).await?;
+    let pending_flags = context.service.pending_flag_uids(mailbox.id).await?;
     let mut flags_updated = 0;
     for update in flag_updates {
         if pending_flags.contains(&update.uid) {
             continue;
         }
         if context
-            .database
-            .update_message_flags(mailbox, uidvalidity, update.uid, &update.flags)
+            .service
+            .apply_remote_flags(mailbox, uidvalidity, update.uid, &update.flags)
             .await?
         {
             flags_updated += 1;
@@ -329,7 +325,7 @@ async fn sync_mailbox(
 
     let upstream_set: BTreeSet<u32> = upstream_uids.iter().copied().collect();
     let local_uids = context
-        .database
+        .service
         .list_message_uids(mailbox, uidvalidity)
         .await?;
     let mut deleted = 0;
@@ -337,23 +333,18 @@ async fn sync_mailbox(
         if upstream_set.contains(&uid) {
             continue;
         }
-        if let Some(message) = context
-            .database
+        if context
+            .service
             .find_message_in_mailbox(mailbox, uidvalidity, uid)
             .await?
-        {
-            if let Some(reference) = message.storage_reference {
-                let reference = StorageReference::new(reference)?;
-                context.store.remove(&reference)?;
-            }
-            if context
-                .database
+            .is_some()
+            && context
+                .service
                 .delete_message_by_uid(mailbox, uidvalidity, uid)
                 .await?
                 .is_some()
-            {
-                deleted += 1;
-            }
+        {
+            deleted += 1;
         }
     }
 
@@ -362,7 +353,7 @@ async fn sync_mailbox(
         highest_modseq: status.highest_modseq.or(cursor.highest_modseq),
     };
     context
-        .database
+        .service
         .save_mailbox_cursor(mailbox.id, next_cursor, "idle", None)
         .await?;
 
@@ -379,11 +370,13 @@ async fn sync_mailbox(
 mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
-    use crate::database::DatabaseConfig;
+    use crate::database::{Database, DatabaseConfig};
     use crate::mailbox::{AccountId, AuthReference, TlsMode};
-    use crate::storage::FilesystemMessageStore;
+    use crate::service::MailboxService;
+    use crate::storage::{FilesystemMessageStore, MessageStore};
     use crate::upstream::credentials::StaticCredentialProvider;
     use crate::upstream::test_server::{spawn_tls, TestMailbox, TestServer, TestServerOptions};
     use crate::upstream::{TlsConnectorFactory, UpstreamConnectionConfig};
@@ -413,11 +406,17 @@ mod tests {
         }
     }
 
-    async fn database(dir: &TestDir) -> Database {
+    async fn database(dir: &TestDir) -> Arc<Database> {
         let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
         let database = Database::connect(&config).await.unwrap();
         database.run_migrations().await.unwrap();
-        database
+        Arc::new(database)
+    }
+
+    fn make_service(database: &Arc<Database>, dir: &TestDir) -> MailboxService {
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        MailboxService::new(Arc::clone(database), store)
     }
 
     async fn accounts(
@@ -507,9 +506,9 @@ mod tests {
         let mut personal_source = connect(&personal_server).await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (work, personal) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        let context = AccountSyncContext::new(&database, &store);
+        let context = AccountSyncContext::new(&service);
 
         let (work_report, personal_report) = tokio::join!(
             sync_account(&mut work_source, &context, &work),
@@ -577,13 +576,13 @@ mod tests {
         let personal_server = spawn_tls(TestServerOptions::default()).await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let _ = accounts(
             &database,
             work_server.addr.port(),
             personal_server.addr.port(),
         )
         .await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
         let credentials = StaticCredentialProvider::new("secret");
         let tls = TlsConnectorFactory::with_extra_roots(
             None,
@@ -595,8 +594,7 @@ mod tests {
         .unwrap();
         let configured = database.list_accounts().await.unwrap();
 
-        let outcomes =
-            sync_configured_accounts(&database, &store, &credentials, &tls, &configured).await;
+        let outcomes = sync_configured_accounts(&service, &credentials, &tls, &configured).await;
         assert_eq!(outcomes.len(), 2);
         for outcome in outcomes {
             assert!(outcome.result.is_ok(), "{:?}", outcome.result);
@@ -616,13 +614,12 @@ mod tests {
     }
 
     async fn sync_one(
-        database: &Database,
-        store: &FilesystemMessageStore,
+        service: &MailboxService,
         account: &Account,
         server: &TestServer,
     ) -> AccountSyncReport {
         let mut source = connect(server).await;
-        let context = AccountSyncContext::new(database, store);
+        let context = AccountSyncContext::new(service);
         sync_account(&mut source, &context, account).await.unwrap()
     }
 
@@ -650,12 +647,12 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
 
-        let first = sync_one(&database, &store, &account, &first_server).await;
+        let first = sync_one(&service, &account, &first_server).await;
         assert_eq!(first.messages, 1);
-        let second = sync_one(&database, &store, &account, &second_server).await;
+        let second = sync_one(&service, &account, &second_server).await;
         assert_eq!(second.messages, 1);
         assert_eq!(second.scheduled_downloads, 1);
         let mailbox = inbox(&database, &account).await;
@@ -671,7 +668,7 @@ mod tests {
         assert_eq!(cursor.last_uid_checked, Some(102));
         assert_eq!(cursor.highest_modseq, Some(7));
 
-        let repeated = sync_one(&database, &store, &account, &second_server).await;
+        let repeated = sync_one(&service, &account, &second_server).await;
         assert_eq!(repeated.messages, 0);
         assert_eq!(
             database
@@ -704,11 +701,11 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
 
-        sync_one(&database, &store, &account, &first_server).await;
-        let second = sync_one(&database, &store, &account, &second_server).await;
+        sync_one(&service, &account, &first_server).await;
+        let second = sync_one(&service, &account, &second_server).await;
         assert!(second.flags_updated >= 1);
 
         let mailbox = inbox(&database, &account).await;
@@ -746,11 +743,11 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
 
-        sync_one(&database, &store, &account, &first_server).await;
-        let second = sync_one(&database, &store, &account, &second_server).await;
+        sync_one(&service, &account, &first_server).await;
+        let second = sync_one(&service, &account, &second_server).await;
         assert_eq!(second.messages, 0);
         assert_eq!(second.deleted, 1);
         assert!(second.flags_updated >= 1);
@@ -808,11 +805,11 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
 
-        sync_one(&database, &store, &account, &first_server).await;
-        let second = sync_one(&database, &store, &account, &second_server).await;
+        sync_one(&service, &account, &first_server).await;
+        let second = sync_one(&service, &account, &second_server).await;
         assert_eq!(second.messages, 1);
 
         let mailbox = inbox(&database, &account).await;
@@ -840,9 +837,9 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        let context = AccountSyncContext::new(&database, &store);
+        let context = AccountSyncContext::new(&service);
         let source = connect(&server).await;
 
         let (mut source, outcome, report) = sync_account_on_idle(
@@ -865,9 +862,9 @@ mod tests {
         let server = spawn_tls(TestServerOptions::default()).await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        let context = AccountSyncContext::new(&database, &store);
+        let context = AccountSyncContext::new(&service);
         let source = connect(&server).await;
 
         let (mut source, outcome, report) = sync_account_on_idle(
@@ -892,9 +889,9 @@ mod tests {
         let server = spawn_tls(TestServerOptions::default()).await;
         let dir = TestDir::new();
         let db = database(&dir).await;
+        let service = make_service(&db, &dir);
         let (account, _) = accounts(&db, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        sync_one(&db, &store, &account, &server).await;
+        sync_one(&service, &account, &server).await;
 
         let mailbox = inbox(&db, &account).await;
         let checkpoint = db.load_mailbox_checkpoint(mailbox.id).await.unwrap();
@@ -906,9 +903,10 @@ mod tests {
         db.close().await.unwrap();
 
         let reopened = database(&dir).await;
+        let reopened_service = make_service(&reopened, &dir);
         let restored = reopened.load_mailbox_checkpoint(mailbox.id).await.unwrap();
         assert_eq!(restored.cursor, checkpoint.cursor);
-        let report = sync_one(&reopened, &store, &account, &server).await;
+        let report = sync_one(&reopened_service, &account, &server).await;
         assert_eq!(report.messages, 0);
         reopened.close().await.unwrap();
     }
@@ -918,9 +916,9 @@ mod tests {
         let server = spawn_tls(TestServerOptions::default()).await;
         let dir = TestDir::new();
         let db = database(&dir).await;
+        let service = make_service(&db, &dir);
         let (account, _) = accounts(&db, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        sync_one(&db, &store, &account, &server).await;
+        sync_one(&service, &account, &server).await;
 
         let mailbox = inbox(&db, &account).await;
         let successful = db.load_mailbox_checkpoint(mailbox.id).await.unwrap();
@@ -949,15 +947,16 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let db = database(&dir).await;
+        let service = make_service(&db, &dir);
         let (account, _) = accounts(&db, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        sync_one(&db, &store, &account, &first_server).await;
+        sync_one(&service, &account, &first_server).await;
         let mailbox = inbox(&db, &account).await;
         let uidvalidity = mailbox.uidvalidity.unwrap();
         db.close().await.unwrap();
 
         let reopened = database(&dir).await;
-        let report = sync_one(&reopened, &store, &account, &second_server).await;
+        let reopened_service = make_service(&reopened, &dir);
+        let report = sync_one(&reopened_service, &account, &second_server).await;
         assert_eq!(report.deleted, 1);
         assert_eq!(
             reopened
@@ -979,9 +978,9 @@ mod tests {
         let server = spawn_tls(TestServerOptions::default()).await;
         let dir = TestDir::new();
         let db = database(&dir).await;
+        let service = make_service(&db, &dir);
         let (account, _) = accounts(&db, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        let report = sync_one(&db, &store, &account, &server).await;
+        let report = sync_one(&service, &account, &server).await;
         assert_eq!(report.scheduled_downloads, 1);
         assert_eq!(
             db.pending_body_downloads(account.id).await.unwrap().len(),
@@ -991,11 +990,11 @@ mod tests {
         db.close().await.unwrap();
 
         let reopened = database(&dir).await;
+        let reopened_service = make_service(&reopened, &dir);
         let mut source = connect(&server).await;
         let downloaded = super::super::process_pending_body_downloads(
             &mut source,
-            &reopened,
-            &store,
+            &reopened_service,
             account.id,
             10,
         )
@@ -1034,9 +1033,9 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let db = database(&dir).await;
+        let service = make_service(&db, &dir);
         let (account, _) = accounts(&db, 993, 993).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
-        let report = sync_one(&db, &store, &account, &server).await;
+        let report = sync_one(&service, &account, &server).await;
         assert_eq!(report.scheduled_downloads, 0);
         assert!(db
             .pending_body_downloads(account.id)
@@ -1046,9 +1045,9 @@ mod tests {
 
         let custom_dir = TestDir::new();
         let custom_db = database(&custom_dir).await;
+        let custom_service = make_service(&custom_db, &custom_dir);
         let (custom_account, _) = accounts(&custom_db, 993, 993).await;
-        let custom_store = FilesystemMessageStore::open(custom_dir.0.join("content")).unwrap();
-        let context = AccountSyncContext::new(&custom_db, &custom_store)
+        let context = AccountSyncContext::new(&custom_service)
             .with_body_download_window(Some(std::time::Duration::from_secs(3650 * 24 * 60 * 60)));
         let mut source = connect(&server).await;
         let custom = sync_account(&mut source, &context, &custom_account)
@@ -1071,26 +1070,26 @@ mod tests {
     async fn cache_policy_selects_proactive_body_downloads() {
         let dir = TestDir::new();
         let db = database(&dir).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let service = make_service(&db, &dir);
         let now = 1_000_000_000;
         let recent = now - 1;
         let old = now - 91 * 24 * 60 * 60;
 
-        assert!(!AccountSyncContext::new(&db, &store)
+        assert!(!AccountSyncContext::new(&service)
             .with_cache_policy(CachePolicy::Lazy)
             .should_download_body(Some(recent), now));
-        assert!(AccountSyncContext::new(&db, &store)
+        assert!(AccountSyncContext::new(&service)
             .with_cache_policy(CachePolicy::Background)
             .should_download_body(Some(old), now));
-        assert!(AccountSyncContext::new(&db, &store)
+        assert!(AccountSyncContext::new(&service)
             .with_cache_policy(CachePolicy::Full)
             .should_download_body(Some(old), now));
-        assert!(AccountSyncContext::new(&db, &store)
+        assert!(AccountSyncContext::new(&service)
             .with_cache_policy(CachePolicy::Recent(std::time::Duration::from_secs(
                 3650 * 24 * 60 * 60
             )))
             .should_download_body(Some(old), now));
-        assert!(!AccountSyncContext::new(&db, &store)
+        assert!(!AccountSyncContext::new(&service)
             .with_cache_policy(CachePolicy::Hybrid(DEFAULT_BODY_DOWNLOAD_WINDOW))
             .should_download_body(Some(old), now));
         assert_eq!(

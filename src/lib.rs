@@ -10,6 +10,7 @@ pub mod database;
 pub mod error;
 pub mod mailbox;
 pub mod server;
+pub mod service;
 pub mod storage;
 pub mod sync;
 pub mod upstream;

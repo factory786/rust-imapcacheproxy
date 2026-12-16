@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::database::Database;
 use crate::error::Result;
 use crate::mailbox::AccountId;
+use crate::service::MailboxService;
 
 use super::ImapUpstream;
 
@@ -23,11 +23,11 @@ pub struct DiscoveryReport {
 /// Discover upstream mailboxes and persist their hierarchy and UID state.
 pub async fn discover_and_persist_mailboxes(
     source: &mut ImapUpstream,
-    database: &Database,
+    service: &MailboxService,
     account_id: AccountId,
 ) -> Result<DiscoveryReport> {
     let remote = source.list_mailboxes().await?;
-    let existing = database.list_mailboxes(account_id).await?;
+    let existing = service.list_account_mailboxes(account_id).await?;
     let existing_names: BTreeSet<String> = existing
         .iter()
         .map(|mailbox| mailbox.remote_name.clone())
@@ -45,7 +45,7 @@ pub async fn discover_and_persist_mailboxes(
         } else {
             discovered += 1;
         }
-        database.upsert_mailbox(account_id, mailbox).await?;
+        service.upsert_mailbox(account_id, mailbox).await?;
     }
 
     Ok(DiscoveryReport {
@@ -62,8 +62,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
-    use crate::database::DatabaseConfig;
+    use std::sync::Arc;
+
+    use crate::database::{Database, DatabaseConfig};
     use crate::mailbox::{AuthReference, TlsMode};
+    use crate::service::MailboxService;
+    use crate::storage::{FilesystemMessageStore, MessageStore};
     use crate::upstream::credentials::StaticCredentialProvider;
     use crate::upstream::test_server::{spawn_tls, TestMailbox, TestServer, TestServerOptions};
     use crate::upstream::{TlsConnectorFactory, UpstreamConnectionConfig};
@@ -93,11 +97,17 @@ mod tests {
         }
     }
 
-    async fn database(dir: &TestDir) -> Database {
+    async fn database(dir: &TestDir) -> Arc<Database> {
         let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
         let database = Database::connect(&config).await.unwrap();
         database.run_migrations().await.unwrap();
-        database
+        Arc::new(database)
+    }
+
+    fn service(database: &Arc<Database>, dir: &TestDir) -> MailboxService {
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        MailboxService::new(Arc::clone(database), store)
     }
 
     async fn account(database: &Database) -> AccountId {
@@ -160,9 +170,10 @@ mod tests {
         let mut source = connect(&server).await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = service(&database, &dir);
         let account = account(&database).await;
 
-        let report = discover_and_persist_mailboxes(&mut source, &database, account)
+        let report = discover_and_persist_mailboxes(&mut source, &service, account)
             .await
             .unwrap();
         assert_eq!(report.discovered, 3);
@@ -194,9 +205,10 @@ mod tests {
         let mut source = connect(&server).await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = service(&database, &dir);
         let account = account(&database).await;
 
-        discover_and_persist_mailboxes(&mut source, &database, account)
+        discover_and_persist_mailboxes(&mut source, &service, account)
             .await
             .unwrap();
         let stored = database.list_mailboxes(account).await.unwrap();
@@ -218,10 +230,11 @@ mod tests {
         .await;
         let dir = TestDir::new();
         let database = database(&dir).await;
+        let service = service(&database, &dir);
         let account = account(&database).await;
 
         let mut source = connect(&first).await;
-        discover_and_persist_mailboxes(&mut source, &database, account)
+        discover_and_persist_mailboxes(&mut source, &service, account)
             .await
             .unwrap();
 
@@ -234,7 +247,7 @@ mod tests {
         )]))
         .await;
         let mut source = connect(&second).await;
-        let report = discover_and_persist_mailboxes(&mut source, &database, account)
+        let report = discover_and_persist_mailboxes(&mut source, &service, account)
             .await
             .unwrap();
         assert_eq!(report.discovered, 0);

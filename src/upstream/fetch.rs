@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::database::Database;
 use crate::error::{Error, Result};
 use crate::mailbox::{AccountId, Mailbox, Message};
-use crate::storage::{publish_message, MessageStore, StorageReference};
+use crate::service::MailboxService;
 
 use super::ImapUpstream;
 
@@ -55,8 +54,7 @@ pub struct RetrievedContent {
 
 /// Load complete cached content for one message, if present.
 pub async fn load_cached_content(
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     mailbox: &Mailbox,
     uid: u32,
 ) -> Result<Option<Vec<u8>>> {
@@ -66,7 +64,7 @@ pub async fn load_cached_content(
             mailbox.remote_name
         ))
     })?;
-    let Some(message) = database
+    let Some(message) = service
         .find_message_in_mailbox(mailbox, uidvalidity, uid)
         .await?
     else {
@@ -75,10 +73,7 @@ pub async fn load_cached_content(
     if !message.content.is_complete() {
         return Ok(None);
     }
-    let Some(reference) = message.storage_reference else {
-        return Ok(None);
-    };
-    store.load(&StorageReference::new(reference)?)
+    service.load_content(&message)
 }
 
 /// Return cached content or fetch and persist it from upstream.
@@ -87,19 +82,18 @@ pub async fn load_cached_content(
 /// present as a temporary offline condition rather than a missing message.
 pub async fn get_or_fetch_message_content(
     source: &mut ImapUpstream,
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     mailbox: &Mailbox,
     uid: u32,
 ) -> Result<RetrievedContent> {
-    if let Some(content) = load_cached_content(database, store, mailbox, uid).await? {
+    if let Some(content) = load_cached_content(service, mailbox, uid).await? {
         return Ok(RetrievedContent {
             content,
             from_cache: true,
         });
     }
 
-    let fetched = fetch_and_store_message(source, database, store, mailbox, uid)
+    let fetched = fetch_and_store_message(source, service, mailbox, uid)
         .await
         .map_err(|error| match error {
             Error::Network(_) => Error::Unavailable(
@@ -107,12 +101,8 @@ pub async fn get_or_fetch_message_content(
             ),
             other => other,
         })?;
-    let reference = fetched
-        .message
-        .storage_reference
-        .ok_or_else(|| Error::Storage("fetched message has no storage reference".to_string()))?;
-    let content = store
-        .load(&StorageReference::new(reference)?)?
+    let content = service
+        .load_content(&fetched.message)?
         .ok_or_else(|| Error::Storage("fetched content is missing".to_string()))?;
     Ok(RetrievedContent {
         content,
@@ -126,8 +116,7 @@ pub async fn get_or_fetch_message_content(
 /// caller completes, so only one upstream FETCH is needed.
 pub async fn get_or_fetch_message_content_coordinated(
     source: &mut ImapUpstream,
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     coordinator: &ContentFetchCoordinator,
     mailbox: &Mailbox,
     uid: u32,
@@ -140,7 +129,7 @@ pub async fn get_or_fetch_message_content_coordinated(
     })?;
     let lock = coordinator.lock_for((mailbox.id.get(), uidvalidity, uid));
     let _guard = lock.lock().await;
-    get_or_fetch_message_content(source, database, store, mailbox, uid).await
+    get_or_fetch_message_content(source, service, mailbox, uid).await
 }
 
 /// Summary of processing queued body downloads.
@@ -157,31 +146,23 @@ pub struct BodyDownloadReport {
 /// recorded and do not prevent the remaining downloads from running.
 pub async fn process_pending_body_downloads(
     source: &mut ImapUpstream,
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     account: AccountId,
     limit: usize,
 ) -> Result<BodyDownloadReport> {
     let mut report = BodyDownloadReport::default();
-    let mut pending = database.pending_body_downloads(account).await?;
+    let mut pending = service.pending_body_downloads(account).await?;
     if limit > 0 {
         pending.truncate(limit);
     }
     for operation in pending {
         report.attempted += 1;
-        let mailbox = database.find_mailbox(operation.mailbox).await;
-        let message = database.find_message_by_id(operation.message).await;
+        let mailbox = service.find_mailbox(operation.mailbox).await;
+        let message = service.find_message_by_id(operation.message).await;
         let result = match (mailbox, message) {
             (Ok(mailbox), Ok(message)) => match source.select_mailbox(&mailbox.remote_name).await {
                 Ok(_) => {
-                    fetch_and_store_message(
-                        source,
-                        database,
-                        store,
-                        &mailbox,
-                        message.identity.uid(),
-                    )
-                    .await
+                    fetch_and_store_message(source, service, &mailbox, message.identity.uid()).await
                 }
                 Err(error) => Err(error),
             },
@@ -189,11 +170,11 @@ pub async fn process_pending_body_downloads(
         };
         match result {
             Ok(_) => {
-                database.complete_body_download(operation.id).await?;
+                service.complete_body_download(operation.id).await?;
                 report.stored += 1;
             }
             Err(error) => {
-                database
+                service
                     .fail_body_download(operation.id, &error.to_string())
                     .await?;
                 report.failed += 1;
@@ -209,8 +190,7 @@ pub async fn process_pending_body_downloads(
 /// content download therefore leaves a usable metadata-only message.
 pub async fn fetch_and_store_message(
     source: &mut ImapUpstream,
-    database: &Database,
-    store: &dyn MessageStore,
+    service: &MailboxService,
     mailbox: &Mailbox,
     uid: u32,
 ) -> Result<FetchReport> {
@@ -219,7 +199,7 @@ pub async fn fetch_and_store_message(
         .into_iter()
         .find(|metadata| metadata.uid == uid)
         .ok_or_else(|| Error::NotFound(format!("upstream message UID {uid}")))?;
-    let message = database.upsert_message_metadata(mailbox, &metadata).await?;
+    let message = service.upsert_message_metadata(mailbox, &metadata).await?;
 
     if message.content.is_complete() && message.storage_reference.is_some() {
         return Ok(FetchReport {
@@ -230,8 +210,10 @@ pub async fn fetch_and_store_message(
     }
 
     let content = source.fetch_content(uid).await?;
-    publish_message(store, database, message.id, &content.content).await?;
-    let message = database.find_message_by_id(message.id).await?;
+    service
+        .publish_content(message.id, &content.content)
+        .await?;
+    let message = service.find_message_by_id(message.id).await?;
     Ok(FetchReport {
         message,
         content_stored: true,
@@ -243,11 +225,12 @@ pub async fn fetch_and_store_message(
 mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
-    use crate::database::DatabaseConfig;
+    use crate::database::{Database, DatabaseConfig};
     use crate::mailbox::{AccountId, AuthReference, MessageSection, TlsMode};
-    use crate::storage::{FilesystemMessageStore, StorageReference};
+    use crate::storage::{FilesystemMessageStore, MessageStore, StorageReference};
     use crate::upstream::credentials::StaticCredentialProvider;
     use crate::upstream::discovery::discover_and_persist_mailboxes;
     use crate::upstream::test_server::{spawn_tls, TestServer, TestServerOptions};
@@ -278,11 +261,11 @@ mod tests {
         }
     }
 
-    async fn database(dir: &TestDir) -> Database {
+    async fn database(dir: &TestDir) -> Arc<Database> {
         let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
         let database = Database::connect(&config).await.unwrap();
         database.run_migrations().await.unwrap();
-        database
+        Arc::new(database)
     }
 
     async fn account(database: &Database) -> AccountId {
@@ -329,14 +312,14 @@ mod tests {
 
     async fn mailbox(
         source: &mut ImapUpstream,
-        database: &Database,
+        service: &MailboxService,
         account: AccountId,
     ) -> Mailbox {
-        discover_and_persist_mailboxes(source, database, account)
+        discover_and_persist_mailboxes(source, service, account)
             .await
             .unwrap();
-        database
-            .list_mailboxes(account)
+        service
+            .list_account_mailboxes(account)
             .await
             .unwrap()
             .into_iter()
@@ -406,10 +389,11 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account(&database).await;
-        let mailbox = mailbox(&mut source, &database, account).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store.clone());
+        let mailbox = mailbox(&mut source, &service, account).await;
 
-        let first = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+        let first = fetch_and_store_message(&mut source, &service, &mailbox, 101)
             .await
             .unwrap();
         assert!(first.content_stored);
@@ -423,7 +407,7 @@ mod tests {
         );
         assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
 
-        let second = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+        let second = fetch_and_store_message(&mut source, &service, &mailbox, 101)
             .await
             .unwrap();
         assert!(!second.content_stored);
@@ -440,10 +424,11 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account(&database).await;
-        let mailbox = mailbox(&mut source, &database, account).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut source, &service, account).await;
 
-        let first = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+        let first = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
             .await
             .unwrap();
         assert!(!first.from_cache);
@@ -453,7 +438,7 @@ mod tests {
         );
         assert_eq!(server.body_fetches.load(Ordering::Relaxed), 1);
 
-        let second = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+        let second = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
             .await
             .unwrap();
         assert!(second.from_cache);
@@ -471,23 +456,22 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account(&database).await;
-        let mailbox = mailbox(&mut first_source, &database, account).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut first_source, &service, account).await;
         let coordinator = ContentFetchCoordinator::new();
 
         let (first, second) = tokio::join!(
             get_or_fetch_message_content_coordinated(
                 &mut first_source,
-                &database,
-                &store,
+                &service,
                 &coordinator,
                 &mailbox,
                 101,
             ),
             get_or_fetch_message_content_coordinated(
                 &mut second_source,
-                &database,
-                &store,
+                &service,
                 &coordinator,
                 &mailbox,
                 101,
@@ -513,10 +497,11 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account(&database).await;
-        let mailbox = mailbox(&mut source, &database, account).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut source, &service, account).await;
 
-        let error = get_or_fetch_message_content(&mut source, &database, &store, &mailbox, 101)
+        let error = get_or_fetch_message_content(&mut source, &service, &mailbox, 101)
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Unavailable(_)));
@@ -536,10 +521,11 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account(&database).await;
-        let mailbox = mailbox(&mut source, &database, account).await;
-        let store = FilesystemMessageStore::open(dir.0.join("content")).unwrap();
+        let store = Arc::new(FilesystemMessageStore::open(dir.0.join("content")).unwrap());
+        let service = MailboxService::new(Arc::clone(&database), store);
+        let mailbox = mailbox(&mut source, &service, account).await;
 
-        let error = fetch_and_store_message(&mut source, &database, &store, &mailbox, 101)
+        let error = fetch_and_store_message(&mut source, &service, &mailbox, 101)
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Unavailable(_)));

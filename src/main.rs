@@ -11,7 +11,8 @@ use imapcacheproxy::config::{
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::mailbox::AccountId;
-use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, LocalBackend, ServerConfig};
+use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
+use imapcacheproxy::service::MailboxService;
 use imapcacheproxy::storage::{
     evict_content, measure_storage, recover_storage, FilesystemMessageStore, MessageStore,
     RetentionPolicy,
@@ -188,10 +189,9 @@ impl Drop for SyncSchedulerRuntime {
 }
 
 async fn start_sync_scheduler(
-    database: Arc<Database>,
-    store: Arc<dyn MessageStore>,
+    service: Arc<MailboxService>,
 ) -> Result<Option<SyncSchedulerRuntime>> {
-    let accounts = database
+    let accounts = service
         .list_accounts()
         .await
         .context("failed to load accounts for synchronization")?;
@@ -226,19 +226,17 @@ async fn start_sync_scheduler(
     let handle = tokio::spawn(run_scheduler(
         scheduler,
         move |job| {
-            let database = Arc::clone(&database);
-            let store = Arc::clone(&store);
+            let service = Arc::clone(&service);
             let tls = tls.clone();
             async move {
-                let account = database
+                let account = service
                     .list_accounts()
                     .await?
                     .into_iter()
                     .find(|account| account.id == job.account)
                     .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
                 let outcomes = sync_configured_accounts(
-                    database.as_ref(),
-                    store.as_ref(),
+                    service.as_ref(),
                     &EnvironmentCredentialProvider,
                     &tls,
                     std::slice::from_ref(&account),
@@ -439,8 +437,12 @@ async fn main() -> Result<()> {
 
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
-    let backend = Arc::new(LocalBackend::new(Arc::clone(&database), Arc::clone(&store)));
-    let sync_scheduler = start_sync_scheduler(Arc::clone(&database), Arc::clone(&store)).await?;
+    let service = Arc::new(MailboxService::new(
+        Arc::clone(&database),
+        Arc::clone(&store),
+    ));
+    let backend = Arc::clone(&service);
+    let sync_scheduler = start_sync_scheduler(Arc::clone(&service)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
         .ok()
         .filter(|user| !user.trim().is_empty())
