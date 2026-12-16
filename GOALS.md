@@ -57,8 +57,8 @@ _Last updated: 2026-12-16._
 | 3. Core models | 0 | 5 | 2 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
-| 6. Synchronization engine | 9 | 0 | 0 | 0 |
-| 7. Caching and download policy | 7 | 0 | 0 | 0 |
+| 6. Synchronization engine | 9 | 1 | 0 | 0 |
+| 7. Caching and download policy | 6 | 1 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
