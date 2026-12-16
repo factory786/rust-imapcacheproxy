@@ -28,6 +28,60 @@ The project supports four development modes. All are bound by `AGENTS.md`.
   milestone in order. It does not bypass the per-milestone questions or stop
   conditions.
 
+### Non-negotiable mode gates
+
+These gates apply even when the operator invokes a bulk mode. They exist because
+a bulk-mode invocation describes *scope*, not the answers to the per-milestone
+planning questions.
+
+1. **Bulk Milestone Stack Mode is a loop of Milestone Mode.** It is not a
+   synonym for Bulk Goal Stack Mode and it is not a blanket authorization to
+   start implementing.
+2. **The original mode request is not an answer to M3.** Wording such as
+   "implement all remaining milestones" authorizes the run, but does not answer
+   the milestone questions and does not delegate those answers to the agent.
+   Only an explicit operator response such as "use your recommendations" or
+   "proceed with those decisions" delegates a decision.
+3. **Hard stop before implementation.** Before creating an implementation
+   branch or changing implementation code for a milestone, the agent MUST:
+   - select exactly one milestone from the canonical registry in
+     `IMPLEMENTATION_PLAN.md` §16, skipping milestones marked Deferred;
+   - study the current state as required by M2;
+   - send the complete M3 question batch and stop;
+   - receive operator answers or an explicit delegation; and
+   - write the answers into the milestone decision log in
+     `IMPLEMENTATION_PLAN.md` §16.1.
+4. **No material questions is still a checkpoint.** If the agent believes no
+   material questions remain, it MUST send a kickoff message that states the
+   selected milestone, exit condition, scope, recommended decisions, and that
+   no material questions remain, then request authorization to proceed. It must
+   not infer authorization from the original mode request.
+5. **One goal per branch and commit.** A milestone is not a branch. Create one
+   implementation branch and one implementation commit per selected goal. Do
+   not bundle multiple goals into one branch or one commit. If goals cannot be
+   separated safely, stop and ask how to split them.
+6. **No milestone skipping.** Never start a later non-deferred milestone while
+   an earlier non-deferred milestone is incomplete. A deferred milestone is
+   skipped only because the documentation marks it deferred, not because the
+   agent finds it inconvenient.
+7. **GOALS.md area numbers are not milestone numbers.** Use the milestone
+   registry and mapping in `IMPLEMENTATION_PLAN.md` §16. Do not invent a
+   milestone from a `GOALS.md` heading or renumber a milestone to match a goal
+   area.
+8. **Documentation conflicts stop the run.** If `WORKFLOW.md`,
+   `IMPLEMENTATION_PLAN.md`, and `GOALS.md` disagree about milestone scope,
+   status, or order, stop and reconcile the documents before implementation.
+9. **Clean worktree.** Preserve or finish unrelated work before starting a
+   milestone. Do not mix pre-existing uncommitted changes into milestone
+   branches.
+10. **A partial goal keeps its milestone incomplete.** A milestone is complete
+    only when every required goal mapped to it in the §16 registry is
+    `✅ Achieved`, or is explicitly marked `⏸️ Deferred` by the authoritative
+    documentation. A `🟡 Partial` goal keeps the milestone partial. Do not
+    advance to the next milestone while an earlier non-deferred milestone has a
+    `🟡` or `⬜` goal. Finish the partial goal first, or stop and ask whether to
+    defer it.
+
 ### Selecting a mode
 
 - Start in **Interactive Mode** unless the operator explicitly invokes another
@@ -257,8 +311,8 @@ Those cases pause the run and require operator input.
 ### B2. Goal selection
 
 Start with the selected milestone. For a standalone Bulk Goal Stack Mode run,
-the selected milestone is the earliest incomplete milestone. Within that
-milestone:
+the selected milestone is the earliest incomplete, non-deferred milestone in
+the `IMPLEMENTATION_PLAN.md` §16 registry. Within that milestone:
 
 1. Prefer actionable `🟡 Partial` goals, so half-finished work is closed first.
 2. Then choose `⬜ Not achieved` goals whose dependencies are satisfied.
@@ -272,12 +326,17 @@ milestone.
 
 If no goal is actionable:
 
-- if the milestone's exit criteria are met, treat the milestone as complete and
-  move to the next milestone;
-- otherwise stop and report the blocker.
+- if every required goal mapped to the milestone is `✅ Achieved` or explicitly
+  deferred and the exit criteria are met, treat the milestone as complete and
+  move to the next non-deferred milestone;
+- otherwise stop and report the blocker. A `🟡` goal is not a completed
+  milestone.
 
 Select exactly one goal per iteration. Record the selection rationale in the
-iteration report and the commit message.
+iteration report and the commit message. Do not combine multiple goals in one
+branch or one commit; a milestone is not a branch. Do not leave a `🟡` goal
+behind and advance to the next milestone; the milestone remains incomplete
+until that goal is achieved or explicitly deferred by the operator.
 
 ### B3. Iteration loop
 
@@ -345,7 +404,8 @@ Rules:
 
 Stop the run and report when any of the following occurs:
 
-- the current milestone's exit criteria are met;
+- every required goal mapped to the current milestone is `✅ Achieved`, or is
+  explicitly deferred by the operator, and the milestone exit condition is met;
 - no actionable goal remains in the current milestone;
 - a goal is blocked by an external dependency, missing decision, or
   unresolvable conflict;
@@ -354,8 +414,9 @@ Stop the run and report when any of the following occurs:
 - the operator-specified iteration or time limit is reached;
 - the repository state contradicts the documentation.
 
-The default limit is one milestone per run. The operator may set a different
-limit when invoking the mode.
+The default limit for a standalone Bulk Goal Stack Mode run is one milestone.
+Bulk Milestone Stack Mode defaults to all remaining non-deferred milestones;
+the operator may set a smaller limit when invoking the mode.
 
 Do not skip a failed goal and continue as if it were complete.
 
@@ -376,6 +437,8 @@ At the end of the run, report:
 - [ ] Bulk mode explicitly selected by the operator.
 - [ ] One milestone in scope.
 - [ ] Goal selected from `GOALS.md` with documented rationale.
+- [ ] No earlier non-deferred milestone has a `🟡` or `⬜` required goal.
+- [ ] Exactly one goal is in the branch and commit.
 - [ ] Branch created from current `agent/master`.
 - [ ] Implementation and tests complete.
 - [ ] Full validation suite passes.
@@ -396,8 +459,9 @@ authorization that Bulk Goal Stack Mode needs.
 
 Invoking Milestone Mode authorizes the agent to:
 
-- study the current repository state and select the next incomplete milestone,
-  or confirm the operator-selected milestone;
+- study the current repository state and select the earliest incomplete,
+  non-deferred milestone from the §16 registry, or confirm the
+  operator-selected milestone;
 - ask the operator every material question needed to implement that milestone;
 - record the answers in the authoritative documents;
 - implement all goals in that milestone through Bulk Goal Stack Mode;
@@ -412,9 +476,9 @@ force-pushing shared history.
 Before asking questions, inspect:
 
 1. `GOALS.md` status, evidence, and blocked or partial goals.
-2. `IMPLEMENTATION_PLAN.md` §16 milestone definition and exit condition. If the
-   operator named a milestone, use it; otherwise select the earliest incomplete
-   milestone.
+2. `IMPLEMENTATION_PLAN.md` §16 milestone registry, definition, exit
+   condition, and `GOALS.md` mapping. If the operator named a milestone, use
+   it; otherwise select the earliest incomplete, non-deferred milestone.
 3. `REQUIREMENTS.md`, `DESIGN.md`, and `README.md` for affected behavior.
 4. Current `agent/master`, open branches, and validation status.
 5. Any unresolved decisions recorded in the repository.
@@ -424,8 +488,16 @@ Do not silently resolve a documented conflict.
 
 ### M3. Ask all material questions
 
-Ask every material question in one batch before implementation starts. For each
-question:
+Ask every material question in one batch before implementation starts. This is
+a hard stop: do not create a branch, edit implementation code, or merge
+anything for the milestone until the operator answers or explicitly delegates
+the decisions.
+
+The initial request that invoked the mode is not an answer and is not a
+delegation. "Implement all remaining milestones" selects Bulk Milestone Stack
+Mode; it does not answer these questions.
+
+For each question:
 
 - state why the answer affects architecture, scope, security, or validation;
 - provide a recommended answer and a short rationale;
@@ -442,9 +514,33 @@ Cover at least:
 - how to treat partially implemented goals;
 - the iteration or time limit for this run.
 
+Use this kickoff structure:
+
+```text
+Milestone: <number and name from IMPLEMENTATION_PLAN.md §16>
+Exit condition: <quoted exit condition>
+Current status: <complete, partial, or not started, with evidence>
+
+Recommended scope:
+- <goal IDs and recommended order>
+
+Questions:
+1. <question>
+   Recommendation: <answer and rationale>
+   If you choose differently: <scope, risk, or validation consequence>
+...
+
+Please answer each item, or reply "use your recommendations".
+```
+
+If no material questions remain, send the same structure with
+"No material questions remain" and a request for authorization to proceed.
+
 Do not begin implementation until the operator answers, or explicitly delegates
-a decision to the agent. Record the answers in the authoritative documents
-before creating implementation branches.
+a decision to the agent. Record the answers in the milestone decision log in
+`IMPLEMENTATION_PLAN.md` §16.1 before creating implementation branches. Do not
+reuse answers from a previous milestone when scope, risks, or requirements
+differ.
 
 ### M4. Execute the milestone
 
@@ -453,14 +549,16 @@ After the answers are recorded:
 1. State the selected milestone, its exit condition, and the first goal.
 2. Follow **Bulk Goal Stack Mode** B1–B7 for the selected milestone.
 3. Select goals only from that milestone.
-4. Re-check the milestone exit condition after each goal.
+4. Re-check the milestone exit condition and every mapped goal status after
+   each goal. A `🟡` goal keeps the milestone incomplete.
 5. Update `GOALS.md` evidence and affected documentation as each goal completes.
 
 ### M5. Stop conditions
 
 Stop and report when:
 
-- the milestone exit condition is met;
+- every required goal mapped to the milestone is `✅ Achieved` or explicitly
+  deferred, and the milestone exit condition is met;
 - no actionable goal remains in the milestone;
 - a goal is blocked by an external dependency, missing decision, or
   unresolvable conflict;
@@ -487,13 +585,19 @@ At the end of the run, report:
 ### M7. Milestone-mode checklist
 
 - [ ] Milestone Mode explicitly selected by the operator.
+- [ ] Milestone selected from the `IMPLEMENTATION_PLAN.md` §16 registry, not
+      from a `GOALS.md` heading number.
 - [ ] Current state studied before questions.
 - [ ] All material questions asked with recommended answers.
-- [ ] Operator answers recorded in authoritative documents.
+- [ ] Implementation stopped until the operator answered or explicitly
+      delegated the decisions.
+- [ ] Operator answers recorded in `IMPLEMENTATION_PLAN.md` §16.1 before any
+      branch was created.
 - [ ] One milestone in scope.
-- [ ] Goals implemented through Bulk Goal Stack Mode.
+- [ ] Goals implemented through Bulk Goal Stack Mode, one goal per branch and
+      commit.
 - [ ] Milestone exit condition verified.
-- [ ] Run report written.
+- [ ] Run report written, including the questions and answers.
 
 ## BULK MILESTONE STACK MODE
 
@@ -510,24 +614,48 @@ goal, or bypassing security approval.
 
 ### S2. Procedure
 
+Bulk Milestone Stack Mode is the following state machine. Do not collapse its
+states or run them in a different order.
+
+```text
+select milestone -> study -> ask questions and STOP -> record answers
+-> Bulk Goal Stack Mode for one goal -> verify goal
+-> repeat goals until exit condition -> report milestone
+-> select next milestone -> repeat
+```
+
 For each milestone:
 
-1. Run Milestone Mode M1–M7.
-2. Stop that milestone only when its exit condition is met or a stop condition
-   in M5 occurs.
-3. Report the milestone result.
-4. Continue to the next milestone unless a stop condition applies.
-5. If the operator set a milestone, iteration, or time limit, stop when it is
-   reached.
+1. **Select.** Take the earliest incomplete, non-deferred milestone from the
+   canonical registry in `IMPLEMENTATION_PLAN.md` §16. Use the registry mapping
+   to `GOALS.md`; never infer a milestone from a `GOALS.md` heading number.
+2. **Study.** Run M2 and inspect the actual repository state.
+3. **Ask and stop.** Run M3. Send the complete kickoff question batch with
+   recommendations. Stop and wait. The original mode request is not an answer.
+   If there are no material questions, send the no-questions checkpoint and
+   request authorization.
+4. **Record.** Write the operator answers or explicit delegation into
+   `IMPLEMENTATION_PLAN.md` §16.1. Do not create a branch before this record
+   exists.
+5. **Execute one goal.** Run Bulk Goal Stack Mode B1–B7 for exactly one goal.
+   Create one branch and one commit for that goal.
+6. **Verify and repeat.** Re-check the milestone exit condition after each goal.
+   Continue with the next goal in the same milestone until the exit condition
+   is met or an M5 stop condition occurs.
+7. **Report and continue.** Report the milestone result, then select the next
+   incomplete non-deferred milestone and repeat from step 1.
 
 Ask the material questions for each milestone separately. Do not reuse answers
-from a previous milestone when requirements, risks, or scope differ.
+from a previous milestone when requirements, risks, or scope differ. A standing
+delegation must be explicit in the operator's response and must still be
+recorded for each milestone.
 
 ### S3. Stop conditions
 
 Stop the entire stack when:
 
-- all milestones are complete;
+- all non-deferred milestones are complete, meaning every mapped required goal
+  is `✅ Achieved` or explicitly deferred and each exit condition is met;
 - a milestone is blocked and cannot be completed without operator input;
 - a security-sensitive change requires approval under `AGENTS.md` §8.2;
 - validation fails and cannot be fixed without changing scope;
@@ -550,8 +678,14 @@ At the end of the run, report:
 ### S5. Bulk-milestone checklist
 
 - [ ] Bulk Milestone Stack Mode explicitly selected by the operator.
-- [ ] Milestones processed in `IMPLEMENTATION_PLAN.md` §16 order.
-- [ ] Each milestone planned and authorized through Milestone Mode.
+- [ ] Milestones processed in `IMPLEMENTATION_PLAN.md` §16 order, skipping only
+      milestones marked Deferred.
+- [ ] Each milestone started with the M3 question batch and a hard stop.
+- [ ] Each milestone has a decision record in `IMPLEMENTATION_PLAN.md` §16.1
+      before its first branch.
+- [ ] No later milestone started while an earlier non-deferred milestone was
+      incomplete.
+- [ ] One goal per branch and commit.
 - [ ] Each milestone exit condition verified before moving on.
 - [ ] Stop conditions respected.
-- [ ] Final run report written.
+- [ ] Final run report written, including every question batch and answer.

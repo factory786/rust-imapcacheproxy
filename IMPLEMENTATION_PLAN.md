@@ -1209,20 +1209,19 @@ and checkpoint layers; connection limits remain a later reliability goal.
 
 **Exit condition:** Supported offline modifications are reliably synchronized upstream.
 
-**Implementation status:** Met for flags, deletion, copy, and move. The
-front-facing server implements `STORE`, `COPY`, `MOVE`, `EXPUNGE`, and their
-UID variants. Local state changes are persisted immediately and queued in
-`pending_operations`. `src/sync/operations.rs` replays queued operations before
-each account synchronization, retries transient failures, records permanent
-failures, and detects flag conflicts against stored base flags. Copy and move
-use provisional local destination UIDs until the next upstream synchronization.
-Conflict detection beyond flag changes remains partial.
+**Implementation status:** Partially met. Flags, deletion, copy, and move are
+implemented. The front-facing server implements `STORE`, `COPY`, `MOVE`,
+`EXPUNGE`, and their UID variants. Local state changes are persisted immediately
+and queued in `pending_operations`. `src/sync/operations.rs` replays queued
+operations before each account synchronization, retries transient failures,
+records permanent failures, and detects flag conflicts against stored base
+flags. Copy and move use provisional local destination UIDs until the next
+upstream synchronization. G74 remains `🟡 Partial`: conflict detection beyond
+flag changes and broader conflict resolution are not complete. This milestone
+is therefore incomplete.
 
-**Reliability status (2026-12-15):** Listener shutdown, startup recovery,
-concurrent sessions, health reporting, and backup documentation are implemented.
-Full-message streaming and explicit memory limits remain partial.
 
-## Milestone 11 — SMTP and Outbox
+## Milestone 11 — SMTP and Outbox (Deferred)
 
 - Implement local message submission.
 - Keep the Outbox account-scoped.
@@ -1232,6 +1231,125 @@ Full-message streaming and explicit memory limits remain partial.
 - Track delivery/submission status.
 
 **Exit condition:** Messages created offline can be submitted when connectivity returns.
+
+**Status: ⏸️ Deferred.** This is future work tracked by G93. It is not part of
+the current milestone stack. Do not start it unless the operator promotes it.
+
+## Milestone 12 — Reliability and Recovery
+
+- Implement graceful shutdown.
+- Implement startup recovery.
+- Support concurrent clients.
+- Bound memory and large-message handling.
+- Report health and synchronization status.
+- Document backup and recovery.
+
+**Exit condition:** The service shuts down cleanly, recovers after restart,
+serves concurrent clients without corruption, reports health, and has a tested
+backup and restore procedure.
+
+**Status:** Partially met. G75, G76, G77, G79, and G80 are achieved. G78 remains
+`🟡 Partial` because full-message and MIME-part streaming and explicit memory
+limits are not complete.
+
+## Milestone 13 — Security
+
+- Verify upstream TLS certificates and hostnames.
+- Protect credentials and authentication tokens.
+- Protect local message storage and database files.
+- Restrict local listener exposure and enforce local authentication.
+- Keep diagnostic logging free of secrets and message content.
+
+**Exit condition:** Upstream connections verify TLS, credentials are not stored
+or logged in plaintext, local data is protected, the listener is loopback by
+default, and diagnostics do not expose secrets.
+
+**Status:** Met.
+
+## Milestone 14 — Testing and Validation
+
+- Establish unit, integration, and real-client test infrastructure.
+- Cover mailbox identity and UID semantics.
+- Cover storage, database, migrations, transactions, recovery, and large
+  messages.
+- Cover upstream synchronization, reconnection, deletion, and duplicate
+  prevention.
+- Cover offline and degraded connectivity.
+- Automate the two-account end-to-end acceptance workflow.
+
+**Exit condition:** The automated suite covers the required unit, integration,
+real-client, degraded-connectivity, and two-account acceptance scenarios and
+passes reproducibly.
+
+**Status:** Incomplete. The combined two-account acceptance scenario and some
+coverage evidence remain partial. See `GOALS.md` Area 14.
+
+## Milestone 15 — Future Extensions (Deferred)
+
+- SMTP submission and persistent Outbox (G93).
+- Additional mailbox policies and advanced extensions.
+
+**Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
+specific goal and records it as a new milestone.
+
+## 16.1 Milestone registry and GOALS mapping
+
+This table is the canonical milestone order and mapping. `GOALS.md` area numbers
+are not milestone numbers. Milestone selection and completeness checks MUST use
+this table.
+
+| Milestone | Scope | GOALS area | Status |
+|---|---|---|---|
+| 0 | Repository preparation | 1 | Complete |
+| 1 | Existing IMAP server evaluation | 2 | Complete |
+| 2 | Core models and interfaces | 3 | Complete |
+| 3 | Persistent metadata and message storage | 4 | Complete |
+| 4 | Upstream IMAP connectivity | 5 | Complete |
+| 5 | Initial synchronization | 6 | Complete |
+| 6 | Message body caching | 7 | Complete |
+| 7 | Front-facing IMAP server integration | 8 | Complete |
+| 8 | Offline read operation | 9 | Complete |
+| 8.1 | Search and indexing | 10 | Complete |
+| 9 | Background synchronization | 6 | Complete |
+| 10 | Offline modifications | 11 | **Partial — G74** |
+| 11 | SMTP and Outbox | 15 / G93 | **Deferred** |
+| 12 | Reliability and recovery | 12 | **Partial — G78** |
+| 13 | Security | 13 | Complete |
+| 14 | Testing and validation | 14 | **Incomplete** |
+| 15 | Future extensions | 15 | **Deferred** |
+
+A milestone is complete only when every required goal mapped to it is
+`✅ Achieved`, or is explicitly deferred by the operator and recorded here. A
+`🟡 Partial` goal keeps its milestone incomplete. The earliest incomplete,
+non-deferred milestone is the only valid starting point for a bulk run.
+
+### 16.2 Milestone decision log
+
+Every milestone in Milestone Mode and Bulk Milestone Stack Mode MUST have an
+entry here before its first implementation branch is created. This is the
+artifact that proves the M3 question gate was completed. The initial mode
+request is not an entry and is not an answer.
+
+Use this format:
+
+```text
+### <date> — Milestone <number> — <name>
+
+- Operator request:
+- Milestone and exit condition:
+- Questions asked (with recommendations):
+- Operator answers or explicit delegation:
+- Deferrals and partial-goal treatment:
+- Validation commands and limits:
+```
+
+Records begin with the 2026-12-15 workflow correction. Work performed before
+this gate was enforced does not have a valid M3 record and MUST NOT be used to
+justify skipping an earlier incomplete milestone. At the time of the
+correction, the earliest incomplete non-deferred milestone is Milestone 10
+(Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
+performed before the correction; Milestone 14 evidence is preserved on
+`wip/testing-milestone-evidence` and is not merged.
 
 # 17. Development Rules for Coding Agents
 
