@@ -62,12 +62,12 @@ _Last updated: 2026-12-15._
 | 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
-| 11. Offline modifications | 4 | 1 | 0 | 0 |
+| 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 5 | 1 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **69** | **16** | **9** | **2** |
+| **Total** | **70** | **15** | **9** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -1902,22 +1902,30 @@ These goals follow the initial offline-read milestone. The architecture must acc
   `move_replays_copy_store_and_expunge`, and
   `transient_failure_is_retried_and_remains_queued`.
 
-### G74 — Implement conflict detection and resolution 🟡
+### G74 — Implement conflict detection and resolution ✅
 
-**Implementation evidence:**
+**Implementation evidence (2026-12-15, Milestone 10):**
 - Before replaying a flag change, the engine fetches the current upstream flags
   and compares them with the stored base flags, ignoring the transient
   `\Recent` flag.
-- A mismatch marks the operation `conflict` with a persistent error message
-  and does not overwrite the upstream value.
+- A flag mismatch, a missing upstream message, or an upstream command rejection
+  marks the operation `conflict` with a persistent error message and does not
+  retry it indefinitely.
+- `ImapOperationApplier` maps upstream protocol rejections to
+  `Error::Conflict`; transient network, TLS, authentication, storage, and
+  database failures remain `retry`.
+- Copy, move, expunge, and flag operations therefore distinguish a permanent
+  conflict from a transient outage.
 - Resolution rule: a conflict is reported and left for operator inspection; the
-  next successful synchronization treats upstream flags as authoritative and
-  clears the local divergent flag state.
-- Test:
-  `sync::operations::tests::changed_upstream_flags_become_a_persistent_conflict`.
-- Limitation: conflict detection currently covers flag changes. Copy and move
-  conflicts are not detected beyond upstream errors; they remain pending for
-  retry.
+  next successful synchronization treats upstream state as authoritative. No
+  automatic overwrite occurs.
+- Tests:
+  `sync::operations::tests::changed_upstream_flags_become_a_persistent_conflict`,
+  `sync::operations::tests::upstream_rejection_becomes_a_persistent_conflict`,
+  `sync::operations::tests::missing_upstream_message_becomes_a_conflict`,
+  `sync::operations::tests::protocol_rejections_are_mapped_to_conflicts`, and
+  `sync::operations::tests::transient_failure_is_retried_and_remains_queued`.
+- APPEND is outside this goal and remains future work.
 
 ---
 

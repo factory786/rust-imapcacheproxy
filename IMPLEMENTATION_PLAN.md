@@ -1209,16 +1209,15 @@ and checkpoint layers; connection limits remain a later reliability goal.
 
 **Exit condition:** Supported offline modifications are reliably synchronized upstream.
 
-**Implementation status:** Partially met. Flags, deletion, copy, and move are
+**Implementation status:** Met. Flags, deletion, copy, and move are
 implemented. The front-facing server implements `STORE`, `COPY`, `MOVE`,
 `EXPUNGE`, and their UID variants. Local state changes are persisted immediately
 and queued in `pending_operations`. `src/sync/operations.rs` replays queued
 operations before each account synchronization, retries transient failures,
-records permanent failures, and detects flag conflicts against stored base
-flags. Copy and move use provisional local destination UIDs until the next
-upstream synchronization. G74 remains `🟡 Partial`: conflict detection beyond
-flag changes and broader conflict resolution are not complete. This milestone
-is therefore incomplete.
+records permanent failures, and records persistent conflicts for changed flags,
+missing messages, missing mailboxes, and upstream command rejections. Copy and
+move use provisional local destination UIDs until the next upstream
+synchronization. APPEND is outside this milestone.
 
 
 ## Milestone 11 — SMTP and Outbox (Deferred)
@@ -1328,7 +1327,7 @@ for context and are not eligible for selection. The active registry is:
 
 | Milestone | Scope | Required goal IDs | Status |
 |---|---|---|---|
-| 10 | Offline modifications | G70, G71, G72, G73, G74 | **Partial — G74** |
+| 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
 | 11 | SMTP and Outbox | G93 | **Deferred** |
 | 12 | Reliability and recovery | G75, G76, G77, G78, G79, G80 | **Partial — G78** |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
@@ -1336,8 +1335,8 @@ for context and are not eligible for selection. The active registry is:
 | 15 | Future extensions | G94 | **Deferred** |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. At the time of the 2026-12-15 correction, that is
-Milestone 10, with G74 `🟡 Partial`.
+point for a bulk run. Milestone 10 is complete. The next incomplete,
+non-deferred milestone is Milestone 12, with G78 `🟡 Partial`.
 
 ### 16.2 Milestone decision log
 
@@ -1388,6 +1387,7 @@ performed before the correction; Milestone 14 evidence is preserved on
 - **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
   `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
   Stop after Milestone 10 and ask for the Milestone 12 decision record.
+- **Result:** G74 is complete; Milestone 10 is complete.
 
 # 17. Development Rules for Coding Agents
 

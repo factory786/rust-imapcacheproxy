@@ -40,7 +40,7 @@ APPEND remain incomplete.
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
-| Offline modification queue | 🟡 Partial (persistent flag/delete/copy/move operations, replay, retry, permanent failures, and flag conflicts; APPEND and broader conflict detection pending) |
+| Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, and EXPUNGE (persistent queue, replay, retry, permanent failures, and flag/copy/move conflict handling; APPEND is not in scope) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
 | Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, safe logging) |
