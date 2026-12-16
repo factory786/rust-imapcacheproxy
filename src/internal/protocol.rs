@@ -1,4 +1,4 @@
-//! Transport-neutral DTOs and request/response types for the G99 adapter.
+//! Transport-neutral DTOs and request/response types for internal adapters.
 
 use serde::{Deserialize, Serialize};
 
