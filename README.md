@@ -25,6 +25,11 @@ runtime scheduler drives periodic upstream synchronization when credentials
 are available; without credentials the listener runs in cache-only mode. Lazy
 server-side content retrieval and APPEND remain incomplete.
 
+The M1-service contract is transport-neutral. The current implementation is an
+in-process typed Rust API. Future adapters for a custom IMAP synchronization
+extension, a dedicated internal RPC or Unix socket, and a durable event log or
+outbox are documented and deferred; they are not implemented yet.
+
 | Capability | Status |
 |---|---|
 | Central configuration with validation | 🟡 Partial (CLI flags, TOML accounts file, defaults, validation; full setting set pending) |

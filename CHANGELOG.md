@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed flags, missing messages, missing mailboxes, and rejected commands.
 - M1-service ownership boundary: mailbox data access is moving behind a typed
   internal service used by both the front-facing server and S1.
+- The M1-service contract is documented as transport-neutral, with deferred
+  adapters for a custom IMAP synchronization extension, internal RPC or Unix
+  socket, and a durable event log or outbox.
 - Graceful listener and scheduler shutdown with database close on Ctrl-C.
 - Per-account health and synchronization status reporting, including a JSON
   `--health` CLI mode and storage usage.

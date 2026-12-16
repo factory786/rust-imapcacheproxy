@@ -1236,7 +1236,8 @@ the current milestone stack. Do not start it unless the operator promotes it.
 
 ## Milestone 12 — Reliability, Recovery, and Service Ownership
 
-- Enforce the M1-service ownership boundary (G98).
+- Enforce the M1-service ownership boundary (G98), including a transport-neutral
+  contract that future adapters can implement.
 - Implement graceful shutdown.
 - Implement startup recovery.
 - Support concurrent clients.
@@ -1288,10 +1289,20 @@ coverage evidence remain partial. See `GOALS.md` Area 14.
 ## Milestone 15 — Future Extensions (Deferred)
 
 - SMTP submission and persistent Outbox (G93).
-- Additional mailbox policies and advanced extensions.
+- Additional mailbox policies and advanced extensions (G94).
 
 **Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
 specific goal and records it as a new milestone.
+
+## Milestone 16 — M1-service Transport Adapters (Deferred)
+
+- Custom IMAP synchronization extension (G99).
+- Dedicated internal RPC or Unix socket (G100).
+- Durable event log or outbox (G101).
+
+**Status: ⏸️ Deferred.** These adapters must implement the same transport-neutral
+M1-service contract as the current in-process adapter. Do not implement until
+the operator promotes the milestone and records its decision entry.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1348,7 +1359,8 @@ for context and are not eligible for selection. The active registry is:
 | 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | **Partial — G78, G98** |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
-| 15 | Future extensions | G94 | **Deferred** |
+| 15 | Future extensions | G93, G94 | **Deferred** |
+| 16 | M1-service transport adapters | G99, G100, G101 | **Deferred** |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestone 10 is complete. The next incomplete,
@@ -1386,7 +1398,10 @@ performed before the correction; Milestone 14 evidence is preserved on
 
 - **Operator request:** Adopt the boundary where M1-service owns mailbox data,
   S1 uses a typed internal API, and S1 does not touch M1 tables or message
-  files. Update all project documents accordingly.
+  files. Make the decision extendible to a custom IMAP synchronization
+  extension (2b), a dedicated internal RPC or Unix socket (3a), and a durable
+  event log or outbox (3c). Document those adapters now and implement them
+  later.
 - **Milestone and exit condition:** Milestone 12. This branch implements G98
   only. The milestone remains incomplete until G78 is also resolved.
 - **Questions asked (with recommendations):** M1/S1 boundary; direct database
@@ -1395,7 +1410,9 @@ performed before the correction; Milestone 14 evidence is preserved on
 - **Operator answers or explicit delegation:** The operator approved the
   M1-service ownership boundary and directed implementation.
 - **Deferrals and partial-goal treatment:** G78 remains `🟡 Partial` and is not
-  part of this branch. The seven G78 decisions remain open.
+  part of this branch. The seven G78 decisions remain open. G99 (custom IMAP
+  synchronization extension), G100 (internal RPC or Unix socket), and G101
+  (durable event log or outbox) are documented as deferred future adapters.
 - **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
   `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
   No live upstream account is required.

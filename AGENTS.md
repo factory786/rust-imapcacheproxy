@@ -490,6 +490,8 @@ The local mailbox backend is the **M1-service**. M1-service is the only componen
 
 S1 must not depend on an active client connection. Remote-state application and client mutation are distinct M1-service operations: applying upstream state must not enqueue an outbound operation, and a client mutation must enqueue its outbound operation atomically with the local change.
 
+The M1-service contract must remain transport-neutral. It must use owned request and response types, not database entities or filesystem handles. The current in-process typed API is one adapter; a custom IMAP synchronization extension, a dedicated internal RPC or Unix socket, and a durable event log or outbox are permitted future adapters. They must implement the same semantics and must not bypass M1-service ownership. A custom synchronization extension must not be enabled on the public client listener by default.
+
 Cache hits must not require upstream access.
 
 Do not revert the architecture to a simple TCP proxy that merely intercepts and caches individual IMAP command responses.

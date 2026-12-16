@@ -66,8 +66,8 @@ _Last updated: 2026-12-15._
 | 12. Reliability and recovery | 5 | 1 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 0 | 2 | 5 | 0 |
-| 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **70** | **15** | **10** | **2** |
+| 15. Future extensions | 0 | 0 | 0 | 5 |
+| **Total** | **70** | **15** | **10** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -322,11 +322,13 @@ API to the front-facing server and S1.
 - Client mutation and outbound queue enqueue are atomic.
 - The client-facing IMAP port is not used as S1's internal API.
 - Process separation, if needed later, uses a dedicated internal RPC, not client IMAP.
+- The contract uses owned, transport-neutral request and response types and can be implemented by future adapters.
 
 **Acceptance criteria:**
 - `MailboxService` owns the database and message-store handles.
 - Sync, discovery, fetch, and operation replay call `MailboxService`, not `Database` or `MessageStore`.
 - Tests cover remote-state versus client-mutation behavior and queue atomicity.
+- The contract is documented as transport-neutral; G99–G101 adapters are deferred.
 - The full validation suite passes.
 
 **Status:** Not achieved.
@@ -2201,6 +2203,52 @@ Future goal.
 
 Multiple upstream accounts are required by G97. This goal covers additional per-mailbox policy controls beyond the initial account-level settings.
 
+### G99 — Add a custom IMAP synchronization-extension adapter ⏸
+
+Future goal.
+
+Implement an adapter that exposes the M1-service contract through a dedicated
+internal IMAP listener and a custom capability such as `X-IMAPCACHE-SYNC`.
+
+**Requirements:**
+- Capability negotiation and versioning.
+- Separate authentication and authorization from client accounts.
+- Remote-state and client-mutation operations remain distinct.
+- Batch and streaming forms.
+- Idempotency keys for mutations.
+- Not enabled on the public client listener by default.
+- Conformance tests against the M1-service contract.
+
+### G100 — Add a dedicated internal RPC or Unix-socket adapter ⏸
+
+Future goal.
+
+Implement a transport-neutral internal RPC or Unix-socket adapter for process or
+language separation.
+
+**Requirements:**
+- Owned request and response types.
+- Version negotiation.
+- Streaming content.
+- Authentication and authorization context.
+- Shared error taxonomy.
+- Backpressure, timeouts, and cancellation.
+- Conformance tests against the M1-service contract.
+
+### G101 — Add a durable event-log or outbox adapter ⏸
+
+Future goal.
+
+Implement a durable event-log or outbox adapter for decoupled synchronization.
+
+**Requirements:**
+- Per-mailbox ordering.
+- At-least-once delivery.
+- Duplicate suppression.
+- Replay and checkpoint semantics.
+- Remote-state events must not become client mutations.
+- Conformance tests against the M1-service contract.
+
 ---
 
 # 16. Completion criteria
@@ -2217,7 +2265,7 @@ The initial usable release is considered complete when the following goals are a
 - G65–G69: Local search and indexing.
 - G75–G92: Reliability, security, and testing.
 
-Offline modifications (G70–G74) and future extensions (G93–G94) can follow as subsequent releases.
+Offline modifications (G70–G74) and future extensions (G93–G94, G99–G101) can follow as subsequent releases.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

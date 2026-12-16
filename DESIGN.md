@@ -233,6 +233,54 @@ The API must be batch-oriented and streaming where appropriate. It must not requ
 
 These are conceptual operations, not finalized Rust function signatures.
 
+### Transport-neutral contract and future adapters
+
+The M1-service contract is a logical API. The current adapter is an in-process
+typed Rust API. The contract must remain independent of that transport so that
+future adapters can implement the same semantics without changing the
+front-facing server or S1.
+
+Supported future adapter directions:
+
+| Adapter | Purpose | Status |
+|---|---|---|
+| In-process typed API | Current implementation; lowest overhead | Current |
+| Custom IMAP synchronization extension | Expose the same operations on a dedicated internal IMAP listener with a capability such as `X-IMAPCACHE-SYNC` | Deferred (G99) |
+| Dedicated internal RPC / Unix socket | Process or language separation with a typed internal protocol | Deferred (G100) |
+| Durable event log / outbox | Decoupled, replayable synchronization events | Deferred (G101) |
+
+The following rules keep those adapters possible:
+
+- Contract operations use owned, transport-neutral request and response types.
+  `Database`, `MessageStore`, SeaORM entities, and filesystem handles must not
+  appear in the contract.
+- Operations are versioned and named consistently across adapters.
+- Mutations carry an idempotency key or operation identifier so retries are
+  safe.
+- Batch operations and streaming content are part of the contract, not an
+  in-process shortcut.
+- Errors use the shared taxonomy: invalid input, conflict, retryable,
+  not found, unavailable, storage, and internal.
+- Authentication and authorization context is explicit per call.
+- Notifications are events, not direct calls into client sessions.
+- Adapters translate transport-specific framing, authentication, and errors.
+  They do not implement mailbox policy or bypass M1-service ownership.
+- A conformance test suite must be reusable by every adapter.
+
+The custom IMAP extension must not be enabled on the public client listener by
+default. It is an internal control plane and requires separate authentication
+and authorization.
+
+The durable event-log adapter must define ordering per mailbox, at-least-once
+delivery, duplicate suppression, replay, and checkpoint semantics. It must not
+turn remote-state application into client mutations.
+
+The internal RPC adapter must use a dedicated socket or endpoint and must not
+reuse the client-facing IMAP port.
+
+These adapters are not implemented in G98. G98 defines the contract and the
+in-process implementation that later adapters must satisfy.
+
 The backend must:
 
 - Enforce mailbox and message identity rules.

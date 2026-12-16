@@ -92,6 +92,14 @@ planning questions.
     mutation must remain distinct operations, and a client mutation plus its
     outbound queue enqueue must be atomic.
 
+12. **The M1-service contract stays transport-neutral.** Contract operations
+    must use owned request and response types, not `Database`, `MessageStore`,
+    SeaORM entities, or filesystem handles. Future custom IMAP synchronization
+    extensions, internal RPC, and event-log adapters must map to the same
+    operations. Do not put transport-specific behavior or mailbox policy in an
+    adapter. A custom synchronization extension must not be enabled on the
+    public client listener by default.
+
 ### Goal and milestone restructuring during implementation
 
 Documentation is not frozen while code is being written. If implementation

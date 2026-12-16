@@ -609,6 +609,13 @@ The implementation must enforce a single mailbox-data ownership boundary:
 - Remote-state application and client mutation must be distinct operations. Applying upstream state must not enqueue an outbound operation.
 - A client mutation and its outbound operation enqueue must be atomic.
 - The client-facing IMAP port is for clients. If S1 is separated into another process, it uses a dedicated internal API or RPC, not the client IMAP port.
+- The M1-service contract must be transport-neutral. It must use owned request and response types, not database entities or message-store handles.
+- Contract operations must be versioned, idempotent for mutations, and usable through batch and streaming forms.
+- Future transports must be adapters over the same contract: a custom IMAP synchronization extension, a dedicated internal RPC or Unix socket, and a durable event log or outbox.
+- A custom synchronization extension must not be enabled on the public client listener by default.
+- An event-log adapter must define per-mailbox ordering, at-least-once delivery, duplicate suppression, replay, and checkpoints.
+- Adapters must not implement mailbox policy or bypass M1-service ownership.
+- A reusable conformance suite must validate every adapter against the same semantics.
 
 ## 11. Security Requirements
 
