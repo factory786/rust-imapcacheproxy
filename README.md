@@ -35,7 +35,7 @@ of an upstream mailbox remain unsupported and must be performed upstream.
 The M1-service contract is transport-neutral. The current implementation is an
 in-process typed Rust API. Future adapters for a custom IMAP synchronization
 extension, a dedicated internal RPC or Unix socket, and a durable event log or
-outbox are documented and deferred; they are not implemented yet. Each future
+outbox are documented and planned; they are not implemented yet. Each future
 adapter is built on the G98 contract and requires an external synchronizer that
 owns upstream connections and scheduling.
 

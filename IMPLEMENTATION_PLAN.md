@@ -1289,48 +1289,57 @@ acceptance scenario is automated, and degraded-connectivity coverage passes.
 Full QRESYNC/VANISHED remains deferred as backlog goal G102 and is not required
 by this milestone.
 
-## Milestone 15 — Future Extensions (Deferred)
+## Milestone 15 — Advanced Mailbox Policies
 
-- Additional mailbox policies and advanced extensions (G94).
+- Implement G94: per-mailbox download and retention policy overrides.
 
-**Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
-specific goal and records it as a new milestone.
+**Exit condition:** A mailbox policy override can be configured per account and
+mailbox, validated at startup, inherited from account and global defaults,
+applied to download and retention decisions, and reported through diagnostics.
+The full validation suite passes.
 
-## Milestone 16 — Custom IMAP Synchronization Extension (Deferred)
+**Status:** Incomplete. Promoted by the operator on 2026-12-16. Milestone Mode
+questions are pending; no implementation branch may be created until the
+answers are recorded in §16.2.
+
+## Milestone 16 — Custom IMAP Synchronization Extension
 
 - Implement G99 as an adapter over the G98 transport-neutral M1-service
   contract.
 - Run an external synchronizer process that owns upstream connections and
   scheduling and connects to the dedicated internal IMAP listener.
 
-**Status: ⏸️ Deferred.** M1-service provides the adapter endpoint only. The
-external synchronizer is not part of M1-service and must not access mailbox
-tables or message files. Do not implement until the operator promotes the
-milestone and records its decision entry.
+**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
+Milestone 15. M1-service provides the adapter endpoint only. The external
+synchronizer is not part of M1-service and must not access mailbox tables or
+message files. Implementation is blocked pending Milestone Mode answers and
+security approval.
 
-## Milestone 17 — Dedicated Internal RPC or Unix Socket (Deferred)
+## Milestone 17 — Dedicated Internal RPC or Unix Socket
 
 - Implement G100 as an adapter over the G98 transport-neutral M1-service
   contract.
 - Run an external synchronizer process that owns upstream connections and
   scheduling and connects to the RPC endpoint.
 
-**Status: ⏸️ Deferred.** M1-service provides the RPC server only. The external
+**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
+Milestone 16. M1-service provides the RPC server only. The external
 synchronizer is not part of M1-service and must not access mailbox tables or
-message files. Do not implement until the operator promotes the milestone and
-records its decision entry.
+message files. Implementation is blocked pending Milestone Mode answers and
+security approval.
 
-## Milestone 18 — Durable Event Log or Outbox (Deferred)
+## Milestone 18 — Durable Event Log or Outbox
 
 - Implement G101 as an adapter over the G98 transport-neutral M1-service
   contract.
 - Run an external synchronizer worker that consumes and produces events and
   owns upstream connections and scheduling.
 
-**Status: ⏸️ Deferred.** M1-service owns event production and replay state. The
-external synchronizer is not part of M1-service and must not access mailbox
-tables or message files. Do not implement until the operator promotes the
-milestone and records its decision entry.
+**Status:** Incomplete. Promoted by the operator on 2026-12-16 and queued after
+Milestone 17. M1-service owns event production and replay state. The external
+synchronizer is not part of M1-service and must not access mailbox tables or
+message files. Implementation is blocked pending Milestone Mode answers and
+security approval.
 
 ## Milestone 19 — IMAP Client Compatibility Completion
 
@@ -1402,17 +1411,18 @@ for context and are not eligible for selection. The active registry is:
 | 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
-| 15 | Future extensions | G94 | **Deferred** |
-| 16 | Custom IMAP synchronization extension | G99 | **Deferred** |
-| 17 | Dedicated internal RPC or Unix socket | G100 | **Deferred** |
-| 18 | Durable event log or outbox | G101 | **Deferred** |
+| 15 | Advanced mailbox policies | G94 | **Incomplete** |
+| 16 | Custom IMAP synchronization extension | G99 | **Incomplete** |
+| 17 | Dedicated internal RPC or Unix socket | G100 | **Incomplete** |
+| 18 | Durable event log or outbox | G101 | **Incomplete** |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete. No
-non-deferred milestone remains incomplete. Milestones 11, 15, 16, 17, and 18
-are deferred and require explicit operator promotion before a bulk run can
-select them. G102 is deferred backlog and is not assigned to a milestone.
+point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete.
+Milestone 15 is the earliest incomplete non-deferred milestone. Milestones 16,
+17, and 18 are also active and must run in that order after Milestone 15.
+Milestone 11 remains deferred by operator decision. G102 remains deferred
+backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1441,6 +1451,31 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-16 — Milestones 15–18 — Promotion for Bulk Milestone Stack Mode
+
+- **Operator request:** "Keep Milestone 11 deferred. Promote Milestones 15, 16,
+  17, and 18 to active and run Bulk Milestone Stack Mode in that order. Ask the
+  Milestone Mode questions for each milestone before implementation. Use my
+  answers or explicit delegation for each milestone."
+- **Milestones and exit conditions:** Milestone 15 (G94, advanced mailbox
+  policies), Milestone 16 (G99, custom IMAP synchronization extension),
+  Milestone 17 (G100, dedicated internal RPC or Unix socket), and Milestone 18
+  (G101, durable event log or outbox), in that order.
+- **Questions asked:** Milestone Mode question batches will be asked and
+  recorded separately for each milestone before its implementation begins.
+- **Operator answers or explicit delegation:** Promotion and ordering accepted.
+  Milestone 11 remains deferred. Per-milestone M3 answers are pending.
+- **Deferrals and partial-goal treatment:** Milestone 11 (G93, SMTP and Outbox)
+  remains deferred. G102 remains deferred backlog. No goal is reassigned.
+- **Validation commands and limits:** Documentation-only promotion. No
+  implementation branch was created. Future validation per milestone:
+  `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
+  plus milestone-specific protocol, persistence, concurrency, and security
+  tests.
+- **Result:** Milestones 15–18 are active. Milestone 15 is selected first.
+  Implementation is blocked until its M3 answers are recorded.
 
 ### 2026-12-16 — Milestone 19 — IMAP client compatibility completion
 

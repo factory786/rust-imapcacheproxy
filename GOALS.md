@@ -2452,9 +2452,9 @@ Future goal.
 
 This goal must be implemented after the core IMAP caching functionality is stable.
 
-### G94 — Implement advanced mailbox policies ⏸
+### G94 — Implement advanced mailbox policies ⬜
 
-Future goal.
+Planned for Milestone 15.
 
 **Requirements:**
 - Per-mailbox download policies.
@@ -2464,9 +2464,9 @@ Future goal.
 
 Multiple upstream accounts are required by G97. This goal covers additional per-mailbox policy controls beyond the initial account-level settings.
 
-### G99 — Add a custom IMAP synchronization-extension adapter ⏸
+### G99 — Add a custom IMAP synchronization-extension adapter ⬜
 
-Future goal.
+Planned for Milestone 16.
 
 Implement an adapter that exposes the M1-service contract through a dedicated
 internal IMAP listener and a custom capability such as `X-IMAPCACHE-SYNC`.
@@ -2485,9 +2485,9 @@ external synchronizer is not part of M1-service.
 - Not enabled on the public client listener by default.
 - Conformance tests against the M1-service contract.
 
-### G100 — Add a dedicated internal RPC or Unix-socket adapter ⏸
+### G100 — Add a dedicated internal RPC or Unix-socket adapter ⬜
 
-Future goal.
+Planned for Milestone 17.
 
 Implement a transport-neutral internal RPC or Unix-socket adapter for process or
 language separation.
@@ -2506,9 +2506,9 @@ synchronizer is not part of M1-service.
 - Backpressure, timeouts, and cancellation.
 - Conformance tests against the M1-service contract.
 
-### G101 — Add a durable event-log or outbox adapter ⏸
+### G101 — Add a durable event-log or outbox adapter ⬜
 
-Future goal.
+Planned for Milestone 18.
 
 Implement a durable event-log or outbox adapter for decoupled synchronization.
 
@@ -2706,7 +2706,8 @@ The initial usable release is considered complete when the following goals are a
 - G75–G92: Reliability, security, and testing.
 - G103–G106: IMAP client compatibility completion.
 
-Offline modifications (G70–G74) and future extensions (G93–G94, G99–G101) can follow as subsequent releases.
+Offline modifications (G70–G74) and SMTP/Outbox (G93) can follow as subsequent
+releases. Milestones 15–18 cover G94 and G99–G101.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 
