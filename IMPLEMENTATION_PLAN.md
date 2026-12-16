@@ -1423,6 +1423,32 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
 
+### 2026-12-16 — Milestone 14 — Testing and validation
+
+- **Operator request:** Start Bulk Milestone Stack Mode.
+- **Milestone and exit condition:** Milestone 14, Testing and validation. Exit
+  condition: the automated suite covers unit, integration, real-client,
+  degraded-connectivity, and two-account acceptance scenarios and passes
+  reproducibly.
+- **Questions asked (with recommendations):** Whether to keep all G86–G92 in
+  the milestone; how to expose the test harness; whether to run real clients;
+  how to treat QRESYNC in G89; how to simulate two accounts and degraded
+  connectivity; the run limit; and whether to add CI.
+- **Operator answers or explicit delegation:** Keep all G86–G92 in Milestone
+  14 and use the recommendations. Defer the QRESYNC part of G89 to the end.
+  Use account-prefixed mailbox names and serve multiple upstream accounts
+  simultaneously. Stop after Milestone 14.
+- **Deferrals and partial-goal treatment:** Full QRESYNC/VANISHED
+  synchronization is not implemented. G89 is ordered last and tests the
+  implemented UID/CONDSTORE fallback paths plus QRESYNC capability detection;
+  full QRESYNC remains future work. Real-client tests stay opt-in because Mutt,
+  Alpine, and Emacs are not installed. Deferred milestones 15–18 are skipped.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, and
+  the opt-in real-client test where the tools are available. No live upstream
+  account is required.
+- **Result:** In progress.
+
 ### 2026-12-16 — Milestone 12 — Large-message memory and adapter milestones
 
 - **Operator request:** Resolve G78. Document that G99, G100, and G101 are
