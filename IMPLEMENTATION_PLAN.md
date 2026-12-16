@@ -1292,36 +1292,52 @@ coverage evidence remain partial. See `GOALS.md` Area 14.
 **Status: ⏸️ Deferred.** Do not implement unless the operator promotes a
 specific goal and records it as a new milestone.
 
-## 16.1 Milestone registry and GOALS mapping
+## 16.1 Milestone registry, goal ownership, and mapping
 
-This table is the canonical milestone order and mapping. `GOALS.md` area numbers
-are not milestone numbers. Milestone selection and completeness checks MUST use
-this table.
+Milestones and goals have a strict one-to-many relationship:
 
-| Milestone | Scope | GOALS area | Status |
+- A **milestone** is a delivery unit. It has an order, a scope, an exit
+  condition, and one or more required goals.
+- A **goal** is a measurable outcome. Every required goal belongs to exactly
+  one milestone. A goal must not be claimed by two milestones.
+- A goal that is not listed in this registry is backlog, not part of any
+  milestone. It cannot be selected by a bulk run until the operator assigns it
+  to a milestone and the assignment is recorded here.
+- A `🟡 Partial` required goal keeps its milestone incomplete. A goal may be
+  explicitly deferred by the operator; the deferral is recorded here and the
+  goal is excluded from the milestone's completion condition.
+- Adding a goal requires two edits in the same documentation commit: append the
+  stable `G<n>` goal to `GOALS.md`, and assign it to exactly one milestone in
+  this registry.
+
+Document ownership:
+
+| Document | Owns |
+|---|---|
+| `REQUIREMENTS.md` | Required externally observable behavior |
+| `DESIGN.md` | Architecture, interfaces, and design decisions |
+| `IMPLEMENTATION_PLAN.md` | Milestone order, scope, exit conditions, goal-to-milestone mapping, and milestone decision records |
+| `GOALS.md` | Stable goal definitions, status, acceptance evidence, tests, and commit references |
+| `WORKFLOW.md` | How agents select, plan, implement, validate, merge, and report work |
+
+`GOALS.md` area numbers are not milestone numbers and do not define milestone
+order. Milestone selection and completeness checks MUST use this registry.
+
+Milestones 0–9 are closed historical milestones. They remain documented above
+for context and are not eligible for selection. The active registry is:
+
+| Milestone | Scope | Required goal IDs | Status |
 |---|---|---|---|
-| 0 | Repository preparation | 1 | Complete |
-| 1 | Existing IMAP server evaluation | 2 | Complete |
-| 2 | Core models and interfaces | 3 | Complete |
-| 3 | Persistent metadata and message storage | 4 | Complete |
-| 4 | Upstream IMAP connectivity | 5 | Complete |
-| 5 | Initial synchronization | 6 | Complete |
-| 6 | Message body caching | 7 | Complete |
-| 7 | Front-facing IMAP server integration | 8 | Complete |
-| 8 | Offline read operation | 9 | Complete |
-| 8.1 | Search and indexing | 10 | Complete |
-| 9 | Background synchronization | 6 | Complete |
-| 10 | Offline modifications | 11 | **Partial — G74** |
-| 11 | SMTP and Outbox | 15 / G93 | **Deferred** |
-| 12 | Reliability and recovery | 12 | **Partial — G78** |
-| 13 | Security | 13 | Complete |
-| 14 | Testing and validation | 14 | **Incomplete** |
-| 15 | Future extensions | 15 | **Deferred** |
+| 10 | Offline modifications | G70, G71, G72, G73, G74 | **Partial — G74** |
+| 11 | SMTP and Outbox | G93 | **Deferred** |
+| 12 | Reliability and recovery | G75, G76, G77, G78, G79, G80 | **Partial — G78** |
+| 13 | Security | G81, G82, G83, G84, G85 | Complete |
+| 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | **Incomplete** |
+| 15 | Future extensions | G94 | **Deferred** |
 
-A milestone is complete only when every required goal mapped to it is
-`✅ Achieved`, or is explicitly deferred by the operator and recorded here. A
-`🟡 Partial` goal keeps its milestone incomplete. The earliest incomplete,
-non-deferred milestone is the only valid starting point for a bulk run.
+The earliest incomplete, non-deferred milestone is the only valid starting
+point for a bulk run. At the time of the 2026-12-15 correction, that is
+Milestone 10, with G74 `🟡 Partial`.
 
 ### 16.2 Milestone decision log
 
@@ -1350,6 +1366,28 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-15 — Milestone 10 — Offline Modifications
+
+- **Operator request:** Use the recommended answers for Milestone 10, and
+  decide how milestones and goals are managed.
+- **Milestone and exit condition:** Milestone 10, Offline Modifications.
+  Exit condition: supported offline modifications are reliably synchronized
+  upstream.
+- **Questions asked (with recommendations):** G74 scope (broaden copy/move
+  conflict handling); conflict-resolution policy (no silent overwrite, keep
+  operator-visible conflict); APPEND (out of scope); schema (reuse existing
+  fields, no migration); later partial goals (do not touch until their
+  milestone); run limit (complete Milestone 10, then ask again); validation
+  (full suite plus targeted replay/conflict tests, no live account).
+- **Operator answers or explicit delegation:** "use your recommendations."
+  All recommendations are accepted.
+- **Deferrals and partial-goal treatment:** APPEND is out of scope. G78 and G92
+  remain in their own milestones and are not part of this run. G74 is the only
+  required goal for this iteration.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  Stop after Milestone 10 and ask for the Milestone 12 decision record.
 
 # 17. Development Rules for Coding Agents
 

@@ -65,9 +65,12 @@ planning questions.
    skipped only because the documentation marks it deferred, not because the
    agent finds it inconvenient.
 7. **GOALS.md area numbers are not milestone numbers.** Use the milestone
-   registry and mapping in `IMPLEMENTATION_PLAN.md` §16. Do not invent a
-   milestone from a `GOALS.md` heading or renumber a milestone to match a goal
-   area.
+   registry and explicit goal-ID mapping in `IMPLEMENTATION_PLAN.md` §16. A
+   milestone has one or more required goals; each required goal belongs to
+   exactly one milestone. A goal not listed in the registry is backlog and
+   cannot be selected until the operator assigns it to a milestone. Do not
+   invent a milestone from a `GOALS.md` heading or renumber a milestone to
+   match a goal area.
 8. **Documentation conflicts stop the run.** If `WORKFLOW.md`,
    `IMPLEMENTATION_PLAN.md`, and `GOALS.md` disagree about milestone scope,
    status, or order, stop and reconcile the documents before implementation.
@@ -507,6 +510,8 @@ For each question:
 Cover at least:
 
 - the selected milestone and whether any listed goal should be deferred;
+- the goal-to-milestone assignment, including whether any goal should be
+  reassigned, split, or left as backlog;
 - unresolved requirements or design choices;
 - security-sensitive changes requiring approval;
 - dependency, compatibility, migration, or data-retention constraints;
@@ -627,8 +632,9 @@ select milestone -> study -> ask questions and STOP -> record answers
 For each milestone:
 
 1. **Select.** Take the earliest incomplete, non-deferred milestone from the
-   canonical registry in `IMPLEMENTATION_PLAN.md` §16. Use the registry mapping
-   to `GOALS.md`; never infer a milestone from a `GOALS.md` heading number.
+   canonical registry in `IMPLEMENTATION_PLAN.md` §16. Use its explicit goal-ID
+   list; never infer a milestone from a `GOALS.md` heading number. A goal that
+   is not assigned to that milestone is out of scope.
 2. **Study.** Run M2 and inspect the actual repository state.
 3. **Ask and stop.** Run M3. Send the complete kickoff question batch with
    recommendations. Stop and wait. The original mode request is not an answer.
