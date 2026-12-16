@@ -1344,8 +1344,8 @@ local-only mailboxes without queuing invalid upstream operations, and they can
 recognize Sent, Drafts, Trash, and Junk folders through SPECIAL-USE. The full
 validation suite passes.
 
-**Status:** Incomplete. This milestone was promoted by the operator on
-2026-12-16 and is not deferred. Upstream APPEND remains backlog.
+**Status:** Complete. G103–G106 are achieved. The operator promoted this
+milestone on 2026-12-16. Upstream APPEND remains backlog.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1406,13 +1406,13 @@ for context and are not eligible for selection. The active registry is:
 | 16 | Custom IMAP synchronization extension | G99 | **Deferred** |
 | 17 | Dedicated internal RPC or Unix socket | G100 | **Deferred** |
 | 18 | Durable event log or outbox | G101 | **Deferred** |
-| 19 | IMAP client compatibility completion | G103, G104, G105, G106 | **Incomplete** |
+| 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10, 12, 13, and 14 are complete. Milestone 19
-is the earliest incomplete non-deferred milestone. Milestones 11, 15, 16, 17,
-and 18 are deferred and require explicit operator promotion before a bulk run
-can select them. G102 is deferred backlog and is not assigned to a milestone.
+point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete. No
+non-deferred milestone remains incomplete. Milestones 11, 15, 16, 17, and 18
+are deferred and require explicit operator promotion before a bulk run can
+select them. G102 is deferred backlog and is not assigned to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1481,6 +1481,11 @@ performed before the correction; Milestone 14 evidence is preserved on
   `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`,
   targeted protocol integration tests, and post-merge verification. No live
   upstream account is required.
+- **Outcome:** G103, G104, G105, and G106 are achieved and merged. Final
+  validation passed: 213 library tests, 16 integration tests, 4 codec tests,
+  and 1 ignored real-client test. Implementation commits: `d5f91ef` (G103),
+  `3f0037f` (G104), `59ba90c` (G105), `b24be16` (G106). The run stopped after
+  Milestone 19 as accepted.
 
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 

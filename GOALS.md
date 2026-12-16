@@ -2704,6 +2704,7 @@ The initial usable release is considered complete when the following goals are a
 - G58–G64: Offline read operation.
 - G65–G69: Local search and indexing.
 - G75–G92: Reliability, security, and testing.
+- G103–G106: IMAP client compatibility completion.
 
 Offline modifications (G70–G74) and future extensions (G93–G94, G99–G101) can follow as subsequent releases.
 
