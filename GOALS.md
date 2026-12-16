@@ -194,7 +194,7 @@ Create a modular Rust application with clear subsystem responsibilities.
 - `sync` and `upstream` currently contain interfaces only; `imap_server`, `search`, `operation`, and `auth` are not implemented yet.
 - Multi-account namespace and failure-isolation requirements are recorded in `DESIGN.md` §2.1.3 and decision D5; namespace routing is not implemented yet.
 
-### G3 — Separate client serving from upstream synchronization ⬜
+### G3 — Separate client serving from upstream synchronization ✅
 
 Implement client-facing IMAP handling independently of upstream synchronization.
 
@@ -207,6 +207,21 @@ Implement client-facing IMAP handling independently of upstream synchronization.
 **Acceptance criteria:**
 - Background synchronization works without connected clients.
 - Clients can access locally available messages without an upstream connection.
+
+**Implementation evidence (2026-12-15 audit):**
+- `src/main.rs` starts the synchronization scheduler independently of the local
+  IMAP listener and keeps the listener running when an account fails.
+- `src/server/session.rs` serves all mailbox reads through `MailboxService`;
+  client sessions never own the upstream connection or scheduler lifecycle.
+- `src/sync/runtime.rs` runs scheduled jobs without client sessions, and
+  `failed_account_is_retried_on_the_next_poll` exercises this path.
+- `src/sync/mod.rs::account_failures_are_isolated` and
+  `src/upstream/sync.rs::one_account_failure_does_not_stop_other_accounts`
+  verify failure isolation.
+- `src/server/mod.rs::offline_cache_miss_is_distinct_from_missing_message` and
+  `offline_large_and_mime_sections_are_served` verify local access without
+  upstream connectivity.
+- Remaining: none.
 
 ### G4 — Establish protocol-independent mailbox backend 🟡
 
@@ -608,7 +623,7 @@ Represent upstream accounts independently.
 - Commit: `f6609bb` (initial model); `81ea4a7` (merge of G97 persistence and
   runtime status).
 
-### G14 — Implement mailbox model 🟡
+### G14 — Implement mailbox model ✅
 
 Represent remote mailboxes locally.
 
@@ -626,11 +641,17 @@ Represent remote mailboxes locally.
 - Mailbox metadata survives restart.
 - Mailbox identity is scoped to its account.
 
-**Implementation evidence (2026-12-15):**
+**Implementation evidence (2026-12-15 audit):**
 - `Mailbox`, `MailboxId`, `MailboxAttributes`, and `SyncState` in `src/mailbox/model.rs`.
-- Persistence across restart is not implemented yet.
+- `src/database/mailboxes.rs` persists remote name, attributes, UIDVALIDITY,
+  UIDNEXT, highest MODSEQ, synchronization status, and account association.
+- Mailbox identity is scoped by account through the database schema and the
+  account-scoped local namespace.
+- Tests: `migrations_are_idempotent`, `migrated_database_survives_reopen`,
+  `uidvalidity_change_removes_previous_generation`, and mailbox discovery tests.
+- Remaining: none.
 
-### G15 — Implement message model 🟡
+### G15 — Implement message model ✅
 
 Represent messages independently of IMAP server types.
 
@@ -657,10 +678,17 @@ Represent messages independently of IMAP server types.
 - `Message.mime` holds an optional validated MIME tree; metadata and content remain separate (`headers`, `content`, `storage_reference`).
 - `MimeStructure` validates section identifiers, rejects duplicate sections, and enforces parent/child section relationships.
 - Tests: `mime_part_rejects_invalid_sections_and_media_tokens`, `mime_structure_finds_nested_parts`, `mime_structure_rejects_duplicate_sections`, `mime_structure_rejects_child_outside_parent`, `mime_structure_requires_empty_root_section`.
-- MIME parsing and persistence remain pending.
-- Commit: `86df6cd` (merge of `feature/G15-message-model`).
+- `src/message_parse.rs` parses envelope, headers, and MIME structure from
+  downloaded or appended messages.
+- `src/database/messages.rs` persists message identity, flags, internal date,
+  size, envelope, headers, MIME structure, content state, and storage
+  reference; message metadata survives restart independently of content.
+- Tests: `parses_envelope_headers_and_mime_structure`,
+  `upsert_message_metadata_preserves_identity`, and storage recovery tests.
+- Remaining: none.
+- Commit: `86df6cd` (initial model); persistence and MIME parsing added later.
 
-### G16 — Implement UID and UIDVALIDITY identity management 🟡
+### G16 — Implement UID and UIDVALIDITY identity management ✅
 
 Maintain correct upstream message identity.
 
@@ -678,9 +706,14 @@ Maintain correct upstream message identity.
 - `MessageIdentity` in `src/mailbox/model.rs` is scoped to account, mailbox, UIDVALIDITY, and UID.
 - `MessageIdentity::new` rejects zero UIDVALIDITY and zero UID.
 - Tests: `identity_requires_non_zero_uidvalidity_and_uid`, `identity_is_scoped_by_account_mailbox_and_epoch`.
-- Reconciliation after UIDVALIDITY changes is not implemented yet.
+- UIDVALIDITY changes remove the previous message generation and restart
+  reconciliation against the new epoch.
+- Sequence numbers are recomputed from sorted UIDs and never persisted.
+- Tests: `uidvalidity_change_removes_previous_generation` and
+  `uidvalidity_change_invalidates_local_generation`.
+- Remaining: none.
 
-### G17 — Implement message availability state model 🟡
+### G17 — Implement message availability state model ✅
 
 Track whether content is available locally.
 
@@ -697,12 +730,20 @@ Track whether content is available locally.
 - Cache availability is independent of remote message existence.
 - Uncached messages are not reported as nonexistent.
 
-**Implementation evidence (2026-12-15):**
-- `ContentAvailability` in `src/mailbox/model.rs` defines all seven required states and predicates (`is_complete`, `has_headers`, `is_download_in_flight`, `is_evicted`).
-- Test: `content_availability_predicates`.
-- States are not persisted and no download lifecycle is implemented yet.
+**Implementation evidence (2026-12-15 audit):**
+- `ContentAvailability` in `src/mailbox/model.rs` defines all seven required
+  states and predicates (`is_complete`, `has_headers`,
+  `is_download_in_flight`, `is_evicted`).
+- `src/database/messages.rs` persists and parses every state, including
+  download-pending, in-progress, failed, and evicted.
+- Pending body downloads have their own durable queue; content publication,
+  eviction, and storage recovery update availability consistently.
+- Tests: `content_availability_predicates`,
+  `publish_updates_database_after_store`,
+  `recover_downgrades_complete_without_reference`, and eviction tests.
+- Remaining: none.
 
-### G18 — Implement mailbox session model ⬜
+### G18 — Implement mailbox session model ✅
 
 Represent client mailbox selection and access state.
 
@@ -717,7 +758,16 @@ Represent client mailbox selection and access state.
 - Multiple sessions can access the same mailbox.
 - One client's selected mailbox does not alter another client's session state.
 
-### G19 — Implement mailbox consistency rules ⬜
+**Implementation evidence (2026-12-15 audit):**
+- `Session` in `src/server/session.rs` owns its selected `MailboxSnapshot`,
+  read-only/read-write mode, and sequence-number mapping.
+- Sequence numbers are derived per session from the selected snapshot; they are
+  never stored in shared mailbox state.
+- `multiple_clients_have_independent_sessions` verifies that one client's
+  selection and logout do not change another client's selected state.
+- Remaining: none.
+
+### G19 — Implement mailbox consistency rules ✅
 
 Maintain consistent metadata and content references.
 
@@ -725,6 +775,20 @@ Maintain consistent metadata and content references.
 - Concurrent operations cannot create duplicate message identities.
 - Metadata does not point to incomplete content as complete.
 - Remote changes are reflected without corrupting local state.
+
+**Implementation evidence (2026-12-15 audit):**
+- Database uniqueness constraints cover account names and
+  mailbox/UIDVALIDITY/UID message identity.
+- Atomic publish and recovery keep `content_state` consistent with stored
+  content; incomplete or missing files are downgraded rather than reported as
+  complete.
+- Remote-state application, UIDVALIDITY resets, and client mutations use
+  transactions and the M1-service boundary.
+- Tests: `unique_account_name_is_enforced`,
+  `unique_message_identity_is_enforced`, `rolled_back_transaction_leaves_no_rows`,
+  `recover_downgrades_complete_without_reference`,
+  `uidvalidity_change_removes_previous_generation`, and synchronization tests.
+- Remaining: none.
 
 ---
 
@@ -1631,7 +1695,7 @@ Support IMAP searches using local metadata and available content.
 - Commit: 7c81e5b.
 
 
-### G54 — Implement FETCH 🟡
+### G54 — Implement FETCH ✅
 
 Support retrieval of:
 
@@ -1665,9 +1729,13 @@ Support retrieval of:
   Concurrent requests for the same message are serialized.
 - Tests: `client_can_list_select_search_and_fetch_cached_messages`,
   `fetch_serves_cached_headers_without_stored_content`,
-  `fetch_synthesizes_headers_from_envelope_when_headers_are_missing`, and
-  `fetch_downloads_missing_body_on_demand_and_reuses_cache`.
-- Commit: 7c81e5b; header fallback and lazy body retrieval added later.
+  `fetch_synthesizes_headers_from_envelope_when_headers_are_missing`,
+  `fetch_downloads_missing_body_on_demand_and_reuses_cache`,
+  `offline_cache_miss_is_distinct_from_missing_message`, and
+  `streamed_mime_part_ignores_buffering_limit`.
+- Remaining: none.
+- Commit: 7c81e5b; header fallback, lazy body retrieval, and MIME-part
+  streaming added later.
 
 
 ### G55 — Implement UID operations ✅
