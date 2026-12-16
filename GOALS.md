@@ -48,26 +48,27 @@ A goal may only be marked Achieved when there is evidence such as tests, source 
 
 All goals initially start as Not achieved. This is a planning baseline, not a claim that the repository contains no existing implementation.
 
-_Last updated: 2026-12-16._
+_Last updated: 2026-12-15._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 2 | 4 | 2 | 0 |
-| 2. IMAP server integration | 5 | 1 | 0 | 0 |
-| 3. Core models | 0 | 5 | 2 | 0 |
+| 1. Foundation and architecture | 5 | 2 | 1 | 0 |
+| 2. IMAP server integration | 6 | 0 | 0 | 0 |
+| 3. Core mailbox and data models | 7 | 0 | 0 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
 | 6. Synchronization engine | 9 | 1 | 0 | 0 |
-| 7. Caching and download policy | 6 | 1 | 0 | 0 |
-| 8. Client-facing IMAP functionality | 7 | 1 | 0 | 0 |
+| 7. Caching and download policy | 7 | 0 | 0 | 0 |
+| 8. Client-facing IMAP functionality | 8 | 0 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
 | 10. Search and indexing | 5 | 0 | 0 | 0 |
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
-| 15. Future extensions | 8 | 0 | 0 | 2 |
-| **Total** | **87** | **13** | **4** | **2** |
+| 15. Future extensions | 4 | 0 | 0 | 2 |
+| 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
+| **Total** | **100** | **3** | **1** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -137,12 +138,18 @@ Validation: `cargo fmt --check`, `cargo check`,
 all pass (50 unit tests + 4 protocol integration tests). `cargo tree --edges
 normal` confirms `imap-codec` is not a production dependency.
 
-Still pending: persistence (Milestone 3), upstream client selection
-(Milestone 4), synchronization implementation (Milestone 5), and the
-front-facing server (Milestone 7). G13–G17, G4, and G22 remain 🟡 because
-their persistence or implementation criteria are not yet met. G97 is 🟡: multi-account configuration, persistence, namespace routing, and a
-failure-isolated account scheduler are implemented; runtime synchronization
-and client authentication remain pending.
+Still pending at the end of Milestone 2: persistence (Milestone 3), upstream
+client selection (Milestone 4), synchronization implementation (Milestone 5),
+and the front-facing server (Milestone 7). G13–G17, G4, and G22 were partial at
+that point because their persistence or implementation criteria were not yet
+met. G97 was partial: multi-account configuration, persistence, namespace
+routing, and a failure-isolated account scheduler were implemented; runtime
+synchronization and client authentication were pending.
+
+Subsequent milestones resolved these items. As of the 2026-12-15 audit,
+G13–G17, G3, G14–G19, G47, G54, G97, and the earlier partial goals in this
+summary are achieved; G2, G4, and G36 remain partial, and G5 remains not
+achieved.
 
 ---
 
