@@ -16,7 +16,7 @@ struct AccountsFile {
 }
 
 #[derive(Debug, Deserialize)]
-struct AccountEntry {
+pub(super) struct AccountEntry {
     name: String,
     host: String,
     #[serde(default = "default_port")]
@@ -93,43 +93,42 @@ pub fn load_accounts_file(path: &Path) -> Result<Vec<AccountConfig>> {
         ));
     }
 
-    file.accounts
-        .into_iter()
-        .map(|entry| {
-            Ok(AccountConfig {
-                name: entry.name,
-                upstream: UpstreamConfig {
-                    host: entry.host,
-                    port: entry.port,
-                    security: parse_security(&entry.security)?,
-                    username: entry.username,
-                },
-                auth_reference: entry.auth_reference,
-                tls_server_name: entry.tls_server_name,
-                allow_plaintext: entry.allow_plaintext,
-                connection_limit: entry.connection_limit,
-                backoff: Duration::from_secs(entry.backoff_seconds),
-                local_users: entry.local_users,
-                sync_policy: SyncPolicyConfig {
-                    download_recent_days: entry.sync_policy.download_recent_days,
-                    download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
-                },
-                retention: AccountRetentionConfig {
-                    content_retention_days: entry.retention.content_retention_days,
-                },
-                mailbox_policies: entry
-                    .mailboxes
-                    .into_iter()
-                    .map(|mailbox| MailboxPolicyConfig {
-                        name: mailbox.name,
-                        download_recent_days: mailbox.download_recent_days,
-                        download_on_demand: mailbox.download_on_demand,
-                        content_retention_days: mailbox.content_retention_days,
-                    })
-                    .collect(),
+    file.accounts.into_iter().map(account_config).collect()
+}
+
+pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
+    Ok(AccountConfig {
+        name: entry.name,
+        upstream: UpstreamConfig {
+            host: entry.host,
+            port: entry.port,
+            security: parse_security(&entry.security)?,
+            username: entry.username,
+        },
+        auth_reference: entry.auth_reference,
+        tls_server_name: entry.tls_server_name,
+        allow_plaintext: entry.allow_plaintext,
+        connection_limit: entry.connection_limit,
+        backoff: Duration::from_secs(entry.backoff_seconds),
+        local_users: entry.local_users,
+        sync_policy: SyncPolicyConfig {
+            download_recent_days: entry.sync_policy.download_recent_days,
+            download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
+        },
+        retention: AccountRetentionConfig {
+            content_retention_days: entry.retention.content_retention_days,
+        },
+        mailbox_policies: entry
+            .mailboxes
+            .into_iter()
+            .map(|mailbox| MailboxPolicyConfig {
+                name: mailbox.name,
+                download_recent_days: mailbox.download_recent_days,
+                download_on_demand: mailbox.download_on_demand,
+                content_retention_days: mailbox.content_retention_days,
             })
-        })
-        .collect()
+            .collect(),
+    })
 }
 
 fn parse_security(value: &str) -> Result<SecurityMode> {

@@ -1,0 +1,194 @@
+//! Full application configuration loaded from one TOML file.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::error::{Error, Result};
+
+use super::accounts_file::{account_config, AccountEntry};
+use super::settings::{Config, RetentionConfig};
+
+#[derive(Debug, Default, Deserialize)]
+struct ConfigFile {
+    #[serde(default)]
+    local_addr: Option<std::net::SocketAddr>,
+    #[serde(default)]
+    allow_external_listener: Option<bool>,
+    #[serde(default)]
+    max_fetch_bytes: Option<u64>,
+    #[serde(default)]
+    max_concurrent_fetches: Option<usize>,
+    #[serde(default)]
+    polling_interval_seconds: Option<u64>,
+    #[serde(default)]
+    full_reconciliation_interval_seconds: Option<u64>,
+    #[serde(default)]
+    log_level: Option<String>,
+    #[serde(default)]
+    database_path: Option<PathBuf>,
+    #[serde(default)]
+    storage_path: Option<PathBuf>,
+    #[serde(default)]
+    content_retention_days: Option<u64>,
+    #[serde(default)]
+    storage_limit_bytes: Option<u64>,
+    #[serde(default)]
+    sync_listen: Option<std::net::SocketAddr>,
+    #[serde(default)]
+    sync_max_literal_bytes: Option<u64>,
+    #[serde(default)]
+    rpc_socket: Option<PathBuf>,
+    #[serde(default)]
+    rpc_max_frame_bytes: Option<u64>,
+    #[serde(default)]
+    accounts: Vec<AccountEntry>,
+}
+
+/// Load the complete application configuration from a TOML file.
+pub fn load_config_file(path: &Path) -> Result<Config> {
+    let contents = std::fs::read_to_string(path).map_err(|error| {
+        Error::Config(format!(
+            "read configuration file {}: {error}",
+            path.display()
+        ))
+    })?;
+    let file: ConfigFile = toml::from_str(&contents).map_err(|error| {
+        Error::Config(format!(
+            "parse configuration file {}: {error}",
+            path.display()
+        ))
+    })?;
+    let defaults = Config::default();
+    let accounts = file
+        .accounts
+        .into_iter()
+        .map(account_config)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Config {
+        local_addr: file.local_addr.unwrap_or(defaults.local_addr),
+        allow_external_listener: file
+            .allow_external_listener
+            .unwrap_or(defaults.allow_external_listener),
+        accounts,
+        database_path: file.database_path.unwrap_or(defaults.database_path),
+        storage_path: file.storage_path.unwrap_or(defaults.storage_path),
+        retention: RetentionConfig {
+            content_retention: file
+                .content_retention_days
+                .filter(|days| *days > 0)
+                .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
+            storage_limit_bytes: file.storage_limit_bytes,
+        },
+        max_fetch_bytes: file.max_fetch_bytes.unwrap_or(defaults.max_fetch_bytes),
+        max_concurrent_fetches: file
+            .max_concurrent_fetches
+            .unwrap_or(defaults.max_concurrent_fetches),
+        polling_interval: file
+            .polling_interval_seconds
+            .map(Duration::from_secs)
+            .unwrap_or(defaults.polling_interval),
+        full_reconciliation_interval: file
+            .full_reconciliation_interval_seconds
+            .map(Duration::from_secs)
+            .unwrap_or(defaults.full_reconciliation_interval),
+        log_level: file.log_level.unwrap_or(defaults.log_level),
+        sync_listen: file.sync_listen,
+        sync_token: None,
+        sync_max_literal_bytes: file
+            .sync_max_literal_bytes
+            .unwrap_or(defaults.sync_max_literal_bytes),
+        rpc_socket: file.rpc_socket,
+        rpc_token: None,
+        rpc_max_frame_bytes: file
+            .rpc_max_frame_bytes
+            .unwrap_or(defaults.rpc_max_frame_bytes),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_file(contents: &str) -> PathBuf {
+        let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "imapcacheproxy-config-{}-{}.toml",
+            std::process::id(),
+            nonce
+        ));
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn loads_global_settings_and_accounts_from_one_file() {
+        let path = temp_file(
+            r#"
+local_addr = "127.0.0.1:1144"
+max_fetch_bytes = 1048576
+max_concurrent_fetches = 4
+polling_interval_seconds = 60
+full_reconciliation_interval_seconds = 7200
+log_level = "debug"
+database_path = "data/test.db"
+storage_path = "data/test-messages"
+content_retention_days = 30
+storage_limit_bytes = 4096
+
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+"#,
+        );
+        let config = load_config_file(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(config.local_addr.to_string(), "127.0.0.1:1144");
+        assert_eq!(config.max_fetch_bytes, 1_048_576);
+        assert_eq!(config.max_concurrent_fetches, 4);
+        assert_eq!(config.polling_interval, Duration::from_secs(60));
+        assert_eq!(
+            config.full_reconciliation_interval,
+            Duration::from_secs(7200)
+        );
+        assert_eq!(config.log_level, "debug");
+        assert_eq!(config.accounts.len(), 1);
+        assert_eq!(config.accounts[0].name, "work");
+        assert_eq!(
+            config.retention.content_retention,
+            Some(Duration::from_secs(30 * 86_400))
+        );
+        assert_eq!(config.retention.storage_limit_bytes, Some(4096));
+    }
+
+    #[test]
+    fn omitted_settings_use_documented_defaults() {
+        let path = temp_file(
+            r#"
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+"#,
+        );
+        let config = load_config_file(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let defaults = Config::default();
+        assert_eq!(config.local_addr, defaults.local_addr);
+        assert_eq!(config.polling_interval, defaults.polling_interval);
+        assert_eq!(
+            config.full_reconciliation_interval,
+            defaults.full_reconciliation_interval
+        );
+        assert_eq!(config.log_level, defaults.log_level);
+    }
+}

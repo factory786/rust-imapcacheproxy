@@ -165,6 +165,10 @@ cargo run -- --accounts-file accounts.toml
 | `--allow-external-listener` | disabled | Permit binding the listener to a non-loopback address |
 | `--max-fetch-bytes` | `67108864` | Largest FETCH section that may be buffered in memory |
 | `--max-concurrent-fetches` | `8` | Maximum concurrent FETCH commands across client sessions |
+| `--polling-interval-seconds` | `300` | Background synchronization poll interval |
+| `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
+| `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
+| `--config-file` | none | TOML file defining the complete application configuration |
 | `--accounts-file` | none | TOML file defining multiple upstream accounts |
 | `--account-name` | `default` | Local name for the single CLI-configured account |
 | `--upstream-host` | required without `--accounts-file` | Upstream IMAP host |
@@ -188,8 +192,10 @@ cargo run -- --accounts-file accounts.toml
 | `--rpc-token` | `IMAPCACHEPROXY_RPC_TOKEN` | Token for the internal RPC adapter |
 | `--rpc-max-frame-bytes` | `67108864` | Largest frame accepted by the internal RPC adapter |
 
-TOML is the selected configuration file format. The current file schema covers
-upstream accounts; other settings remain CLI flags. See `REQUIREMENTS.md` §4.3.
+TOML is the selected configuration file format. `--config-file` accepts one
+file containing global settings and an `[[accounts]]` array. `--accounts-file`
+remains available when only account definitions are needed. See
+`REQUIREMENTS.md` §4.3.
 
 ### Multiple accounts
 
