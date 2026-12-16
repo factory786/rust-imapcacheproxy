@@ -299,7 +299,7 @@ Implement centralized configuration with sensible defaults.
   `loads_global_settings_and_accounts_from_one_file`, and
   `omitted_settings_use_documented_defaults`.
 - Remaining: none.
-- Commit: pending on `feature/G6-configuration-settings`.
+- Commit: `7a96464` (merge of `feature/G6-configuration-settings`).
 
 ### G97 — Support multiple upstream IMAP accounts ✅
 
@@ -351,8 +351,8 @@ local IMAP endpoint.
   `limit_blocks_extra_connections_for_one_account`, and
   `different_accounts_have_independent_limits`.
 - Remaining: none.
-- Commit: `9f5b004` (initial multi-account support); runtime-limit work on
-  `feature/G97-account-runtime-limits`.
+- Commit: `9f5b004` (initial multi-account support); `81ea4a7` (merge of
+  runtime limits and status transitions).
 
 ### G98 — Enforce the M1-service ownership boundary ✅
 
@@ -1571,8 +1571,8 @@ Fetch missing content on demand when online.
   `read_section_mime_parts`, and
   `streamed_mime_part_ignores_buffering_limit`.
 - Remaining: none.
-- Commit: 219eeb2 (initial attachment handling); MIME-part streaming on
-  `feature/G47-mime-section-streaming`.
+- Commit: 219eeb2 (initial attachment handling); `b3b28d3` (merge of MIME-part
+  streaming).
 
 ### G48 — Implement duplicate-download prevention ✅
 
