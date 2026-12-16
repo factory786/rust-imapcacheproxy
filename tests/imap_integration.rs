@@ -1,7 +1,9 @@
 mod support;
 
+use std::sync::Arc;
+
 use imapcacheproxy::mailbox::Flags;
-use support::{Fixture, TestClient};
+use support::{FakeContentSource, Fixture, TestClient};
 
 #[tokio::test]
 async fn local_server_serves_cached_mail_over_imap() {
@@ -267,4 +269,40 @@ async fn fetch_synthesizes_headers_from_envelope_when_headers_are_missing() {
         "{fields}"
     );
     assert!(fields.contains("To: Bob <bob@example.com>"), "{fields}");
+}
+
+#[tokio::test]
+async fn fetch_downloads_missing_body_on_demand_and_reuses_cache() {
+    let fixture = Fixture::new().await;
+    let message = fixture
+        .add_envelope_only_message(&fixture.mailbox, 9, "download me", Flags::default())
+        .await;
+    let source = Arc::new(FakeContentSource::new(
+        b"Subject: download me\r\nFrom: Alice <alice@example.com>\r\n\r\nbody from upstream\r\n",
+    ));
+    let server = fixture.start_server_with_source(source.clone()).await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("I1", "I1 LOGIN alice secret").await;
+    assert!(login.contains("I1 OK"), "login response: {login}");
+
+    let select = client.command("I2", "I2 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let first = client.command("I3", "I3 UID FETCH 9 (BODY.PEEK[])").await;
+    assert!(!first.contains("NIL"), "first fetch response: {first}");
+    assert!(first.contains("body from upstream"), "{first}");
+    assert_eq!(source.calls(), 1);
+
+    let stored = fixture
+        .database
+        .find_message_by_id(message.id)
+        .await
+        .unwrap();
+    assert!(stored.content.is_complete());
+
+    let second = client.command("I4", "I4 UID FETCH 9 (BODY.PEEK[])").await;
+    assert!(second.contains("body from upstream"), "{second}");
+    assert_eq!(source.calls(), 1);
 }

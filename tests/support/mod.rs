@@ -1,15 +1,16 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use imapcacheproxy::config::{AccountConfig, SecurityMode, UpstreamConfig};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::mailbox::{
-    AccountId, Envelope, Flags, Mailbox, MailboxAttributes, Message, MessageId,
+    Account, AccountId, Envelope, Flags, Mailbox, MailboxAttributes, Message, MessageId,
 };
 use imapcacheproxy::server::{bind, LocalBackend, ServerConfig, StaticAuthenticator};
+use imapcacheproxy::service::UpstreamContentSource;
 use imapcacheproxy::storage::{publish_message, FilesystemMessageStore, MessageStore};
 use imapcacheproxy::upstream::{RemoteMailbox, RemoteMessageMetadata};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -221,6 +222,29 @@ impl Fixture {
         .await
     }
 
+    pub async fn start_server_with_source(
+        &self,
+        source: Arc<dyn UpstreamContentSource>,
+    ) -> imapcacheproxy::server::ServerHandle {
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![self.account_id])
+            .unwrap();
+        let backend = Arc::new(
+            LocalBackend::new(Arc::clone(&self.database), Arc::clone(&self.store))
+                .with_content_source(source),
+        );
+        bind(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+            backend,
+            Arc::new(auth),
+        )
+        .await
+        .unwrap()
+    }
+
     pub async fn start_server_with_config(
         &self,
         config: ServerConfig,
@@ -233,6 +257,37 @@ impl Fixture {
             Arc::clone(&self.store),
         ));
         bind(config, backend, Arc::new(auth)).await.unwrap()
+    }
+}
+
+pub struct FakeContentSource {
+    content: Vec<u8>,
+    calls: AtomicUsize,
+}
+
+impl FakeContentSource {
+    pub fn new(content: &[u8]) -> Self {
+        Self {
+            content: content.to_vec(),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
+}
+
+#[async_trait::async_trait]
+impl UpstreamContentSource for FakeContentSource {
+    async fn fetch_content(
+        &self,
+        _account: &Account,
+        _mailbox: &Mailbox,
+        _uid: u32,
+    ) -> imapcacheproxy::error::Result<Vec<u8>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(self.content.clone())
     }
 }
 

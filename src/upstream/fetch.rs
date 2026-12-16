@@ -32,6 +32,17 @@ impl ContentFetchCoordinator {
         Self::default()
     }
 
+    pub async fn lock_owned(
+        &self,
+        mailbox: crate::mailbox::MailboxId,
+        uidvalidity: u32,
+        uid: u32,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lock_for((mailbox.get(), uidvalidity, uid))
+            .lock_owned()
+            .await
+    }
+
     fn lock_for(&self, key: ContentKey) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .locks

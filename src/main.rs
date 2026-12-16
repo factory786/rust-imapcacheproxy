@@ -10,9 +10,9 @@ use imapcacheproxy::config::{
     UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
-use imapcacheproxy::mailbox::AccountId;
+use imapcacheproxy::mailbox::{Account, AccountId, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
-use imapcacheproxy::service::MailboxService;
+use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
 use imapcacheproxy::storage::{
     evict_content, measure_storage, recover_storage, FilesystemMessageStore, MessageStore,
     RetentionPolicy,
@@ -20,8 +20,8 @@ use imapcacheproxy::storage::{
 use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
-    sync_configured_accounts, CredentialProvider, EnvironmentCredentialProvider,
-    TlsConnectorFactory,
+    sync_configured_accounts, CredentialProvider, EnvironmentCredentialProvider, ImapUpstream,
+    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -177,6 +177,41 @@ impl Cli {
             max_fetch_bytes: self.max_fetch_bytes,
             max_concurrent_fetches: self.max_concurrent_fetches,
         })
+    }
+}
+
+struct LazyContentSource {
+    tls: TlsConnectorFactory,
+    credentials: EnvironmentCredentialProvider,
+}
+
+#[async_trait::async_trait]
+impl UpstreamContentSource for LazyContentSource {
+    async fn fetch_content(
+        &self,
+        account: &Account,
+        mailbox: &Mailbox,
+        uid: u32,
+    ) -> imapcacheproxy::error::Result<Vec<u8>> {
+        let config = UpstreamConnectionConfig {
+            host: account.upstream_host.clone(),
+            port: account.upstream_port,
+            security: account.tls.mode,
+            tls_server_name: account.tls.server_name.clone(),
+            allow_plaintext: account.tls.allow_plaintext,
+            connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
+        };
+        let mut source = ImapUpstream::connect(
+            &config,
+            &account.username,
+            &account.auth,
+            &self.credentials,
+            &self.tls,
+        )
+        .await?;
+        source.select_mailbox(&mailbox.remote_name).await?;
+        let content = source.fetch_content(uid).await?;
+        Ok(content.content)
     }
 }
 
@@ -447,10 +482,17 @@ async fn main() -> Result<()> {
 
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
-    let service = Arc::new(MailboxService::new(
-        Arc::clone(&database),
-        Arc::clone(&store),
-    ));
+    let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store));
+    match TlsConnectorFactory::from_system(None) {
+        Ok(tls) => {
+            service = service.with_content_source(Arc::new(LazyContentSource {
+                tls,
+                credentials: EnvironmentCredentialProvider,
+            }));
+        }
+        Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
+    }
+    let service = Arc::new(service);
     let backend = Arc::clone(&service);
     let sync_scheduler = start_sync_scheduler(Arc::clone(&service)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")

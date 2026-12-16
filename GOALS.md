@@ -1597,13 +1597,14 @@ Support retrieval of:
   file is absent. When raw headers were not cached, headers are synthesized
   from the stored ENVELOPE, preventing clients such as Claws Mail from failing
   the entire FETCH with a memory error.
-- Remaining: the server does not yet trigger upstream lazy retrieval for a
-  cache miss. G46 provides `get_or_fetch_message_content`; wiring it into the
-  server requires an authenticated per-account upstream provider.
+- Body and MIME-section cache misses trigger an authenticated upstream fetch,
+  persist the complete message, and serve it from the now-populated cache.
+  Concurrent requests for the same message are serialized.
 - Tests: `client_can_list_select_search_and_fetch_cached_messages`,
-  `fetch_serves_cached_headers_without_stored_content`, and
-  `fetch_synthesizes_headers_from_envelope_when_headers_are_missing`.
-- Commit: 7c81e5b; header fallback added later.
+  `fetch_serves_cached_headers_without_stored_content`,
+  `fetch_synthesizes_headers_from_envelope_when_headers_are_missing`, and
+  `fetch_downloads_missing_body_on_demand_and_reuses_cache`.
+- Commit: 7c81e5b; header fallback and lazy body retrieval added later.
 
 
 ### G55 — Implement UID operations ✅
