@@ -11,6 +11,7 @@ use crate::mailbox::{
     local_mailbox_name, split_local_mailbox_name, Account, AccountId, FlagUpdate, FlagUpdateMode,
     Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery, SearchResult,
 };
+use crate::message_parse::parse_message_metadata;
 use crate::storage::{
     publish_message, MessageStore, SectionStream, StorageReference, StoredContent,
 };
@@ -368,6 +369,50 @@ impl MailboxService {
             }
         }
         Err(Error::NotFound(format!("mailbox {local_name}")))
+    }
+
+    /// Append a message to a local-only mailbox.
+    pub async fn append_local_message(
+        &self,
+        account_ids: &[AccountId],
+        local_name: &str,
+        flags: Flags,
+        internal_date: Option<i64>,
+        content: &[u8],
+    ) -> Result<Message> {
+        let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        if !scoped.mailbox.local_only {
+            return Err(Error::Unsupported(format!(
+                "APPEND to upstream mailbox {} is not supported",
+                scoped.local_name
+            )));
+        }
+        let parsed = parse_message_metadata(content);
+        let uid = self.database.allocate_local_uid(&scoped.mailbox).await?;
+        let message = self
+            .database
+            .upsert_message_metadata(
+                &scoped.mailbox,
+                &RemoteMessageMetadata {
+                    uid,
+                    flags,
+                    internal_date: Some(internal_date.unwrap_or_else(crate::database::now_epoch)),
+                    size: content.len() as u64,
+                    envelope: parsed.envelope,
+                    headers: parsed.headers,
+                    mime: parsed.mime,
+                },
+            )
+            .await?;
+        if let Err(error) = self.publish_content(message.id, content).await {
+            let uidvalidity = message.identity.uidvalidity();
+            let _ = self
+                .database
+                .delete_message_by_uid(&scoped.mailbox, uidvalidity, uid)
+                .await;
+            return Err(error);
+        }
+        self.find_message_by_id(message.id).await
     }
 
     /// Create a mailbox visible only to local clients.

@@ -2547,7 +2547,7 @@ data. G36 remains partial until this goal is achieved.
 
 # 15.1 IMAP client compatibility
 
-### G103 — Implement APPEND into local-only mailboxes ⬜
+### G103 — Implement APPEND into local-only mailboxes ✅
 
 Support client message submission into a mailbox that exists only in the local
 cache.
@@ -2560,6 +2560,30 @@ cache.
   and `FETCH`.
 - `APPEND` to an upstream mailbox returns `NO` without queueing an operation.
 - Oversized literals are rejected without desynchronizing the session.
+
+**Implementation:**
+- `server::session` parses synchronizing and literal-plus APPEND literals,
+  sends the continuation response, and consumes the trailing line ending.
+- `MailboxService::append_local_message` allocates a local UID, parses
+  envelope, headers, and MIME structure from the submitted message, persists
+  complete content, and rejects upstream mailboxes.
+- Successful APPEND returns `APPENDUID` and emits `EXISTS` when the destination
+  is the selected mailbox.
+- Oversized literals return `NO [LIMIT]` without leaving the session out of
+  sync.
+
+**Tests:**
+- `tests/imap_integration.rs::append_stores_message_in_local_only_mailbox`
+- `tests/imap_integration.rs::append_to_upstream_mailbox_returns_no_and_keeps_session_usable`
+- `tests/imap_integration.rs::oversized_append_is_rejected_without_desynchronizing`
+- `src/message_parse.rs` unit tests for envelope, headers, and MIME parsing.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 212 library tests, 11 integration tests, 4 codec tests, and 1 ignored
+real-client test.
+
+**Commit:** `d5f91ef`.
 
 ### G104 — Implement DELETE and RENAME for local-only mailboxes ⬜
 
