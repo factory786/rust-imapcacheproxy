@@ -508,3 +508,304 @@ async fn adapter_drives_body_and_operation_queues() {
 
     env.database.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn adapter_exposes_durable_ordered_event_log() {
+    let env = setup().await;
+    let mut client = Client::connect(env.server.local_addr).await;
+    let lines = client
+        .command("e0 AUTHENTICATE XSYNC \"test-sync-token\"")
+        .await;
+    assert!(lines.last().unwrap().contains("OK"));
+    let mut events = Vec::new();
+    for index in 1..=3 {
+        let lines = client
+            .command(&request(
+                &format!("e{index}"),
+                json!({
+                    "op": "event-append",
+                    "account": env.account.get(),
+                    "mailbox": env.mailbox.get(),
+                    "event_type": "message.flags",
+                    "payload": {"uid": index}
+                }),
+            ))
+            .await;
+        let response = response_json(&lines);
+        assert_eq!(response["kind"], "event");
+        assert_eq!(response["event"]["sequence"], index);
+        events.push(response["event"]["id"].as_i64().unwrap());
+    }
+
+    let lines = client
+        .command(&request(
+            "e10",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["kind"], "events");
+    assert_eq!(response["checkpoint"], 0);
+    assert_eq!(response["events"].as_array().unwrap().len(), 3);
+    assert_eq!(response["events"][0]["payload"]["uid"], 1);
+
+    let lines = client
+        .command(&request(
+            "e11",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["events"].as_array().unwrap().len(), 3);
+
+    let lines = client
+        .command(&request(
+            "e12",
+            json!({
+                "op": "event-ack",
+                "consumer": "worker-a",
+                "event": events[1]
+            }),
+        ))
+        .await;
+    assert!(lines.last().unwrap().contains("NO [CONFLICT]"));
+
+    let lines = client
+        .command(&request(
+            "e13",
+            json!({
+                "op": "event-ack",
+                "consumer": "worker-a",
+                "event": events[0]
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["kind"], "event-ack");
+    assert_eq!(response["sequence"], 1);
+
+    let lines = client
+        .command(&request(
+            "e14",
+            json!({
+                "op": "event-ack",
+                "consumer": "worker-a",
+                "event": events[0]
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["sequence"], 1);
+
+    let lines = client
+        .command(&request(
+            "e15",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["checkpoint"], 1);
+    assert_eq!(response["events"].as_array().unwrap().len(), 2);
+    assert_eq!(response["events"][0]["sequence"], 2);
+
+    for (tag, id) in [("e16", events[1]), ("e17", events[2])] {
+        let lines = client
+            .command(&request(
+                tag,
+                json!({"op": "event-ack", "consumer": "worker-a", "event": id}),
+            ))
+            .await;
+        assert!(lines.last().unwrap().contains("OK"));
+    }
+    let lines = client
+        .command(&request(
+            "e18",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["checkpoint"], 3);
+    assert!(response["events"].as_array().unwrap().is_empty());
+
+    let lines = client
+        .command(&request(
+            "e19",
+            json!({
+                "op": "event-checkpoint-reset",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get()
+            }),
+        ))
+        .await;
+    assert!(lines.last().unwrap().contains("OK"));
+    let lines = client
+        .command(&request(
+            "e20",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": env.mailbox.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["checkpoint"], 0);
+    assert_eq!(response["events"].as_array().unwrap().len(), 3);
+
+    let other = env
+        .service
+        .upsert_mailbox(
+            env.account,
+            &RemoteMailbox {
+                remote_name: "Other".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: Default::default(),
+                uidvalidity: Some(8),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    for index in 1..=2 {
+        let lines = client
+            .command(&request(
+                &format!("o{index}"),
+                json!({
+                    "op": "event-append",
+                    "account": env.account.get(),
+                    "mailbox": other.id.get(),
+                    "event_type": "mailbox.sync",
+                    "payload": {"step": index}
+                }),
+            ))
+            .await;
+        assert_eq!(response_json(&lines)["event"]["sequence"], index);
+    }
+    let lines = client
+        .command(&request(
+            "o3",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": other.id.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    let response = response_json(&lines);
+    assert_eq!(response["events"].as_array().unwrap().len(), 2);
+    assert_eq!(response["events"][0]["sequence"], 1);
+    assert_eq!(response["events"][1]["sequence"], 2);
+
+    let idempotent = env
+        .service
+        .upsert_mailbox(
+            env.account,
+            &RemoteMailbox {
+                remote_name: "Idempotent".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: Default::default(),
+                uidvalidity: Some(10),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for tag in ["i1", "i2"] {
+        let lines = client
+            .command(&request_with_id(
+                tag,
+                "event-append-idempotent",
+                json!({
+                    "op": "event-append",
+                    "account": env.account.get(),
+                    "mailbox": idempotent.id.get(),
+                    "event_type": "message.flags",
+                    "payload": {"uid": 1}
+                }),
+            ))
+            .await;
+        ids.push(response_json(&lines)["event"]["id"].as_i64().unwrap());
+    }
+    assert_eq!(ids[0], ids[1]);
+    let lines = client
+        .command(&request(
+            "i3",
+            json!({
+                "op": "events-read",
+                "consumer": "worker-a",
+                "mailbox": idempotent.id.get(),
+                "limit": 10
+            }),
+        ))
+        .await;
+    assert_eq!(response_json(&lines)["events"].as_array().unwrap().len(), 1);
+
+    let concurrent = env
+        .service
+        .upsert_mailbox(
+            env.account,
+            &RemoteMailbox {
+                remote_name: "Concurrent".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: Default::default(),
+                uidvalidity: Some(9),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    let account = env.account;
+    let mailbox = concurrent.id;
+    let mut tasks = Vec::new();
+    for index in 0..10 {
+        let service = Arc::clone(&env.service);
+        tasks.push(tokio::spawn(async move {
+            service
+                .append_sync_event(account, mailbox, "message.flags", &json!({"uid": index}))
+                .await
+                .unwrap()
+                .sequence
+        }));
+    }
+    let mut sequences = Vec::new();
+    for task in tasks {
+        sequences.push(task.await.unwrap());
+    }
+    sequences.sort_unstable();
+    assert_eq!(sequences, (1..=10).collect::<Vec<_>>());
+
+    assert!(env
+        .service
+        .pending_mailbox_operations(env.account)
+        .await
+        .unwrap()
+        .is_empty());
+
+    env.database.close().await.unwrap();
+}

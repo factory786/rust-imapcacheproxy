@@ -13,6 +13,7 @@ pub const DEFAULT_STORAGE_PATH: &str = "data/messages";
 pub const DEFAULT_MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_CONCURRENT_FETCHES: usize = 8;
 pub const DEFAULT_SYNC_MAX_LITERAL_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_RPC_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Transport security used for the upstream IMAP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +291,12 @@ pub struct Config {
     pub sync_token: Option<SyncToken>,
     /// Largest literal accepted by the internal synchronization listener.
     pub sync_max_literal_bytes: u64,
+    /// Optional Unix-domain socket for the internal RPC adapter.
+    pub rpc_socket: Option<PathBuf>,
+    /// Token required by the internal RPC adapter.
+    pub rpc_token: Option<SyncToken>,
+    /// Largest RPC frame accepted by the internal RPC adapter.
+    pub rpc_max_frame_bytes: u64,
 }
 
 impl Default for Config {
@@ -308,6 +315,9 @@ impl Default for Config {
             sync_listen: None,
             sync_token: None,
             sync_max_literal_bytes: DEFAULT_SYNC_MAX_LITERAL_BYTES,
+            rpc_socket: None,
+            rpc_token: None,
+            rpc_max_frame_bytes: DEFAULT_RPC_MAX_FRAME_BYTES,
         }
     }
 }
@@ -340,6 +350,21 @@ impl Config {
             return Err(Error::Config(
                 "max_concurrent_fetches must be greater than zero".to_string(),
             ));
+        }
+        if let Some(socket) = &self.rpc_socket {
+            if socket.as_os_str().is_empty() {
+                return Err(Error::Config("rpc_socket must not be empty".to_string()));
+            }
+            if self.rpc_token.is_none() {
+                return Err(Error::Config(
+                    "rpc_socket requires an rpc token".to_string(),
+                ));
+            }
+            if self.rpc_max_frame_bytes == 0 {
+                return Err(Error::Config(
+                    "rpc_max_frame_bytes must be greater than zero".to_string(),
+                ));
+            }
         }
         if let Some(listen) = self.sync_listen {
             if !listen.ip().is_loopback() {
@@ -492,6 +517,18 @@ mod tests {
         assert!(config.validate().is_err());
 
         config.sync_listen = Some("127.0.0.1:1144".parse().unwrap());
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn rpc_socket_requires_token_and_frame_limit() {
+        let mut config = valid_config();
+        config.rpc_socket = Some(std::path::PathBuf::from("/tmp/imapcacheproxy-rpc.sock"));
+        assert!(config.validate().is_err());
+        config.rpc_token = Some(SyncToken::new("rpc-secret").unwrap());
+        config.rpc_max_frame_bytes = 0;
+        assert!(config.validate().is_err());
+        config.rpc_max_frame_bytes = 1024;
         assert_eq!(config.validate(), Ok(()));
     }
 

@@ -4,29 +4,27 @@
 //! loopback address, and requires a token that is independent of client IMAP
 //! passwords. It never connects upstream.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::SyncToken;
 use crate::error::{Error, Result};
-use crate::mailbox::{AccountId, MailboxId, MessageId};
+use crate::mailbox::MessageId;
 use crate::server::command::{parse, ParsedCommand};
 use crate::service::MailboxService;
 
+use super::contract::{execute_cached, IdempotencyCache};
 use super::protocol::{
-    SyncErrorKind, SyncOutcome, SyncRequest, SyncRequestEnvelope, SyncResponse, SYNC_CAPABILITY,
-    SYNC_VERSION,
+    SyncErrorKind, SyncOutcome, SyncRequestEnvelope, SyncResponse, SYNC_CAPABILITY, SYNC_VERSION,
 };
 
 const MAX_LINE_BYTES: usize = 64 * 1024;
-const MAX_IDEMPOTENCY_ENTRIES: usize = 4096;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone)]
@@ -81,7 +79,7 @@ struct ServerState {
     service: Arc<MailboxService>,
     token: SyncToken,
     max_literal_bytes: u64,
-    idempotency: Mutex<HashMap<String, SyncOutcome>>,
+    idempotency: IdempotencyCache,
 }
 
 /// Bind the internal synchronization listener.
@@ -99,7 +97,7 @@ pub async fn bind(
         service,
         token: config.token,
         max_literal_bytes: config.max_literal_bytes,
-        idempotency: Mutex::new(HashMap::new()),
+        idempotency: IdempotencyCache::new(),
     });
     let (shutdown, mut receiver) = watch::channel(false);
     let task = tokio::spawn(async move {
@@ -230,7 +228,8 @@ async fn handle_connection(stream: tokio::net::TcpStream, state: Arc<ServerState
                 };
                 match serde_json::from_str::<SyncRequestEnvelope>(payload) {
                     Ok(envelope) => {
-                        let outcome = execute_cached(&state, envelope).await;
+                        let outcome =
+                            execute_cached(&state.idempotency, &state.service, envelope).await;
                         write_outcome(&mut writer, &tag, outcome).await?;
                     }
                     Err(error) => {
@@ -267,7 +266,8 @@ async fn handle_connection(stream: tokio::net::TcpStream, state: Arc<ServerState
                 };
                 let mut outcomes = Vec::with_capacity(envelopes.len());
                 for envelope in envelopes {
-                    outcomes.push(execute_cached(&state, envelope).await);
+                    outcomes
+                        .push(execute_cached(&state.idempotency, &state.service, envelope).await);
                 }
                 match serde_json::to_string(&outcomes) {
                     Ok(json) => {
@@ -306,7 +306,7 @@ async fn handle_connection(stream: tokio::net::TcpStream, state: Arc<ServerState
                     continue;
                 };
                 if let Some(request_id) = request_id.as_deref() {
-                    if state.idempotency.lock().await.contains_key(request_id) {
+                    if state.idempotency.contains(request_id).await {
                         write_tagged(&mut writer, &tag, "OK", "CONTENT-PUT completed").await?;
                         continue;
                     }
@@ -318,14 +318,15 @@ async fn handle_connection(stream: tokio::net::TcpStream, state: Arc<ServerState
                 {
                     Ok(_) => {
                         if let Some(request_id) = request_id {
-                            remember(
-                                &state,
-                                request_id,
-                                SyncOutcome::Ok {
-                                    response: Box::new(SyncResponse::Ok),
-                                },
-                            )
-                            .await;
+                            state
+                                .idempotency
+                                .remember(
+                                    request_id,
+                                    SyncOutcome::Ok {
+                                        response: Box::new(SyncResponse::Ok),
+                                    },
+                                )
+                                .await;
                         }
                         write_tagged(&mut writer, &tag, "OK", "CONTENT-PUT completed").await?;
                     }
@@ -441,197 +442,6 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= a ^ b;
     }
     difference == 0
-}
-
-async fn execute_cached(state: &ServerState, envelope: SyncRequestEnvelope) -> SyncOutcome {
-    if let Some(request_id) = envelope.request_id.as_deref() {
-        if let Some(outcome) = state.idempotency.lock().await.get(request_id).cloned() {
-            return outcome;
-        }
-    }
-    let request_id = envelope.request_id.clone();
-    let outcome = execute(state, envelope.request).await;
-    if let (Some(request_id), SyncOutcome::Ok { .. }) = (request_id, &outcome) {
-        remember(state, request_id, outcome.clone()).await;
-    }
-    outcome
-}
-
-async fn remember(state: &ServerState, request_id: String, outcome: SyncOutcome) {
-    let mut cache = state.idempotency.lock().await;
-    if cache.len() >= MAX_IDEMPOTENCY_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(request_id, outcome);
-}
-
-async fn execute(state: &ServerState, request: SyncRequest) -> SyncOutcome {
-    match execute_request(state, request).await {
-        Ok(response) => SyncOutcome::Ok {
-            response: Box::new(response),
-        },
-        Err(error) => SyncOutcome::Error {
-            kind: SyncErrorKind::from(&error),
-            message: error.to_string(),
-        },
-    }
-}
-
-async fn execute_request(state: &ServerState, request: SyncRequest) -> Result<SyncResponse> {
-    let service = &state.service;
-    match request {
-        SyncRequest::Version => Ok(SyncResponse::Version {
-            version: SYNC_VERSION,
-            capability: SYNC_CAPABILITY.to_string(),
-        }),
-        SyncRequest::Accounts => Ok(SyncResponse::Accounts {
-            accounts: service
-                .list_accounts()
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        }),
-        SyncRequest::Mailboxes { account } => Ok(SyncResponse::Mailboxes {
-            mailboxes: service
-                .list_account_mailboxes(AccountId::new(account))
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        }),
-        SyncRequest::MailboxUpsert { account, mailbox } => Ok(SyncResponse::Mailbox {
-            mailbox: service
-                .upsert_mailbox(AccountId::new(account), &(*mailbox).into_remote())
-                .await?
-                .into(),
-        }),
-        SyncRequest::SyncStart { mailbox } => {
-            service
-                .mark_mailbox_sync_started(MailboxId::new(mailbox))
-                .await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::SyncComplete {
-            mailbox,
-            uidnext,
-            highest_modseq,
-        } => {
-            service
-                .mark_mailbox_sync_completed(MailboxId::new(mailbox), uidnext, highest_modseq)
-                .await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::SyncFail { mailbox, error } => {
-            service
-                .mark_mailbox_sync_failed(MailboxId::new(mailbox), &error)
-                .await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::Cursor { mailbox } => Ok(SyncResponse::Cursor {
-            checkpoint: service
-                .load_mailbox_checkpoint(MailboxId::new(mailbox))
-                .await?
-                .into(),
-        }),
-        SyncRequest::CursorSet {
-            mailbox,
-            cursor,
-            status,
-            error,
-        } => {
-            service
-                .save_mailbox_cursor(
-                    MailboxId::new(mailbox),
-                    cursor.into(),
-                    status.as_deref().unwrap_or("idle"),
-                    error.as_deref(),
-                )
-                .await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::CursorReset { mailbox } => {
-            service
-                .reset_mailbox_cursor(MailboxId::new(mailbox))
-                .await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::MessageUpsert { mailbox, message } => {
-            let mailbox = service.find_mailbox(MailboxId::new(mailbox)).await?;
-            Ok(SyncResponse::Message {
-                message: service
-                    .upsert_message_metadata(&mailbox, &(*message).into_remote()?)
-                    .await?
-                    .into(),
-            })
-        }
-        SyncRequest::MessageDelete {
-            mailbox,
-            uidvalidity,
-            uid,
-        } => {
-            let mailbox = service.find_mailbox(MailboxId::new(mailbox)).await?;
-            Ok(SyncResponse::Deleted {
-                message: service
-                    .delete_message_by_uid(&mailbox, uidvalidity, uid)
-                    .await?
-                    .map(Into::into),
-            })
-        }
-        SyncRequest::FlagsApply {
-            mailbox,
-            uidvalidity,
-            uid,
-            flags,
-        } => {
-            let mailbox = service.find_mailbox(MailboxId::new(mailbox)).await?;
-            Ok(SyncResponse::FlagsApplied {
-                changed: service
-                    .apply_remote_flags(&mailbox, uidvalidity, uid, &flags)
-                    .await?,
-            })
-        }
-        SyncRequest::BodyPending { account } => Ok(SyncResponse::BodyPending {
-            downloads: service
-                .pending_body_downloads(AccountId::new(account))
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        }),
-        SyncRequest::BodyComplete { id } => {
-            service.complete_body_download(id).await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::BodyFail { id, error } => {
-            service.fail_body_download(id, &error).await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::OpsPending { account } => Ok(SyncResponse::Operations {
-            operations: service
-                .pending_mailbox_operations(AccountId::new(account))
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        }),
-        SyncRequest::OpsComplete { id } => {
-            service.complete_mailbox_operation(id).await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::OpsRetry { id, error } => {
-            service.retry_mailbox_operation(id, &error).await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::OpsConflict { id, error } => {
-            service.conflict_mailbox_operation(id, &error).await?;
-            Ok(SyncResponse::Ok)
-        }
-        SyncRequest::OpsFail { id, error } => {
-            service.fail_mailbox_operation(id, &error).await?;
-            Ok(SyncResponse::Ok)
-        }
-    }
 }
 
 async fn write_outcome<W: AsyncWriteExt + Unpin>(

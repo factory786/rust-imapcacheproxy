@@ -34,10 +34,10 @@ of an upstream mailbox remain unsupported and must be performed upstream.
 
 The M1-service contract is transport-neutral. The current implementation is an
 in-process typed Rust API plus a dedicated internal IMAP synchronization
-listener (G99). Adapters for a dedicated internal RPC or Unix socket and a
-durable event log or outbox are documented and planned; they are not implemented
-yet. Each adapter is built on the G98 contract and requires an external
-synchronizer that owns upstream connections and scheduling.
+listener (G99), a dedicated Unix-domain RPC adapter (G100), and a durable
+per-mailbox event log (G101). Each adapter is built on the G98 contract and
+requires an external synchronizer that owns upstream connections and
+scheduling.
 
 | Capability | Status |
 |---|---|
@@ -54,7 +54,8 @@ synchronizer that owns upstream connections and scheduling.
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
-| Internal synchronization adapter | ✅ Implemented (loopback-only, token-authenticated `X-IMAPCACHE-SYNC` listener with versioning, batch requests, streaming content, and idempotency keys) |
+| Internal synchronization adapters | ✅ Implemented (loopback-only, token-authenticated `X-IMAPCACHE-SYNC` listener and Unix-domain RPC socket with versioning, batch requests, streaming content, idempotency keys, timeouts, and shared contract execution) |
+| Durable event log | ✅ Implemented (per-mailbox ordered events, at-least-once reads, in-order acknowledgement, duplicate suppression, checkpoints, and replay) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, local-only CREATE/APPEND/DELETE/RENAME, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; upstream APPEND/DELETE/RENAME and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
@@ -183,6 +184,9 @@ cargo run -- --accounts-file accounts.toml
 | `--sync-listen` | disabled | Dedicated internal synchronization listener address; must be loopback |
 | `--sync-token` | `IMAPCACHEPROXY_SYNC_TOKEN` | Token for the internal synchronization listener |
 | `--sync-max-literal-bytes` | `67108864` | Largest literal accepted by the internal synchronization listener |
+| `--rpc-socket` | disabled | Unix-domain socket for the internal RPC adapter |
+| `--rpc-token` | `IMAPCACHEPROXY_RPC_TOKEN` | Token for the internal RPC adapter |
+| `--rpc-max-frame-bytes` | `67108864` | Largest frame accepted by the internal RPC adapter |
 
 TOML is the selected configuration file format. The current file schema covers
 upstream accounts; other settings remain CLI flags. See `REQUIREMENTS.md` §4.3.
@@ -270,6 +274,45 @@ never enqueue outbound client operations. Mutations accept an optional
 `request_id` so retries are idempotent. See `DESIGN.md` for the protocol
 boundary and `GOALS.md` G99 for implementation evidence.
 
+### Internal RPC listener
+
+The G100 adapter exposes the same contract over a Unix-domain socket with
+length-prefixed JSON control frames and binary content frames. It is disabled
+by default, requires its own token, and creates the socket with mode `0600`:
+
+```sh
+export IMAPCACHEPROXY_RPC_TOKEN='separate-rpc-token'
+cargo run -- --accounts-file accounts.toml \
+  --rpc-socket /run/imapcacheproxy/rpc.sock
+```
+
+The first frame is a version-and-token handshake. Subsequent frames are
+`request`, `batch`, `content-put`, `content-get`, or `ping` calls. Responses use
+the shared `SyncOutcome` and `SyncErrorKind` types. Content is carried in a
+binary frame after a declared length. The adapter applies per-request timeouts,
+enforces a maximum frame size, and aborts active connections on shutdown. It is
+only available on Unix platforms.
+
+### Durable event log
+
+The G101 adapter is a durable remote-state log inside the metadata database.
+Events are ordered per mailbox, read without advancing the consumer
+checkpoint, and acknowledged in order:
+
+- `event-append` records a remote-state event and assigns the next mailbox
+  sequence.
+- `events-read` returns events after the consumer checkpoint or an explicit
+  sequence. Reading does not acknowledge.
+- `event-ack` advances the checkpoint. Re-acknowledging the same event is a
+  no-op; acknowledging a later event first returns a conflict.
+- `event-checkpoint-reset` deletes the consumer checkpoint so the log can be
+  replayed.
+
+The log stores event metadata and a JSON payload, not message content. Remote
+events are recorded through the M1-service and never enqueue client operations.
+The external synchronizer owns event production and consumption decisions; the
+service owns ordering, durability, checkpoints, and replay state.
+
 ## Backup and restore
 
 The authoritative state is the metadata database (`--database-path`), the
@@ -312,6 +355,12 @@ as unavailable until their content is downloaded again.
   loopback, and requires `IMAPCACHEPROXY_SYNC_TOKEN` or `--sync-token`. Its token
   is distinct from client passwords, compared in constant time, and redacted
   from debug output.
+- The internal RPC adapter uses a Unix-domain socket with mode `0600`, a
+  separate `IMAPCACHEPROXY_RPC_TOKEN`, and the same loopback-only control-plane
+  assumptions. It is not a network listener.
+- The durable event log stores remote-state metadata only. Message content
+  remains in the message store and is fetched through the existing content
+  operations.
 - Message content is stored under `--storage-path` and written atomically
   (temporary file, flush, rename) so interrupted downloads are not published as
   complete messages.
@@ -326,10 +375,15 @@ src/
 ├── config/
 │   ├── mod.rs
 │   └── settings.rs      # Configuration, defaults, and validation
+├── database/
+│   ├── events.rs        # Durable per-mailbox event log and checkpoints
+│   └── migrations/      # Schema, including sync_events and checkpoints
 ├── internal/
 │   ├── mod.rs
 │   ├── protocol.rs      # Owned synchronization request/response DTOs
-│   └── imap_sync.rs     # Internal X-IMAPCACHE-SYNC listener
+│   ├── contract.rs      # Shared contract execution and idempotency
+│   ├── imap_sync.rs     # Internal X-IMAPCACHE-SYNC listener
+│   └── rpc.rs           # Internal Unix-domain RPC adapter
 ├── mailbox/
 │   ├── mod.rs
 │   ├── model.rs         # Account, mailbox, message, identity, availability

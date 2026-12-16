@@ -11,6 +11,8 @@ use imapcacheproxy::config::{
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
+#[cfg(unix)]
+use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
@@ -142,6 +144,18 @@ struct Cli {
     #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_SYNC_MAX_LITERAL_BYTES)]
     sync_max_literal_bytes: u64,
 
+    /// Unix-domain socket for the internal RPC adapter. Disabled by default.
+    #[arg(long)]
+    rpc_socket: Option<PathBuf>,
+
+    /// Token for the internal RPC adapter. Falls back to IMAPCACHEPROXY_RPC_TOKEN.
+    #[arg(long)]
+    rpc_token: Option<String>,
+
+    /// Largest frame accepted by the internal RPC adapter.
+    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_RPC_MAX_FRAME_BYTES)]
+    rpc_max_frame_bytes: u64,
+
     /// Print a health report for the database and storage, then exit.
     #[arg(long)]
     health: bool,
@@ -182,6 +196,11 @@ impl Cli {
             .or_else(|| std::env::var("IMAPCACHEPROXY_SYNC_TOKEN").ok())
             .map(SyncToken::new)
             .transpose()?;
+        let rpc_token = self
+            .rpc_token
+            .or_else(|| std::env::var("IMAPCACHEPROXY_RPC_TOKEN").ok())
+            .map(SyncToken::new)
+            .transpose()?;
 
         Ok(Config {
             local_addr: self.local_addr,
@@ -201,6 +220,9 @@ impl Cli {
             sync_listen: self.sync_listen,
             sync_token,
             sync_max_literal_bytes: self.sync_max_literal_bytes,
+            rpc_socket: self.rpc_socket,
+            rpc_token,
+            rpc_max_frame_bytes: self.rpc_max_frame_bytes,
         })
     }
 }
@@ -667,6 +689,39 @@ async fn main() -> Result<()> {
         );
         log::info!("internal synchronization listener: {}", server.local_addr);
     }
+    #[cfg(unix)]
+    let internal_rpc_server = if let Some(socket_path) = config.rpc_socket.clone() {
+        let token = config
+            .rpc_token
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("rpc socket requires an rpc token"))?;
+        Some(
+            bind_rpc(
+                RpcServerConfig {
+                    socket_path,
+                    token,
+                    max_frame_bytes: config.rpc_max_frame_bytes,
+                },
+                Arc::clone(&service),
+            )
+            .await
+            .context("failed to start internal RPC listener")?,
+        )
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    if let Some(server) = &internal_rpc_server {
+        println!(
+            "imapcacheproxy: internal RPC listener ready at {}",
+            server.socket_path.display()
+        );
+        log::info!("internal RPC listener: {}", server.socket_path.display());
+    }
+    #[cfg(not(unix))]
+    if config.rpc_socket.is_some() {
+        anyhow::bail!("internal RPC adapter is only supported on Unix");
+    }
     let backend = Arc::clone(&service);
     let sync_scheduler = start_sync_scheduler(Arc::clone(&service)).await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
@@ -722,6 +777,20 @@ async fn main() -> Result<()> {
             None => std::future::pending::<Result<()>>().await,
         }
     };
+    #[cfg(unix)]
+    let internal_rpc_wait = async {
+        match internal_rpc_server {
+            Some(server) => server.wait().await.map_err(anyhow::Error::from),
+            None => std::future::pending::<Result<()>>().await,
+        }
+    };
+    #[cfg(unix)]
+    tokio::select! {
+        result = server.wait_for_shutdown() => result?,
+        result = internal_wait => result?,
+        result = internal_rpc_wait => result?,
+    }
+    #[cfg(not(unix))]
     tokio::select! {
         result = server.wait_for_shutdown() => result?,
         result = internal_wait => result?,

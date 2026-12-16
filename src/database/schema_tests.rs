@@ -139,6 +139,8 @@ async fn core_schema_tables_exist() {
         "messages",
         "sync_state",
         "pending_operations",
+        "sync_events",
+        "sync_event_checkpoints",
     ] {
         assert!(manager.has_table(table).await.unwrap(), "missing {table}");
     }

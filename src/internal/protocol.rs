@@ -77,6 +77,28 @@ pub enum SyncRequest {
         uid: u32,
         flags: Flags,
     },
+    EventsRead {
+        consumer: String,
+        mailbox: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_sequence: Option<u64>,
+        #[serde(default = "default_event_limit")]
+        limit: u32,
+    },
+    EventAck {
+        consumer: String,
+        event: i64,
+    },
+    EventCheckpointReset {
+        consumer: String,
+        mailbox: u64,
+    },
+    EventAppend {
+        account: u64,
+        mailbox: u64,
+        event_type: String,
+        payload: serde_json::Value,
+    },
     BodyPending {
         account: u64,
     },
@@ -134,6 +156,16 @@ pub enum SyncResponse {
     },
     FlagsApplied {
         changed: bool,
+    },
+    Events {
+        events: Vec<SyncEvent>,
+        checkpoint: u64,
+    },
+    EventAck {
+        sequence: u64,
+    },
+    Event {
+        event: SyncEvent,
     },
     BodyPending {
         downloads: Vec<SyncBodyDownload>,
@@ -410,6 +442,35 @@ impl From<MailboxSyncCheckpoint> for SyncCheckpoint {
             last_error: checkpoint.last_error,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncEvent {
+    pub id: i64,
+    pub account: u64,
+    pub mailbox: u64,
+    pub sequence: u64,
+    pub event_type: String,
+    pub payload: serde_json::Value,
+    pub created_at: i64,
+}
+
+impl From<crate::database::SyncEvent> for SyncEvent {
+    fn from(event: crate::database::SyncEvent) -> Self {
+        Self {
+            id: event.id,
+            account: event.account.get(),
+            mailbox: event.mailbox.get(),
+            sequence: event.sequence,
+            event_type: event.event_type,
+            payload: event.payload,
+            created_at: event.created_at,
+        }
+    }
+}
+
+fn default_event_limit() -> u32 {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
