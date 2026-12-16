@@ -1308,6 +1308,20 @@ Milestones and goals have a strict one-to-many relationship:
 - Adding a goal requires two edits in the same documentation commit: append the
   stable `G<n>` goal to `GOALS.md`, and assign it to exactly one milestone in
   this registry.
+- Editing a goal keeps its ID and updates its definition, acceptance criteria,
+  status, evidence, and milestone assignment if its scope changed.
+- Deleting or retiring a goal is allowed when the goal is duplicate, erroneous,
+  or explicitly cancelled. Prefer `⏸️ Deferred` or `⛔ Blocked` when evidence
+  exists. Record the removed ID, date, and reason in the milestone decision log.
+  Never reuse the ID.
+- Adding a milestone uses the next unused number and appends it to the registry
+  order unless the operator explicitly approves inserting it earlier.
+- Removing a milestone requires moving or explicitly deferring every required
+  goal first. Record where each goal went and why the milestone was removed.
+- Moving a goal across milestones updates its single registry assignment,
+  preserves its status and evidence, and records the reason.
+- After any structural change, re-read this registry and act according to the
+  amended documentation.
 
 Document ownership:
 

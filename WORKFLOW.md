@@ -50,7 +50,7 @@ planning questions.
    - send the complete M3 question batch and stop;
    - receive operator answers or an explicit delegation; and
    - write the answers into the milestone decision log in
-     `IMPLEMENTATION_PLAN.md` §16.1.
+     `IMPLEMENTATION_PLAN.md` §16.2.
 4. **No material questions is still a checkpoint.** If the agent believes no
    material questions remain, it MUST send a kickoff message that states the
    selected milestone, exit condition, scope, recommended decisions, and that
@@ -84,6 +84,50 @@ planning questions.
     advance to the next milestone while an earlier non-deferred milestone has a
     `🟡` or `⬜` goal. Finish the partial goal first, or stop and ask whether to
     defer it.
+
+### Goal and milestone restructuring during implementation
+
+Documentation is not frozen while code is being written. If implementation
+reveals that goals or milestones are missing, mis-scoped, duplicated, obsolete,
+or assigned to the wrong milestone, the agent MUST amend the authoritative
+documents before continuing, then act according to the amended documents.
+
+This authority is part of goal implementation. It is not a separate mode and
+applies in Interactive, Bulk Goal Stack, Milestone, and Bulk Milestone Stack
+modes.
+
+Allowed changes:
+
+| Change | Required documentation |
+|---|---|
+| Add a goal | Append the next unused stable `G<n>` ID in `GOALS.md`; assign it to exactly one milestone in `IMPLEMENTATION_PLAN.md` §16.1. |
+| Edit a goal | Keep the same ID; update its description, acceptance criteria, status, and evidence in `GOALS.md`; update the milestone mapping if scope changed. |
+| Delete or retire a goal | Prefer `⏸️ Deferred` or `⛔ Blocked` when evidence exists. If the goal is truly duplicate or erroneous, remove it and record the removed ID, date, and reason in the milestone decision log. Never reuse the ID. |
+| Add a milestone | Use the next unused milestone number; add its scope, exit condition, required goal IDs, and registry row. Append it to the execution order unless the operator explicitly approves inserting it earlier. |
+| Remove a milestone | Move or explicitly defer every required goal first. Record where each goal went and why the milestone was removed. Never delete goals silently. |
+| Move a goal across milestones | Update the goal's single registry assignment, preserve its status and evidence, and record the reason. A goal must not remain in two milestones. |
+
+Rules:
+
+1. `GOALS.md` owns goal definitions, status, and evidence.
+   `IMPLEMENTATION_PLAN.md` §16 owns milestone order, scope, exit conditions,
+   and the goal-to-milestone mapping.
+2. Keep existing goal and milestone IDs stable. Do not renumber or reuse them.
+3. A required goal belongs to exactly one milestone. Unassigned goals are
+   backlog and cannot be selected by a bulk run.
+4. A `🟡 Partial` required goal keeps its milestone incomplete unless the
+   operator explicitly defers it.
+5. Mechanical consistency fixes may proceed without a new approval, but must be
+   recorded. Changing the selected milestone's scope or order, deleting an
+   implemented goal, or deferring a required goal requires explicit operator
+   approval.
+6. Update every affected document, not only `GOALS.md` and
+   `IMPLEMENTATION_PLAN.md`. This includes `REQUIREMENTS.md`, `DESIGN.md`,
+   `README.md`, and `CHANGELOG.md` when behavior, architecture, or usage changes.
+7. Record structural changes in the milestone decision log in
+   `IMPLEMENTATION_PLAN.md` §16.2.
+8. Re-read the amended registry before creating a branch. Branch and goal
+   selection MUST use the amended documentation, not the pre-amendment plan.
 
 ### Selecting a mode
 
@@ -275,6 +319,9 @@ agreement.
 - [ ] Implementation and tests complete.
 - [ ] `cargo fmt --check`, `cargo check`, `cargo clippy`, and `cargo test` pass.
 - [ ] `GOALS.md` status and implementation details updated.
+- [ ] Goal and milestone structure reconciled in `GOALS.md` and
+      `IMPLEMENTATION_PLAN.md` §16 if the work required adding, editing,
+      deleting, moving, or reassigning goals or milestones.
 - [ ] Branch committed and pushed.
 - [ ] Merged into `agent/master` if authorized, otherwise handed off to the user.
 
@@ -446,6 +493,8 @@ At the end of the run, report:
 - [ ] Implementation and tests complete.
 - [ ] Full validation suite passes.
 - [ ] `GOALS.md` and affected docs updated.
+- [ ] Goal and milestone structure reconciled; structural changes recorded in
+      `IMPLEMENTATION_PLAN.md` §16.2 before the branch.
 - [ ] Commit references the goal ID.
 - [ ] Branch merged into `agent/master` and pushed.
 - [ ] Post-merge build and tests verified.
@@ -543,7 +592,7 @@ If no material questions remain, send the same structure with
 
 Do not begin implementation until the operator answers, or explicitly delegates
 a decision to the agent. Record the answers in the milestone decision log in
-`IMPLEMENTATION_PLAN.md` §16.1 before creating implementation branches. Do not
+`IMPLEMENTATION_PLAN.md` §16.2 before creating implementation branches. Do not
 reuse answers from a previous milestone when scope, risks, or requirements
 differ.
 
@@ -596,8 +645,10 @@ At the end of the run, report:
 - [ ] All material questions asked with recommended answers.
 - [ ] Implementation stopped until the operator answered or explicitly
       delegated the decisions.
-- [ ] Operator answers recorded in `IMPLEMENTATION_PLAN.md` §16.1 before any
+- [ ] Operator answers recorded in `IMPLEMENTATION_PLAN.md` §16.2 before any
       branch was created.
+- [ ] Goal and milestone structure reconciled in `GOALS.md` and
+      `IMPLEMENTATION_PLAN.md` §16.1 if scope changed.
 - [ ] One milestone in scope.
 - [ ] Goals implemented through Bulk Goal Stack Mode, one goal per branch and
       commit.
@@ -641,7 +692,7 @@ For each milestone:
    If there are no material questions, send the no-questions checkpoint and
    request authorization.
 4. **Record.** Write the operator answers or explicit delegation into
-   `IMPLEMENTATION_PLAN.md` §16.1. Do not create a branch before this record
+   `IMPLEMENTATION_PLAN.md` §16.2. Do not create a branch before this record
    exists.
 5. **Execute one goal.** Run Bulk Goal Stack Mode B1–B7 for exactly one goal.
    Create one branch and one commit for that goal.
@@ -687,8 +738,10 @@ At the end of the run, report:
 - [ ] Milestones processed in `IMPLEMENTATION_PLAN.md` §16 order, skipping only
       milestones marked Deferred.
 - [ ] Each milestone started with the M3 question batch and a hard stop.
-- [ ] Each milestone has a decision record in `IMPLEMENTATION_PLAN.md` §16.1
+- [ ] Each milestone has a decision record in `IMPLEMENTATION_PLAN.md` §16.2
       before its first branch.
+- [ ] Goal and milestone structure reconciled whenever goals were added,
+      edited, deleted, moved, or reassigned.
 - [ ] No later milestone started while an earlier non-deferred milestone was
       incomplete.
 - [ ] One goal per branch and commit.

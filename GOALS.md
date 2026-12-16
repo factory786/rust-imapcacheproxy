@@ -2244,19 +2244,23 @@ When working on this project:
 
 1. Read all project documentation before starting.
 2. Read `GOALS.md` to identify the next incomplete goal.
-3. Select a coherent, achievable goal or a small group of dependent goals.
+3. Select one coherent, achievable goal per branch in bulk modes. Interactive
+   Mode may group a small set of closely dependent goals when that is clearer.
 4. Inspect the existing source tree before modifying it.
 5. Do not assume a goal is incomplete without checking the current implementation.
 6. Do not reimplement achieved functionality.
 7. Do not mark goals achieved without verification.
 8. Update goal status and evidence after completing work.
-9. Keep goal IDs stable.
-10. Append new goals rather than renumbering.
-11. Update `IMPLEMENTATION_PLAN.md` when technology decisions are made.
-12. Update `DESIGN.md` when architectural decisions change.
-13. Update `REQUIREMENTS.md` when functional requirements change.
-14. Do not silently change the project's architectural direction.
-15. Work incrementally and run relevant tests after each meaningful change.
+9. Keep goal IDs and milestone numbers stable.
+10. Append new goals rather than renumbering or reusing IDs.
+11. Update `GOALS.md` and `IMPLEMENTATION_PLAN.md` §16 when goals or milestones
+    must be added, edited, deleted, retired, moved, or reassigned, then act
+    according to the amended documents.
+12. Update `IMPLEMENTATION_PLAN.md` when technology decisions are made.
+13. Update `DESIGN.md` when architectural decisions change.
+14. Update `REQUIREMENTS.md` when functional requirements change.
+15. Do not silently change the project's architectural direction.
+16. Work incrementally and run relevant tests after each meaningful change.
 
 ## Priority rule
 

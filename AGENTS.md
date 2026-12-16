@@ -94,6 +94,12 @@ Do not duplicate the same detailed information unnecessarily across multiple doc
 
 When a design decision changes, update every document whose statements are affected.
 
+Goal and milestone structure is part of the project documentation. During
+implementation, if the work requires adding, editing, deleting, moving, or
+reassigning goals or milestones, amend `GOALS.md`, `IMPLEMENTATION_PLAN.md` §16,
+and every affected document before continuing. Then act according to the
+amended documents. Follow the structural-change rules in `WORKFLOW.md`.
+
 ## 2.3 Existing decisions take precedence over speculation
 
 Do not reopen settled decisions without a concrete technical reason.
@@ -947,6 +953,33 @@ Use the established `GOALS.md` entry format, including a separate implementation
 Do not leave documentation claiming functionality that the implementation does not deliver.
 
 When implementation reveals that the original design is unsuitable, stop and reconcile the design and implementation plan before continuing with a materially different architecture.
+
+## 15.4 Goal and milestone structure
+
+Goal and milestone structure is maintained during implementation, not only
+during initial planning. The agent may add, edit, delete, retire, move, or
+reassign goals and milestones when required to keep the documented plan
+accurate, subject to these rules:
+
+1. Goal IDs and milestone numbers are stable. Do not renumber or reuse them.
+2. Every required goal belongs to exactly one milestone in
+   `IMPLEMENTATION_PLAN.md` §16.1.
+3. A `🟡 Partial` required goal keeps its milestone incomplete unless the
+   operator explicitly defers it.
+4. A goal that is not assigned to a milestone is backlog and cannot be selected
+   by a bulk run.
+5. Prefer deferring or blocking an implemented goal over deleting its evidence.
+   If a goal is duplicate or erroneous and must be removed, record the removed
+   ID, date, and reason in the milestone decision log.
+6. Removing a milestone requires moving or explicitly deferring all its goals
+   first.
+7. Structural changes that alter the selected milestone's scope or order,
+   delete an implemented goal, or defer a required goal require explicit
+   operator approval. Mechanical consistency fixes may proceed when recorded.
+8. Update `REQUIREMENTS.md`, `DESIGN.md`, `README.md`, and `CHANGELOG.md` when
+   the structural change affects behavior, architecture, or usage.
+9. Re-read the amended registry before creating a branch. Branch and goal
+   selection must use the amended documentation.
 
 # 16. Agent Handoff and Continuity
 
