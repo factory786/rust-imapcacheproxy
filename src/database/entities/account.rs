@@ -13,6 +13,8 @@ pub struct Model {
     pub tls_mode: String,
     pub tls_server_name: Option<String>,
     pub allow_plaintext: bool,
+    pub connection_limit: i32,
+    pub backoff_seconds: i64,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,

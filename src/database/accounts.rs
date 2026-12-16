@@ -26,6 +26,8 @@ impl Database {
                 active.tls_mode = Set(config.upstream.security.as_str().to_string());
                 active.tls_server_name = Set(config.tls_server_name.clone());
                 active.allow_plaintext = Set(config.allow_plaintext);
+                active.connection_limit = Set(i32::from(config.connection_limit));
+                active.backoff_seconds = Set(config.backoff.as_secs() as i64);
                 active.updated_at = Set(now_epoch());
                 active.update(self.connection()).await.map_err(db_error)?
             } else {
@@ -38,6 +40,8 @@ impl Database {
                     tls_mode: Set(config.upstream.security.as_str().to_string()),
                     tls_server_name: Set(config.tls_server_name.clone()),
                     allow_plaintext: Set(config.allow_plaintext),
+                    connection_limit: Set(i32::from(config.connection_limit)),
+                    backoff_seconds: Set(config.backoff.as_secs() as i64),
                     status: Set("unknown".to_string()),
                     created_at: Set(now_epoch()),
                     updated_at: Set(now_epoch()),
@@ -110,6 +114,15 @@ fn account_from_model(model: account::Model) -> Result<Account> {
             allow_plaintext: model.allow_plaintext,
         },
         status: parse_account_status(&model.status),
+        connection_limit: u16::try_from(model.connection_limit).map_err(|_| {
+            Error::Database(format!(
+                "invalid account connection limit {}",
+                model.connection_limit
+            ))
+        })?,
+        backoff: std::time::Duration::from_secs(u64::try_from(model.backoff_seconds).map_err(
+            |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
+        )?),
     })
 }
 
@@ -220,6 +233,32 @@ mod tests {
         let work = rows.iter().find(|row| row.local_name == "work").unwrap();
         assert_eq!(work.upstream_host, "imap.new.example");
         assert_eq!(work.status, "unknown");
+        assert_eq!(work.connection_limit, 1);
+        assert_eq!(work.backoff_seconds, 30);
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_settings_and_status_are_persisted() {
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let mut config = account("work", "imap.work.example");
+        config.connection_limit = 3;
+        config.backoff = std::time::Duration::from_secs(45);
+        let stored = database.sync_accounts(&[config]).await.unwrap();
+        let account_id = AccountId::new(stored[0].id as u64);
+
+        let loaded = database.find_account(account_id).await.unwrap();
+        assert_eq!(loaded.connection_limit, 3);
+        assert_eq!(loaded.backoff, std::time::Duration::from_secs(45));
+        assert_eq!(loaded.status, AccountStatus::Unknown);
+
+        database
+            .set_account_status(account_id, AccountStatus::AuthenticationFailed)
+            .await
+            .unwrap();
+        let loaded = database.find_account(account_id).await.unwrap();
+        assert_eq!(loaded.status, AccountStatus::AuthenticationFailed);
         database.close().await.unwrap();
     }
 }

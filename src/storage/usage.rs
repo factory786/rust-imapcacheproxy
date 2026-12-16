@@ -158,6 +158,8 @@ mod tests {
             tls_mode: Set("implicit".to_string()),
             tls_server_name: Set(None),
             allow_plaintext: Set(false),
+            connection_limit: Set(1),
+            backoff_seconds: Set(30),
             status: Set("unknown".to_string()),
             created_at: Set(0),
             updated_at: Set(0),

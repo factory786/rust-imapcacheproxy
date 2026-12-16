@@ -39,6 +39,7 @@ pub async fn run_scheduler<F, Fut, E>(
                     report.content_downloads_scheduled
                 ),
                 Err(error) => {
+                    scheduler.record_failure(job.account, epoch_seconds());
                     log::warn!("synchronization of account {} failed: {error}", job.account)
                 }
             }
@@ -78,7 +79,7 @@ mod tests {
             full_reconciliation_interval: Duration::from_secs(3600),
             idle_timeout: Duration::from_secs(60),
         }));
-        scheduler.register_account(AccountId::new(1), epoch_seconds());
+        scheduler.register_account_with_backoff(AccountId::new(1), epoch_seconds(), 0);
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&attempts);

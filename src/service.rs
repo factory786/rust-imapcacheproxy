@@ -10,8 +10,9 @@ use crate::database::{
 };
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    local_mailbox_name, split_local_mailbox_name, Account, AccountId, FlagUpdate, FlagUpdateMode,
-    Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery, SearchResult,
+    local_mailbox_name, split_local_mailbox_name, Account, AccountId, AccountStatus, FlagUpdate,
+    FlagUpdateMode, Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery,
+    SearchResult,
 };
 use crate::message_parse::parse_message_metadata;
 use crate::storage::{
@@ -97,6 +98,10 @@ impl MailboxService {
 
     pub async fn find_account(&self, id: AccountId) -> Result<Account> {
         self.database.find_account(id).await
+    }
+
+    pub async fn set_account_status(&self, id: AccountId, status: AccountStatus) -> Result<()> {
+        self.database.set_account_status(id, status).await
     }
 
     // ----- Mailbox queries ---------------------------------------------

@@ -9,6 +9,7 @@ pub mod connection;
 pub mod credentials;
 pub mod discovery;
 pub mod fetch;
+pub mod limiter;
 pub mod retry;
 pub mod scheduler;
 pub mod sync;
@@ -29,12 +30,14 @@ pub use fetch::{
     get_or_fetch_message_content_coordinated, load_cached_content, process_pending_body_downloads,
     BodyDownloadReport, ContentFetchCoordinator, FetchReport, RetrievedContent,
 };
+pub use limiter::ConnectionLimiter;
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use sync::{
-    sync_account, sync_account_on_idle, sync_configured_accounts, AccountSyncContext,
-    AccountSyncOutcome, AccountSyncReport, CachePolicy, DEFAULT_BODY_DOWNLOAD_WINDOW,
-    DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
+    sync_account, sync_account_on_idle, sync_configured_accounts,
+    sync_configured_accounts_with_limiter, AccountSyncContext, AccountSyncOutcome,
+    AccountSyncReport, CachePolicy, DEFAULT_BODY_DOWNLOAD_WINDOW, DEFAULT_CONNECTION_TIMEOUT,
+    DEFAULT_METADATA_BATCH_SIZE,
 };
 pub use tls::TlsConnectorFactory;
 

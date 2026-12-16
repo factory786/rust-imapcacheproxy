@@ -136,6 +136,10 @@ pub struct Account {
     pub auth: AuthReference,
     pub tls: TlsConfig,
     pub status: AccountStatus,
+    /// Maximum concurrent upstream connections for this account.
+    pub connection_limit: u16,
+    /// Initial retry delay after a failed synchronization attempt.
+    pub backoff: std::time::Duration,
 }
 
 impl Account {
@@ -157,6 +161,8 @@ impl Account {
             auth,
             tls,
             status: AccountStatus::Unknown,
+            connection_limit: 1,
+            backoff: std::time::Duration::from_secs(30),
         };
         account.validate()?;
         Ok(account)
@@ -186,6 +192,16 @@ impl Account {
         if self.username.trim().is_empty() {
             return Err(Error::InvalidData(
                 "upstream username must not be empty".to_string(),
+            ));
+        }
+        if self.connection_limit == 0 {
+            return Err(Error::InvalidData(
+                "account connection limit must be greater than zero".to_string(),
+            ));
+        }
+        if self.backoff.is_zero() {
+            return Err(Error::InvalidData(
+                "account backoff must be greater than zero".to_string(),
             ));
         }
         self.tls.validate()

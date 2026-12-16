@@ -62,6 +62,7 @@ impl Default for SchedulerConfig {
 struct AccountSchedule {
     next_poll: i64,
     next_full: i64,
+    backoff_seconds: u64,
 }
 
 #[derive(Default)]
@@ -91,6 +92,16 @@ impl SyncScheduler {
 
     /// Register an account and queue its initial synchronization.
     pub fn register_account(&self, account: AccountId, now: i64) -> bool {
+        self.register_account_with_backoff(account, now, 30)
+    }
+
+    /// Register an account with its configured failure backoff.
+    pub fn register_account_with_backoff(
+        &self,
+        account: AccountId,
+        now: i64,
+        backoff_seconds: u64,
+    ) -> bool {
         {
             let mut state = self.lock();
             if state.schedules.contains_key(&account) {
@@ -101,10 +112,21 @@ impl SyncScheduler {
                 AccountSchedule {
                     next_poll: now + self.config.polling_interval.as_secs() as i64,
                     next_full: now + self.config.full_reconciliation_interval.as_secs() as i64,
+                    backoff_seconds,
                 },
             );
         }
         self.enqueue(account, SyncJobKind::Initial, now)
+    }
+
+    /// Delay the next poll after a failed synchronization attempt.
+    pub fn record_failure(&self, account: AccountId, now: i64) -> bool {
+        let mut state = self.lock();
+        let Some(schedule) = state.schedules.get_mut(&account) else {
+            return false;
+        };
+        schedule.next_poll = now.saturating_add(schedule.backoff_seconds as i64);
+        true
     }
 
     /// Queue a job once. Active and queued duplicates are rejected.
@@ -145,6 +167,7 @@ impl SyncScheduler {
                             next_poll: now + self.config.polling_interval.as_secs() as i64,
                             next_full: now
                                 + self.config.full_reconciliation_interval.as_secs() as i64,
+                            backoff_seconds: schedule.backoff_seconds,
                         },
                     );
                     due.push((account, SyncJobKind::FullReconciliation));
@@ -154,6 +177,7 @@ impl SyncScheduler {
                         AccountSchedule {
                             next_poll: now + self.config.polling_interval.as_secs() as i64,
                             next_full: schedule.next_full,
+                            backoff_seconds: schedule.backoff_seconds,
                         },
                     );
                     due.push((account, SyncJobKind::Incremental));
@@ -235,6 +259,18 @@ mod tests {
         assert_eq!(job.kind, SyncJobKind::Initial);
         assert!(scheduler.complete(&job));
         assert!(scheduler.next_job().is_none());
+    }
+
+    #[test]
+    fn failed_accounts_use_configured_backoff() {
+        let scheduler = SyncScheduler::new(SchedulerConfig::default());
+        let account = AccountId::new(1);
+        scheduler.register_account_with_backoff(account, 0, 120);
+        let job = scheduler.next_job().unwrap();
+        assert!(scheduler.complete(&job));
+        assert!(scheduler.record_failure(account, 10));
+        assert!(scheduler.enqueue_due(129).is_empty());
+        assert_eq!(scheduler.enqueue_due(130).len(), 1);
     }
 
     #[test]
