@@ -9,6 +9,7 @@ pub mod config;
 pub mod database;
 pub mod error;
 pub mod mailbox;
+mod message_parse;
 pub mod server;
 pub mod service;
 pub mod storage;

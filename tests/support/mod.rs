@@ -319,8 +319,40 @@ impl TestClient {
         self.read_until(tag).await
     }
 
+    pub async fn command_with_literal(
+        &mut self,
+        tag: &str,
+        command: &str,
+        content: &[u8],
+    ) -> String {
+        self.writer.write_all(command.as_bytes()).await.unwrap();
+        self.writer.write_all(b"\r\n").await.unwrap();
+        self.writer.flush().await.unwrap();
+        let mut output = String::new();
+        loop {
+            let line = self.line().await;
+            output.push_str(&line);
+            if line.starts_with("+ ") {
+                break;
+            }
+            if line.starts_with(&format!("{tag} ")) {
+                return output;
+            }
+        }
+        self.writer.write_all(content).await.unwrap();
+        self.writer.write_all(b"\r\n").await.unwrap();
+        self.writer.flush().await.unwrap();
+        self.read_until_into(tag, &mut output).await;
+        output
+    }
+
     pub async fn read_until(&mut self, tag: &str) -> String {
         let mut output = String::new();
+        self.read_until_into(tag, &mut output).await;
+        output
+    }
+
+    async fn read_until_into(&mut self, tag: &str, output: &mut String) {
         loop {
             let line = self.line().await;
             output.push_str(&line);
@@ -333,7 +365,6 @@ impl TestClient {
                 break;
             }
         }
-        output
     }
 }
 

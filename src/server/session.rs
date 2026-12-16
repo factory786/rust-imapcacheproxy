@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
@@ -110,7 +110,18 @@ impl Session {
         reader: &mut BufReader<OwnedReadHalf>,
         writer: &mut BufWriter<OwnedWriteHalf>,
     ) -> Result<Action> {
-        let command = match parse(line) {
+        let literal = match parse_literal(line) {
+            Ok(literal) => literal,
+            Err(error) => {
+                write_line(writer, &format!("* BAD {error}")).await?;
+                return Ok(Action::Continue);
+            }
+        };
+        let command_line = literal
+            .as_ref()
+            .map(|literal| literal.prefix.as_str())
+            .unwrap_or(line);
+        let command = match parse(command_line) {
             Ok(command) => command,
             Err(error) => {
                 write_line(writer, &format!("* BAD {error}")).await?;
@@ -118,6 +129,41 @@ impl Session {
             }
         };
         let tag = command.tag.clone();
+        if let Some(literal) = literal {
+            if command.name != "APPEND" {
+                write_line(
+                    writer,
+                    &format!("{tag} BAD [UNSUPPORTED] literals are only supported for APPEND"),
+                )
+                .await?;
+                if literal.non_synchronizing {
+                    discard_literal(reader, literal.length).await?;
+                }
+                writer.flush().await?;
+                return Ok(Action::Continue);
+            }
+            if self.user.is_none() {
+                write_line(
+                    writer,
+                    &format!("{tag} BAD [AUTHENTICATIONFAILED] authenticate first"),
+                )
+                .await?;
+                if literal.non_synchronizing {
+                    discard_literal(reader, literal.length).await?;
+                }
+                writer.flush().await?;
+                return Ok(Action::Continue);
+            }
+            let Some(content) =
+                read_literal(reader, writer, &literal, self.max_fetch_bytes, &tag).await?
+            else {
+                writer.flush().await?;
+                return Ok(Action::Continue);
+            };
+            self.append(&command, &content, writer).await?;
+            writer.flush().await?;
+            return Ok(Action::Continue);
+        }
         match command.name.as_str() {
             "CAPABILITY" => {
                 write_line(writer, &format!("* CAPABILITY {CAPABILITIES}")).await?;
@@ -329,6 +375,73 @@ impl Session {
         write_line(
             writer,
             &format!("{} OK [{mode}] {} completed", command.tag, command.name),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn append(
+        &mut self,
+        command: &ParsedCommand,
+        content: &[u8],
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let Some(name) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD APPEND requires a mailbox", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        let (flags, internal_date) = match parse_append_args(&command.args[1..]) {
+            Ok(values) => values,
+            Err(error) => {
+                write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
+                return Ok(());
+            }
+        };
+        let message = match self
+            .backend
+            .append_local_message(self.accounts(), name, flags, internal_date, content)
+            .await
+        {
+            Ok(message) => message,
+            Err(Error::Unsupported(_)) => {
+                write_line(
+                    writer,
+                    &format!(
+                        "{} NO [CANNOT] APPEND to an upstream mailbox is not supported",
+                        command.tag
+                    ),
+                )
+                .await?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.scoped.mailbox.id == message.identity.mailbox())
+        {
+            let scoped = self
+                .selected
+                .as_ref()
+                .map(|snapshot| snapshot.scoped.clone())
+                .expect("selected snapshot was checked above");
+            let snapshot = self.backend.snapshot(scoped).await?;
+            write_line(writer, &format!("* {} EXISTS", snapshot.messages.len())).await?;
+            self.selected = Some(snapshot);
+        }
+        write_line(
+            writer,
+            &format!(
+                "{} OK [APPENDUID {} {}] APPEND completed",
+                command.tag,
+                message.identity.uidvalidity(),
+                message.identity.uid()
+            ),
         )
         .await?;
         Ok(())
@@ -1123,6 +1236,124 @@ async fn write_line(writer: &mut BufWriter<OwnedWriteHalf>, line: &str) -> Resul
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\r\n").await?;
     Ok(())
+}
+
+struct Literal {
+    length: u64,
+    non_synchronizing: bool,
+    prefix: String,
+}
+
+fn parse_literal(line: &str) -> std::result::Result<Option<Literal>, String> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let Some(start) = line.rfind('{') else {
+        return Ok(None);
+    };
+    let Some(value) = line[start..]
+        .strip_prefix('{')
+        .and_then(|value| value.strip_suffix('}'))
+    else {
+        return Err("malformed literal length".to_string());
+    };
+    let (digits, non_synchronizing) = match value.strip_suffix('+') {
+        Some(digits) => (digits, true),
+        None => (value, false),
+    };
+    if digits.is_empty() || !digits.chars().all(|character| character.is_ascii_digit()) {
+        return Err("malformed literal length".to_string());
+    }
+    let length = digits
+        .parse::<u64>()
+        .map_err(|_| "literal length is too large".to_string())?;
+    let prefix = line[..start].trim_end().to_string();
+    if prefix.is_empty() {
+        return Err("literal has no command".to_string());
+    }
+    Ok(Some(Literal {
+        length,
+        non_synchronizing,
+        prefix,
+    }))
+}
+
+async fn read_literal(
+    reader: &mut BufReader<OwnedReadHalf>,
+    writer: &mut BufWriter<OwnedWriteHalf>,
+    literal: &Literal,
+    limit: u64,
+    tag: &str,
+) -> Result<Option<Vec<u8>>> {
+    if literal.length > limit {
+        if literal.non_synchronizing {
+            discard_literal(reader, literal.length).await?;
+        }
+        write_line(
+            writer,
+            &format!("{tag} NO [LIMIT] literal exceeds the {limit} byte limit"),
+        )
+        .await?;
+        return Ok(None);
+    }
+    if !literal.non_synchronizing {
+        write_line(writer, "+ Ready for literal data").await?;
+        writer.flush().await?;
+    }
+    let length = usize::try_from(literal.length)
+        .map_err(|_| Error::InvalidData("literal length is too large".to_string()))?;
+    let mut content = vec![0u8; length];
+    reader.read_exact(&mut content).await?;
+    consume_literal_terminator(reader).await?;
+    Ok(Some(content))
+}
+
+async fn discard_literal(reader: &mut BufReader<OwnedReadHalf>, length: u64) -> Result<()> {
+    let mut remaining = length;
+    let mut buffer = [0u8; 8192];
+    while remaining > 0 {
+        let chunk = usize::try_from(remaining.min(buffer.len() as u64))
+            .map_err(|_| Error::InvalidData("literal length is too large".to_string()))?;
+        reader.read_exact(&mut buffer[..chunk]).await?;
+        remaining -= chunk as u64;
+    }
+    consume_literal_terminator(reader).await
+}
+
+async fn consume_literal_terminator(reader: &mut BufReader<OwnedReadHalf>) -> Result<()> {
+    let mut trailing = String::new();
+    reader.read_line(&mut trailing).await?;
+    if !trailing.is_empty() && trailing != "\r\n" && trailing != "\n" {
+        return Err(Error::Protocol(
+            "literal was not followed by a line ending".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_append_args(args: &[String]) -> std::result::Result<(Flags, Option<i64>), String> {
+    let mut flags = Flags::default();
+    let mut index = 0;
+    if args.first().is_some_and(|value| value == "(") {
+        let end = args
+            .iter()
+            .position(|value| value == ")")
+            .ok_or_else(|| "unterminated APPEND flag list".to_string())?;
+        flags = parse_flags(&args[1..end])?;
+        index = end + 1;
+    }
+    let internal_date = match args.get(index) {
+        Some(value) => {
+            let date = value
+                .split_whitespace()
+                .next()
+                .ok_or_else(|| "invalid APPEND date".to_string())?;
+            Some(parse_imap_date(date).ok_or_else(|| "invalid APPEND date".to_string())?)
+        }
+        None => None,
+    };
+    if index + usize::from(internal_date.is_some()) < args.len() {
+        return Err("unexpected arguments after APPEND date".to_string());
+    }
+    Ok((flags, internal_date))
 }
 
 fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {

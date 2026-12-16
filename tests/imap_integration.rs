@@ -306,3 +306,92 @@ async fn fetch_downloads_missing_body_on_demand_and_reuses_cache() {
     assert!(second.contains("body from upstream"), "{second}");
     assert_eq!(source.calls(), 1);
 }
+
+#[tokio::test]
+async fn append_stores_message_in_local_only_mailbox() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("J1", "J1 LOGIN alice secret").await;
+    assert!(login.contains("J1 OK"), "login response: {login}");
+    let create = client.command("J2", "J2 CREATE \"work/Sent\"").await;
+    assert!(create.contains("J2 OK"), "create response: {create}");
+
+    let content = b"From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: appended\r\nMessage-ID: <append@example.com>\r\n\r\nhello from append\r\n";
+    let prefix = format!("J3 APPEND \"work/Sent\" (\\Seen) {{{}}}", content.len());
+    let append = client.command_with_literal("J3", &prefix, content).await;
+    assert!(
+        append.contains("J3 OK [APPENDUID"),
+        "append response: {append}"
+    );
+
+    let select = client.command("J4", "J4 SELECT \"work/Sent\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+
+    let fetch = client
+        .command("J5", "J5 UID FETCH 1 (UID FLAGS BODY.PEEK[] ENVELOPE)")
+        .await;
+    assert!(
+        fetch.contains("Subject: appended"),
+        "fetch response: {fetch}"
+    );
+    assert!(
+        fetch.contains("hello from append"),
+        "fetch response: {fetch}"
+    );
+    assert!(fetch.contains("\\Seen"), "flags response: {fetch}");
+    assert!(fetch.contains("\"appended\""), "envelope response: {fetch}");
+}
+
+#[tokio::test]
+async fn append_to_upstream_mailbox_returns_no_and_keeps_session_usable() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("K1", "K1 LOGIN alice secret").await;
+    assert!(login.contains("K1 OK"), "login response: {login}");
+
+    let content = b"Subject: rejected\r\n\r\nbody\r\n";
+    let prefix = format!("K2 APPEND \"work/INBOX\" {{{}}}", content.len());
+    let append = client.command_with_literal("K2", &prefix, content).await;
+    assert!(
+        append.contains("K2 NO [CANNOT]"),
+        "append response: {append}"
+    );
+
+    let noop = client.command("K3", "K3 NOOP").await;
+    assert!(noop.contains("K3 OK"), "session response: {noop}");
+}
+
+#[tokio::test]
+async fn oversized_append_is_rejected_without_desynchronizing() {
+    let fixture = Fixture::new().await;
+    let server = fixture
+        .start_server_with_config(imapcacheproxy::server::ServerConfig {
+            local_addr: "127.0.0.1:0".parse().unwrap(),
+            max_fetch_bytes: 8,
+            ..imapcacheproxy::server::ServerConfig::default()
+        })
+        .await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("L1", "L1 LOGIN alice secret").await;
+    assert!(login.contains("L1 OK"), "login response: {login}");
+    let create = client.command("L2", "L2 CREATE \"work/Sent\"").await;
+    assert!(create.contains("L2 OK"), "create response: {create}");
+
+    let append = client
+        .command_with_literal("L3", "L3 APPEND \"work/Sent\" {100}", b"")
+        .await;
+    assert!(
+        append.contains("L3 NO [LIMIT]"),
+        "append response: {append}"
+    );
+    let noop = client.command("L4", "L4 NOOP").await;
+    assert!(noop.contains("L4 OK"), "session response: {noop}");
+}
