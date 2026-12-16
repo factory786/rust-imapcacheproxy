@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::{Error, Result};
@@ -23,6 +23,23 @@ pub use backend::{LocalBackend, MailboxSnapshot, ScopedMailbox};
 pub struct ServerConfig {
     pub local_addr: SocketAddr,
     pub allow_external_listener: bool,
+    /// Largest section that may be buffered for one FETCH item.
+    pub max_fetch_bytes: u64,
+    /// Maximum concurrent FETCH commands across client sessions.
+    pub max_concurrent_fetches: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            local_addr: "127.0.0.1:1143"
+                .parse()
+                .expect("default local address is valid"),
+            allow_external_listener: false,
+            max_fetch_bytes: crate::config::DEFAULT_MAX_FETCH_BYTES,
+            max_concurrent_fetches: crate::config::DEFAULT_MAX_CONCURRENT_FETCHES,
+        }
+    }
 }
 
 impl ServerConfig {
@@ -32,6 +49,16 @@ impl ServerConfig {
                 "local listener {} is not a loopback address; set allow_external_listener to permit external exposure",
                 self.local_addr
             )));
+        }
+        if self.max_fetch_bytes == 0 {
+            return Err(Error::Config(
+                "max_fetch_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_concurrent_fetches == 0 {
+            return Err(Error::Config(
+                "max_concurrent_fetches must be greater than zero".to_string(),
+            ));
         }
         Ok(())
     }
@@ -110,6 +137,8 @@ pub async fn bind(
         .local_addr()
         .map_err(|error| Error::Network(format!("listener address: {error}")))?;
     let (shutdown, mut receiver) = watch::channel(false);
+    let fetch_limiter = Arc::new(Semaphore::new(config.max_concurrent_fetches));
+    let max_fetch_bytes = config.max_fetch_bytes;
     let task = tokio::spawn(async move {
         let mut clients = JoinSet::new();
         loop {
@@ -123,9 +152,16 @@ pub async fn bind(
                     Ok((stream, peer)) => {
                         let backend = Arc::clone(&backend);
                         let auth = Arc::clone(&auth);
+                        let fetch_limiter = Arc::clone(&fetch_limiter);
                         clients.spawn(async move {
-                            if let Err(error) =
-                                session::handle_connection(stream, backend, auth).await
+                            if let Err(error) = session::handle_connection(
+                                stream,
+                                backend,
+                                auth,
+                                fetch_limiter,
+                                max_fetch_bytes,
+                            )
+                            .await
                             {
                                 log::debug!("local IMAP client {peer} disconnected: {error}");
                             }
@@ -386,6 +422,17 @@ mod tests {
     }
 
     async fn start(env: &TestEnv) -> ServerHandle {
+        start_with_config(
+            env,
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+        )
+        .await
+    }
+
+    async fn start_with_config(env: &TestEnv, config: ServerConfig) -> ServerHandle {
         let mut auth = StaticAuthenticator::new();
         auth.add_user("alice", "secret", vec![env.account_id])
             .unwrap();
@@ -393,16 +440,7 @@ mod tests {
             Arc::clone(&env.database),
             Arc::clone(&env.store),
         ));
-        bind(
-            ServerConfig {
-                local_addr: "127.0.0.1:0".parse().unwrap(),
-                allow_external_listener: false,
-            },
-            backend,
-            Arc::new(auth),
-        )
-        .await
-        .unwrap()
+        bind(config, backend, Arc::new(auth)).await.unwrap()
     }
 
     #[tokio::test]
@@ -765,6 +803,26 @@ mod tests {
             .await;
         assert!(excluded.contains("BODY[HEADER.FIELDS.NOT (SUBJECT)] {"));
         assert!(!excluded.contains("Subject: large"));
+    }
+
+    #[tokio::test]
+    async fn oversized_buffered_mime_part_returns_limit() {
+        let env = setup().await;
+        let server = start_with_config(
+            &env,
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                max_fetch_bytes: 1,
+                ..ServerConfig::default()
+            },
+        )
+        .await;
+        let mut client = TestClient::connect(server.local_addr).await;
+        client.line().await;
+        client.command("H1", "H1 LOGIN \"alice\" \"secret\"").await;
+        client.command("H2", "H2 SELECT \"work/INBOX\"").await;
+        let response = client.command("H3", "H3 UID FETCH 101 (BODY[1])").await;
+        assert!(response.contains("NO [LIMIT]"), "{response:?}");
     }
 
     #[tokio::test]

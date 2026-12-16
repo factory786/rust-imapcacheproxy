@@ -124,6 +124,7 @@ async fn start(fixture: &Fixture) -> imapcacheproxy::server::ServerHandle {
         ServerConfig {
             local_addr: "127.0.0.1:0".parse().unwrap(),
             allow_external_listener: false,
+            ..ServerConfig::default()
         },
         backend,
         Arc::new(auth),

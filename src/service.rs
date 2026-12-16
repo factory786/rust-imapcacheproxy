@@ -10,7 +10,9 @@ use crate::mailbox::{
     local_mailbox_name, split_local_mailbox_name, Account, AccountId, FlagUpdate, FlagUpdateMode,
     Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery, SearchResult,
 };
-use crate::storage::{publish_message, MessageStore, StorageReference, StoredContent};
+use crate::storage::{
+    publish_message, MessageStore, SectionStream, StorageReference, StoredContent,
+};
 use crate::upstream::{RemoteMailbox, RemoteMessageMetadata};
 
 /// A mailbox addressable by its account-scoped local name.
@@ -560,6 +562,18 @@ impl MailboxService {
         self.database
             .search_messages(&scoped.mailbox, uidvalidity, query)
             .await
+    }
+
+    pub fn open_section(
+        &self,
+        message: &Message,
+        section: &MessageSection,
+    ) -> Result<Option<SectionStream>> {
+        let Some(reference) = message.storage_reference.as_deref() else {
+            return Ok(None);
+        };
+        self.store
+            .open_section(&StorageReference::new(reference)?, section)
     }
 
     pub fn read_section(

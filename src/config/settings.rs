@@ -9,6 +9,8 @@ pub const DEFAULT_LOCAL_ADDR: &str = "127.0.0.1:1143";
 pub const DEFAULT_UPSTREAM_PORT: u16 = 993;
 pub const DEFAULT_DATABASE_PATH: &str = "data/imapcacheproxy.db";
 pub const DEFAULT_STORAGE_PATH: &str = "data/messages";
+pub const DEFAULT_MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_MAX_CONCURRENT_FETCHES: usize = 8;
 
 /// Transport security used for the upstream IMAP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +214,10 @@ pub struct Config {
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
     pub retention: RetentionConfig,
+    /// Largest section that may be buffered for one FETCH item.
+    pub max_fetch_bytes: u64,
+    /// Maximum concurrent FETCH commands across client sessions.
+    pub max_concurrent_fetches: usize,
 }
 
 impl Default for Config {
@@ -225,6 +231,8 @@ impl Default for Config {
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
             retention: RetentionConfig::default(),
+            max_fetch_bytes: DEFAULT_MAX_FETCH_BYTES,
+            max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
         }
     }
 }
@@ -245,6 +253,17 @@ impl Config {
         if self.accounts.is_empty() {
             return Err(Error::Config(
                 "at least one upstream account must be configured".to_string(),
+            ));
+        }
+
+        if self.max_fetch_bytes == 0 {
+            return Err(Error::Config(
+                "max_fetch_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_concurrent_fetches == 0 {
+            return Err(Error::Config(
+                "max_concurrent_fetches must be greater than zero".to_string(),
             ));
         }
 
@@ -319,6 +338,33 @@ mod tests {
             SecurityMode::Tls
         );
         assert!(!config.allow_external_listener);
+    }
+
+    #[test]
+    fn fetch_limits_have_explicit_defaults() {
+        let config = Config::default();
+        assert_eq!(config.max_fetch_bytes, DEFAULT_MAX_FETCH_BYTES);
+        assert_eq!(
+            config.max_concurrent_fetches,
+            DEFAULT_MAX_CONCURRENT_FETCHES
+        );
+    }
+
+    #[test]
+    fn zero_fetch_limits_are_rejected() {
+        let mut config = valid_config();
+        config.max_fetch_bytes = 0;
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("max_fetch_bytes")
+        ));
+
+        let mut config = valid_config();
+        config.max_concurrent_fetches = 0;
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("max_concurrent_fetches")
+        ));
     }
 
     #[test]

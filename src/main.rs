@@ -56,6 +56,14 @@ struct Cli {
     #[arg(long)]
     allow_external_listener: bool,
 
+    /// Largest FETCH section that may be buffered in memory.
+    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_MAX_FETCH_BYTES)]
+    max_fetch_bytes: u64,
+
+    /// Maximum concurrent FETCH commands across client sessions.
+    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_MAX_CONCURRENT_FETCHES)]
+    max_concurrent_fetches: usize,
+
     /// TOML file defining multiple upstream accounts.
     #[arg(long)]
     accounts_file: Option<PathBuf>,
@@ -166,6 +174,8 @@ impl Cli {
                     .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
                 storage_limit_bytes: self.storage_limit_bytes,
             },
+            max_fetch_bytes: self.max_fetch_bytes,
+            max_concurrent_fetches: self.max_concurrent_fetches,
         })
     }
 }
@@ -476,6 +486,8 @@ async fn main() -> Result<()> {
         ServerConfig {
             local_addr: config.local_addr,
             allow_external_listener: config.allow_external_listener,
+            max_fetch_bytes: config.max_fetch_bytes,
+            max_concurrent_fetches: config.max_concurrent_fetches,
         },
         backend,
         auth,

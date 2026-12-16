@@ -1,9 +1,11 @@
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio::time::interval;
 
 use crate::error::{Error, Result};
@@ -34,9 +36,18 @@ struct AuthenticatedUser {
     accounts: Vec<AccountId>,
 }
 
+struct ContentItem {
+    label: String,
+    section: MessageSection,
+    partial: Option<(usize, usize)>,
+    header_fields: Option<HeaderFields>,
+}
+
 struct Session {
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
+    fetch_limiter: Arc<Semaphore>,
+    max_fetch_bytes: u64,
     user: Option<AuthenticatedUser>,
     selected: Option<MailboxSnapshot>,
     read_only: bool,
@@ -47,6 +58,8 @@ pub async fn handle_connection(
     stream: TcpStream,
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
+    fetch_limiter: Arc<Semaphore>,
+    max_fetch_bytes: u64,
 ) -> Result<()> {
     let (read_half, write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -61,6 +74,8 @@ pub async fn handle_connection(
     let mut session = Session {
         backend,
         auth,
+        fetch_limiter,
+        max_fetch_bytes,
         user: None,
         selected: None,
         read_only: false,
@@ -404,6 +419,10 @@ impl Session {
         writer: &mut BufWriter<OwnedWriteHalf>,
         uid_mode: bool,
     ) -> Result<()> {
+        let _permit =
+            self.fetch_limiter.acquire().await.map_err(|_| {
+                Error::Unavailable("local FETCH concurrency limit reached".to_string())
+            })?;
         let Some(snapshot) = self.selected.as_ref() else {
             write_line(writer, &format!("{} BAD no mailbox selected", command.tag)).await?;
             return Ok(());
@@ -450,24 +469,40 @@ impl Session {
             if !selected {
                 continue;
             }
-            let mut response = format!("* {sequence} FETCH (").into_bytes();
+            writer
+                .write_all(format!("* {sequence} FETCH (").as_bytes())
+                .await?;
             let mut first = true;
             for item in &items {
                 if !first {
-                    response.push(b' ');
+                    writer.write_all(b" ").await?;
                 }
                 first = false;
-                if !self.fetch_item(message, item, &mut response)? {
-                    write_line(
-                        writer,
-                        &format!("{} BAD [UNSUPPORTED] FETCH item {item}", command.tag),
-                    )
-                    .await?;
-                    return Ok(());
+                if let Some(content) = self.content_item(item) {
+                    match self.stream_content(writer, message, &content).await {
+                        Ok(()) => {}
+                        Err(Error::Unavailable(message)) => {
+                            writer.write_all(b")\r\n").await?;
+                            write_line(writer, &format!("{} NO [LIMIT] {message}", command.tag))
+                                .await?;
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    let mut response = Vec::new();
+                    if !self.fetch_item(message, item, &mut response)? {
+                        write_line(
+                            writer,
+                            &format!("{} BAD [UNSUPPORTED] FETCH item {item}", command.tag),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    writer.write_all(&response).await?;
                 }
             }
-            response.extend_from_slice(b")\r\n");
-            writer.write_all(&response).await?;
+            writer.write_all(b")\r\n").await?;
         }
         write_line(writer, &format!("{} OK FETCH completed", command.tag)).await?;
         Ok(())
@@ -542,6 +577,98 @@ impl Session {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    fn content_item(&self, item: &str) -> Option<ContentItem> {
+        let upper = item.to_ascii_uppercase();
+        let (label, section, partial, header_fields) = if upper == "RFC822" {
+            ("RFC822".to_string(), MessageSection::Full, None, None)
+        } else if upper == "RFC822.HEADER" {
+            (
+                "RFC822.HEADER".to_string(),
+                MessageSection::Headers,
+                None,
+                None,
+            )
+        } else if upper == "RFC822.TEXT" {
+            ("RFC822.TEXT".to_string(), MessageSection::Body, None, None)
+        } else if upper.starts_with("BODY[") || upper.starts_with("BODY.PEEK[") {
+            parse_body_item(item)?
+        } else {
+            return None;
+        };
+        Some(ContentItem {
+            label,
+            section,
+            partial,
+            header_fields,
+        })
+    }
+
+    async fn stream_content(
+        &self,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+        message: &Message,
+        item: &ContentItem,
+    ) -> Result<()> {
+        let headers_need_filter =
+            matches!(item.section, MessageSection::Headers) && item.header_fields.is_some();
+        if !headers_need_filter {
+            if let Some(stream) = self.backend.open_section(message, &item.section)? {
+                let total = stream.length;
+                let (start, requested) = item
+                    .partial
+                    .map(|(start, length)| (start as u64, length as u64))
+                    .unwrap_or((0, total));
+                let start = start.min(total);
+                let length = requested.min(total - start);
+                let label = if item.partial.is_some() {
+                    format!("{}<{start}>", item.label)
+                } else {
+                    item.label.clone()
+                };
+                writer
+                    .write_all(format!("{label} {{{length}}}\r\n").as_bytes())
+                    .await?;
+                let mut reader = stream.reader;
+                skip_reader(reader.as_mut(), start)?;
+                copy_reader(reader.as_mut(), writer, length).await?;
+                return Ok(());
+            }
+        }
+
+        match self.backend.read_section(message, &item.section)? {
+            StoredContent::Available(mut bytes) => {
+                if bytes.len() as u64 > self.max_fetch_bytes {
+                    return Err(Error::Unavailable(format!(
+                        "FETCH item exceeds the {} byte buffering limit",
+                        self.max_fetch_bytes
+                    )));
+                }
+                if let (MessageSection::Headers, Some((fields, invert))) =
+                    (&item.section, item.header_fields.as_ref())
+                {
+                    bytes = filter_headers(&bytes, fields, *invert);
+                }
+                let label = if let Some((start, length)) = item.partial {
+                    bytes = bytes
+                        .into_iter()
+                        .skip(start)
+                        .take(length)
+                        .collect::<Vec<_>>();
+                    format!("{}<{start}>", item.label)
+                } else {
+                    item.label.clone()
+                };
+                write_literal(writer, &label, &bytes).await?;
+            }
+            StoredContent::NotCached | StoredContent::Unsupported(_) => {
+                writer
+                    .write_all(format!("{} NIL", item.label).as_bytes())
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     fn push_content(
@@ -875,6 +1002,57 @@ impl Session {
         writer.flush().await?;
         Ok(Action::Continue)
     }
+}
+
+fn skip_reader(reader: &mut dyn Read, mut bytes: u64) -> Result<()> {
+    let mut buffer = [0u8; 8192];
+    while bytes > 0 {
+        let want = buffer.len().min(bytes as usize);
+        let read = reader
+            .read(&mut buffer[..want])
+            .map_err(|error| Error::Storage(format!("read message content: {error}")))?;
+        if read == 0 {
+            return Err(Error::Storage(
+                "message content ended before its declared length".to_string(),
+            ));
+        }
+        bytes -= read as u64;
+    }
+    Ok(())
+}
+
+async fn copy_reader(
+    reader: &mut (dyn Read + Send),
+    writer: &mut BufWriter<OwnedWriteHalf>,
+    mut remaining: u64,
+) -> Result<()> {
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = buffer.len().min(remaining as usize);
+        let read = reader
+            .read(&mut buffer[..want])
+            .map_err(|error| Error::Storage(format!("read message content: {error}")))?;
+        if read == 0 {
+            return Err(Error::Storage(
+                "message content ended before its declared length".to_string(),
+            ));
+        }
+        writer.write_all(&buffer[..read]).await?;
+        remaining -= read as u64;
+    }
+    Ok(())
+}
+
+async fn write_literal(
+    writer: &mut BufWriter<OwnedWriteHalf>,
+    label: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    writer
+        .write_all(format!("{label} {{{}}}\r\n", bytes.len()).as_bytes())
+        .await?;
+    writer.write_all(bytes).await?;
+    Ok(())
 }
 
 fn push_text(response: &mut Vec<u8>, text: &str) {

@@ -69,6 +69,12 @@ pub enum StoredContentStatus {
     Missing,
 }
 
+/// A streamed section and the exact number of bytes it yields.
+pub struct SectionStream {
+    pub reader: Box<dyn Read + Send>,
+    pub length: u64,
+}
+
 /// Persistent storage for RFC 5322 messages.
 pub trait MessageStore: Send + Sync {
     /// Atomically publish message content and return its reference.
@@ -83,6 +89,18 @@ pub trait MessageStore: Send + Sync {
     /// Open complete content as a streaming reader, or `None` when the
     /// reference is not present.
     fn open(&self, reference: &StorageReference) -> Result<Option<Box<dyn Read + Send>>>;
+
+    /// Open a section as a streaming reader with its exact length.
+    ///
+    /// The default implementation declines streaming. Callers then use
+    /// `read_section`, which may buffer the section.
+    fn open_section(
+        &self,
+        _reference: &StorageReference,
+        _section: &MessageSection,
+    ) -> Result<Option<SectionStream>> {
+        Ok(None)
+    }
 
     /// List stored content references.
     fn list_references(&self) -> Result<Vec<StorageReference>> {

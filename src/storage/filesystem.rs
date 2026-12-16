@@ -1,12 +1,12 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
 use crate::mailbox::{MessageId, MessageSection};
 
-use super::{MessageStore, StorageReference, StoredContent, StoredContentStatus};
+use super::{MessageStore, SectionStream, StorageReference, StoredContent, StoredContentStatus};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -117,6 +117,63 @@ impl MessageStore for FilesystemMessageStore {
         Ok(self
             .open_file(reference)?
             .map(|file| Box::new(io::BufReader::new(file)) as Box<dyn Read + Send>))
+    }
+
+    fn open_section(
+        &self,
+        reference: &StorageReference,
+        section: &MessageSection,
+    ) -> Result<Option<SectionStream>> {
+        let Some(file) = self.open_file(reference)? else {
+            return Ok(None);
+        };
+        let path = self.path_for(reference);
+        match section {
+            MessageSection::Full => {
+                let length = file
+                    .metadata()
+                    .map_err(|error| storage_error("inspect message size", &path, error))?
+                    .len();
+                Ok(Some(SectionStream {
+                    reader: Box::new(io::BufReader::new(file)),
+                    length,
+                }))
+            }
+            MessageSection::Headers => {
+                let mut reader = io::BufReader::new(file);
+                let (headers, _, _) = read_header_block(&mut reader)
+                    .map_err(|error| storage_error("read message headers", &path, error))?;
+                let length = headers.len() as u64;
+                Ok(Some(SectionStream {
+                    reader: Box::new(Cursor::new(headers)),
+                    length,
+                }))
+            }
+            MessageSection::Body => {
+                let mut reader = io::BufReader::new(file);
+                let (headers, separator_len, _) = read_header_block(&mut reader)
+                    .map_err(|error| storage_error("read message body", &path, error))?;
+                if separator_len == 0 {
+                    return Ok(Some(SectionStream {
+                        reader: Box::new(Cursor::new(Vec::new())),
+                        length: 0,
+                    }));
+                }
+                let start = (headers.len() + separator_len) as u64;
+                let mut file = reader.into_inner();
+                let total = file
+                    .metadata()
+                    .map_err(|error| storage_error("inspect message size", &path, error))?
+                    .len();
+                file.seek(SeekFrom::Start(start))
+                    .map_err(|error| storage_error("seek message body", &path, error))?;
+                Ok(Some(SectionStream {
+                    reader: Box::new(io::BufReader::new(file)),
+                    length: total.saturating_sub(start),
+                }))
+            }
+            MessageSection::MimePart(_) => Ok(None),
+        }
     }
 
     fn list_references(&self) -> Result<Vec<StorageReference>> {
@@ -391,6 +448,29 @@ mod tests {
 
         assert_eq!(store.load(&reference).unwrap(), Some(content));
         assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn open_section_streams_full_headers_and_body() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content = b"Subject: test\r\nFrom: a@example.com\r\n\r\nbody\r\n".to_vec();
+        let reference = store.store(MessageId::new(8), &content).unwrap();
+
+        for (section, expected) in [
+            (MessageSection::Full, content.as_slice()),
+            (
+                MessageSection::Headers,
+                b"Subject: test\r\nFrom: a@example.com".as_slice(),
+            ),
+            (MessageSection::Body, b"body\r\n".as_slice()),
+        ] {
+            let mut stream = store.open_section(&reference, &section).unwrap().unwrap();
+            let mut bytes = Vec::new();
+            stream.reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, expected);
+            assert_eq!(stream.length, expected.len() as u64);
+        }
     }
 
     #[test]
