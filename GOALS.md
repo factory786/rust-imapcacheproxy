@@ -2585,7 +2585,7 @@ real-client test.
 
 **Commit:** `d5f91ef`.
 
-### G104 — Implement DELETE and RENAME for local-only mailboxes ⬜
+### G104 — Implement DELETE and RENAME for local-only mailboxes ✅
 
 Support removing and renaming mailboxes that exist only in the local cache.
 
@@ -2595,6 +2595,30 @@ Support removing and renaming mailboxes that exist only in the local cache.
 - Deleting or renaming an upstream mailbox returns `NO [CANNOT]`.
 - Invalid names and name collisions are rejected without partial changes.
 - Changes survive a restart.
+
+**Implementation:**
+- `MailboxService::delete_local_mailbox` removes stored content, message rows,
+  sync state, pending operations, and the mailbox row.
+- `MailboxService::rename_local_mailbox` validates names, rejects collisions,
+  and preserves message rows and content.
+- `server::session` handles `DELETE` and `RENAME`, clears a selected mailbox
+  after deletion, refreshes selection after rename, and returns
+  `NO [CANNOT]` for upstream mailboxes.
+- Shared mailbox-name validation was factored into the database layer.
+
+**Tests:**
+- `tests/imap_integration.rs::delete_and_rename_local_only_mailboxes_preserve_messages`
+- `tests/imap_integration.rs::renamed_local_mailbox_survives_restart`
+- `tests/imap_integration.rs::rename_rejects_existing_local_mailbox_name`
+- `tests/imap_integration.rs::unsupported_mailbox_mutations_return_no_not_bad`
+  was updated to use upstream mailboxes.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 212 library tests, 14 integration tests, 4 codec tests, and 1 ignored
+real-client test.
+
+**Commit:** `3f0037f`.
 
 ### G105 — Implement local COPY and MOVE to local-only mailboxes ⬜
 
