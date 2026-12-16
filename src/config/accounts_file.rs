@@ -6,7 +6,8 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 use super::settings::{
-    AccountConfig, SecurityMode, SyncPolicyConfig, UpstreamConfig, DEFAULT_UPSTREAM_PORT,
+    AccountConfig, AccountRetentionConfig, MailboxPolicyConfig, SecurityMode, SyncPolicyConfig,
+    UpstreamConfig, DEFAULT_UPSTREAM_PORT,
 };
 
 #[derive(Debug, Deserialize)]
@@ -36,13 +37,30 @@ struct AccountEntry {
     local_users: Vec<String>,
     #[serde(default)]
     sync_policy: SyncPolicyEntry,
+    #[serde(default)]
+    retention: RetentionEntry,
+    #[serde(default)]
+    mailboxes: Vec<MailboxPolicyEntry>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct SyncPolicyEntry {
     download_recent_days: Option<u64>,
-    #[serde(default = "default_true")]
-    download_on_demand: bool,
+    #[serde(default)]
+    download_on_demand: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RetentionEntry {
+    content_retention_days: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MailboxPolicyEntry {
+    name: String,
+    download_recent_days: Option<u64>,
+    download_on_demand: Option<bool>,
+    content_retention_days: Option<u64>,
 }
 
 fn default_port() -> u16 {
@@ -59,10 +77,6 @@ fn default_connection_limit() -> u16 {
 
 fn default_backoff_seconds() -> u64 {
     30
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Load upstream accounts from a TOML file.
@@ -98,8 +112,21 @@ pub fn load_accounts_file(path: &Path) -> Result<Vec<AccountConfig>> {
                 local_users: entry.local_users,
                 sync_policy: SyncPolicyConfig {
                     download_recent_days: entry.sync_policy.download_recent_days,
-                    download_on_demand: entry.sync_policy.download_on_demand,
+                    download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
                 },
+                retention: AccountRetentionConfig {
+                    content_retention_days: entry.retention.content_retention_days,
+                },
+                mailbox_policies: entry
+                    .mailboxes
+                    .into_iter()
+                    .map(|mailbox| MailboxPolicyConfig {
+                        name: mailbox.name,
+                        download_recent_days: mailbox.download_recent_days,
+                        download_on_demand: mailbox.download_on_demand,
+                        content_retention_days: mailbox.content_retention_days,
+                    })
+                    .collect(),
             })
         })
         .collect()
@@ -172,6 +199,56 @@ local_users = ["alice", "bob"]
         assert_eq!(accounts[0].sync_policy.download_recent_days, Some(30));
         assert_eq!(accounts[1].upstream.security, SecurityMode::StartTls);
         assert_eq!(accounts[1].local_users, vec!["alice", "bob"]);
+    }
+
+    #[test]
+    fn loads_mailbox_policies_and_retention() {
+        let path = temp_file(
+            r#"
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+
+[accounts.sync_policy]
+download_recent_days = 30
+download_on_demand = false
+
+[accounts.retention]
+content_retention_days = 90
+
+[[accounts.mailboxes]]
+name = "Archive"
+download_recent_days = 365
+download_on_demand = true
+content_retention_days = 0
+
+[[accounts.mailboxes]]
+name = "INBOX"
+download_recent_days = 7
+"#,
+        );
+        let accounts = load_accounts_file(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(accounts[0].sync_policy.download_recent_days, Some(30));
+        assert!(!accounts[0].sync_policy.download_on_demand);
+        assert_eq!(accounts[0].retention.content_retention_days, Some(90));
+        assert_eq!(accounts[0].mailbox_policies.len(), 2);
+        assert_eq!(accounts[0].mailbox_policies[0].name, "Archive");
+        assert_eq!(
+            accounts[0].mailbox_policies[0].download_recent_days,
+            Some(365)
+        );
+        assert_eq!(
+            accounts[0].mailbox_policies[0].download_on_demand,
+            Some(true)
+        );
+        assert_eq!(
+            accounts[0].mailbox_policies[0].content_retention_days,
+            Some(0)
+        );
+        assert_eq!(accounts[0].mailbox_policies[1].name, "INBOX");
     }
 
     #[test]

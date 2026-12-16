@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::config::{EffectiveMailboxPolicy, PolicyRegistry};
 use crate::database::{
     Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, PendingBodyDownload,
 };
@@ -44,6 +45,7 @@ pub struct MailboxService {
     store: Arc<dyn MessageStore>,
     content_source: Option<Arc<dyn UpstreamContentSource>>,
     content_coordinator: ContentFetchCoordinator,
+    policies: Arc<PolicyRegistry>,
 }
 
 /// Fetches complete message content from an account's upstream server.
@@ -64,12 +66,26 @@ impl MailboxService {
             store,
             content_source: None,
             content_coordinator: ContentFetchCoordinator::new(),
+            policies: Arc::new(PolicyRegistry::default()),
         }
     }
 
     pub fn with_content_source(mut self, source: Arc<dyn UpstreamContentSource>) -> Self {
         self.content_source = Some(source);
         self
+    }
+
+    pub fn with_policies(mut self, policies: Arc<PolicyRegistry>) -> Self {
+        self.policies = policies;
+        self
+    }
+
+    pub fn policy_for(&self, account: AccountId, mailbox: &str) -> EffectiveMailboxPolicy {
+        self.policies.policy_for(account, mailbox)
+    }
+
+    pub fn policies(&self) -> &PolicyRegistry {
+        &self.policies
     }
 
     // ----- Accounts -----------------------------------------------------
@@ -793,6 +809,12 @@ impl MailboxService {
         if mailbox.local_only {
             return Ok(message.clone());
         }
+        if !self
+            .policy_for(mailbox.account, &mailbox.remote_name)
+            .download_on_demand
+        {
+            return Ok(message.clone());
+        }
         let _guard = self
             .content_coordinator
             .lock_owned(
@@ -1137,6 +1159,68 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(fixture.store.load(&reference).unwrap().is_none());
+        fixture.database.close().await.unwrap();
+    }
+
+    struct CountingContentSource {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl UpstreamContentSource for CountingContentSource {
+        async fn fetch_content(
+            &self,
+            _account: &Account,
+            _mailbox: &Mailbox,
+            _uid: u32,
+        ) -> Result<Vec<u8>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(b"Subject: fetched\r\n\r\nbody\r\n".to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn on_demand_disabled_does_not_fetch_uncached_content() {
+        let fixture = fixture().await;
+        let mut account = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.test".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "alice".to_string(),
+            },
+            auth_reference: "WORK_PASSWORD".to_string(),
+            ..AccountConfig::default()
+        };
+        account.mailbox_policies = vec![crate::config::MailboxPolicyConfig {
+            name: "INBOX".to_string(),
+            download_on_demand: Some(false),
+            ..Default::default()
+        }];
+        let policies = Arc::new(
+            crate::config::PolicyRegistry::from_account_configs(
+                &[account],
+                &[("work".to_string(), fixture.account)],
+                None,
+            )
+            .unwrap(),
+        );
+        let source = Arc::new(CountingContentSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let service = fixture
+            .service
+            .with_content_source(source.clone())
+            .with_policies(policies);
+
+        let message = service
+            .ensure_message_content(&fixture.message)
+            .await
+            .unwrap();
+
+        assert!(!message.content.is_complete());
+        assert_eq!(source.calls.load(Ordering::SeqCst), 0);
         fixture.database.close().await.unwrap();
     }
 

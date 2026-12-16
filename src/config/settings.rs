@@ -76,6 +76,23 @@ impl Default for SyncPolicyConfig {
     }
 }
 
+/// Per-account retention defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountRetentionConfig {
+    /// `0` disables retention for the account; `None` inherits the global setting.
+    pub content_retention_days: Option<u64>,
+}
+
+/// Per-mailbox overrides. `None` inherits the account setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MailboxPolicyConfig {
+    pub name: String,
+    pub download_recent_days: Option<u64>,
+    pub download_on_demand: Option<bool>,
+    /// `0` disables retention for this mailbox.
+    pub content_retention_days: Option<u64>,
+}
+
 /// One independently configured upstream account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountConfig {
@@ -91,6 +108,8 @@ pub struct AccountConfig {
     /// Local users allowed to access this account. Empty means all local users.
     pub local_users: Vec<String>,
     pub sync_policy: SyncPolicyConfig,
+    pub retention: AccountRetentionConfig,
+    pub mailbox_policies: Vec<MailboxPolicyConfig>,
 }
 
 impl Default for AccountConfig {
@@ -105,6 +124,8 @@ impl Default for AccountConfig {
             backoff: Duration::from_secs(30),
             local_users: Vec::new(),
             sync_policy: SyncPolicyConfig::default(),
+            retention: AccountRetentionConfig::default(),
+            mailbox_policies: Vec::new(),
         }
     }
 }
@@ -151,10 +172,24 @@ impl AccountConfig {
                 "backoff must be greater than zero".to_string(),
             ));
         }
-        if self.sync_policy.download_recent_days == Some(0) {
-            return Err(Error::Config(
-                "download_recent_days must be greater than zero".to_string(),
-            ));
+        let mut policy_names = HashSet::new();
+        for mailbox in &self.mailbox_policies {
+            if mailbox.name.trim().is_empty() {
+                return Err(Error::Config(
+                    "mailbox policy name must not be empty".to_string(),
+                ));
+            }
+            let key = if mailbox.name.eq_ignore_ascii_case("INBOX") {
+                "INBOX".to_string()
+            } else {
+                mailbox.name.clone()
+            };
+            if !policy_names.insert(key) {
+                return Err(Error::Config(format!(
+                    "duplicate mailbox policy for {}",
+                    mailbox.name
+                )));
+            }
         }
 
         let mut users = HashSet::new();
@@ -377,6 +412,32 @@ mod tests {
     #[test]
     fn valid_config_passes_validation() {
         assert_eq!(valid_config().validate(), Ok(()));
+    }
+
+    #[test]
+    fn duplicate_mailbox_policies_are_rejected() {
+        let mut config = valid_config();
+        config.accounts[0].mailbox_policies = vec![
+            MailboxPolicyConfig {
+                name: "INBOX".to_string(),
+                ..Default::default()
+            },
+            MailboxPolicyConfig {
+                name: "inbox".to_string(),
+                ..Default::default()
+            },
+        ];
+        let err = config.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::Config(message) if message.contains("duplicate mailbox policy"))
+        );
+    }
+
+    #[test]
+    fn zero_download_window_means_all_bodies() {
+        let mut config = valid_config();
+        config.accounts[0].sync_policy.download_recent_days = Some(0);
+        assert_eq!(config.validate(), Ok(()));
     }
 
     #[test]
