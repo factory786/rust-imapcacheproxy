@@ -241,18 +241,16 @@ impl ImapUpstream {
             .try_collect::<Vec<_>>()
             .await
             .map_err(map_imap_error)?;
-        fetches
+        Ok(fetches
             .into_iter()
-            .map(|fetch| {
-                let uid = fetch.uid.ok_or_else(|| {
-                    Error::Protocol("FETCH response did not include UID".to_string())
-                })?;
-                Ok(RemoteFlagUpdate {
+            .filter_map(|fetch| {
+                let uid = fetch.uid?;
+                Some(RemoteFlagUpdate {
                     uid,
                     flags: map_flags(&fetch),
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// Fetch metadata, flags, headers, envelope, and MIME structure.
@@ -279,9 +277,10 @@ impl ImapUpstream {
 
         let mut metadata = Vec::with_capacity(fetches.len());
         for fetch in fetches {
-            let uid = fetch
-                .uid
-                .ok_or_else(|| Error::Protocol("FETCH response did not include UID".to_string()))?;
+            // UID FETCH responses must carry UID; untagged FETCH updates may not.
+            let Some(uid) = fetch.uid else {
+                continue;
+            };
             let size = u64::from(fetch.size.ok_or_else(|| {
                 Error::Protocol("FETCH response did not include RFC822.SIZE".to_string())
             })?);
@@ -736,6 +735,34 @@ mod tests {
         )
         .await;
         assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn ignores_unsolicited_fetch_without_uid() {
+        let server = spawn_tls(TestServerOptions {
+            unsolicited_fetch: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+
+        let metadata = client.fetch_metadata(&[101]).await.unwrap();
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].uid, 101);
+
+        let flags = client.fetch_flags(&[101]).await.unwrap();
+        assert_eq!(flags.len(), 1);
+        assert_eq!(flags[0].uid, 101);
     }
 
     #[tokio::test]
