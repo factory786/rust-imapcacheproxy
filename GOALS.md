@@ -2608,7 +2608,7 @@ external synchronizer is not part of M1-service.
 - Manual start with `--sync-listen 127.0.0.1:1144` verified `CAPABILITY`,
   token authentication, and an `accounts` request against the real binary.
 
-**Commit:** Pending; recorded on `feature/G99-sync-extension`.
+**Commit:** `bb050c6` on `feature/G99-sync-extension`; merged as `290a5e0`.
 
 ### G100 — Add a dedicated internal RPC or Unix-socket adapter ⬜
 

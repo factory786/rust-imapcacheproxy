@@ -1310,7 +1310,8 @@ The full validation suite passes.
   scheduling and connects to the dedicated internal IMAP listener.
 
 **Status:** Complete. G99 is achieved. The internal listener is implemented on
-`feature/G99-sync-extension` and merged into `agent/master`. M1-service provides
+`feature/G99-sync-extension` and merged into `agent/master` as `290a5e0`.
+M1-service provides
 the adapter endpoint only. The external synchronizer remains a separate process
 and must not access mailbox tables or message files. See §16.2 for the decision
 record and `GOALS.md` G99 for evidence.
@@ -1498,7 +1499,7 @@ performed before the correction; Milestone 14 evidence is preserved on
   is required.
 - **Outcome:** G99 achieved. Validation passed: 224 library tests, 4 codec
   tests, 16 integration tests, 2 sync-adapter tests, and 1 ignored real-client
-  test. Commit recorded on `feature/G99-sync-extension`.
+  test. Commit `bb050c6` on `feature/G99-sync-extension`, merged as `290a5e0`.
 
 ### 2026-12-16 — Milestone 15 — Advanced mailbox policies (G94)
 
