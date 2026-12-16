@@ -1,0 +1,194 @@
+#![allow(dead_code)]
+
+use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use imapcacheproxy::config::{AccountConfig, SecurityMode, UpstreamConfig};
+use imapcacheproxy::database::{Database, DatabaseConfig};
+use imapcacheproxy::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MessageId};
+use imapcacheproxy::server::{bind, LocalBackend, ServerConfig, StaticAuthenticator};
+use imapcacheproxy::storage::{publish_message, FilesystemMessageStore, MessageStore};
+use imapcacheproxy::upstream::{RemoteMailbox, RemoteMessageMetadata};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::TcpStream;
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub struct Fixture {
+    pub dir: std::path::PathBuf,
+    pub database: Arc<Database>,
+    pub store: Arc<dyn MessageStore>,
+    pub account_id: AccountId,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Fixture {
+    pub async fn new() -> Self {
+        let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "imapcacheproxy-test-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let database = Arc::new(
+            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
+                .await
+                .unwrap(),
+        );
+        database.run_migrations().await.unwrap();
+        let stored = database
+            .sync_accounts(&[AccountConfig {
+                name: "work".to_string(),
+                upstream: UpstreamConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 1,
+                    security: SecurityMode::Plaintext,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "test".to_string(),
+                allow_plaintext: true,
+                ..AccountConfig::default()
+            }])
+            .await
+            .unwrap();
+        let account_id = AccountId::new(stored[0].id as u64);
+        let mailbox = database
+            .upsert_mailbox(
+                account_id,
+                &RemoteMailbox {
+                    remote_name: "INBOX".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(1),
+                    uidnext: Some(2),
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        let content = b"Subject: integration test\r\nFrom: Alice <alice@example.com>\r\n\r\nbody for integration tests\r\n";
+        let message = database
+            .upsert_message_metadata(
+                &mailbox,
+                &RemoteMessageMetadata {
+                    uid: 1,
+                    flags: Flags::default(),
+                    internal_date: Some(1_797_292_800),
+                    size: content.len() as u64,
+                    envelope: Some(Envelope {
+                        subject: Some("integration test".to_string()),
+                        from: vec!["Alice <alice@example.com>".to_string()],
+                        ..Envelope::default()
+                    }),
+                    headers: Some(
+                        "Subject: integration test\r\nFrom: Alice <alice@example.com>\r\n\r\n"
+                            .to_string(),
+                    ),
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap();
+        let store: Arc<dyn MessageStore> =
+            Arc::new(FilesystemMessageStore::open(dir.join("messages")).unwrap());
+        publish_message(
+            store.as_ref(),
+            database.as_ref(),
+            MessageId::new(message.id.get()),
+            content,
+        )
+        .await
+        .unwrap();
+        Self {
+            dir,
+            database,
+            store,
+            account_id,
+        }
+    }
+
+    pub async fn start_server(&self) -> imapcacheproxy::server::ServerHandle {
+        self.start_server_with_config(ServerConfig {
+            local_addr: "127.0.0.1:0".parse().unwrap(),
+            ..ServerConfig::default()
+        })
+        .await
+    }
+
+    pub async fn start_server_with_config(
+        &self,
+        config: ServerConfig,
+    ) -> imapcacheproxy::server::ServerHandle {
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![self.account_id])
+            .unwrap();
+        let backend = Arc::new(LocalBackend::new(
+            Arc::clone(&self.database),
+            Arc::clone(&self.store),
+        ));
+        bind(config, backend, Arc::new(auth)).await.unwrap()
+    }
+}
+
+pub struct TestClient {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+impl TestClient {
+    pub async fn connect(addr: std::net::SocketAddr) -> Self {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (read_half, write_half) = stream.into_split();
+        Self {
+            reader: BufReader::new(read_half),
+            writer: write_half,
+        }
+    }
+
+    pub async fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).await.unwrap();
+        line
+    }
+
+    pub async fn command(&mut self, tag: &str, command: &str) -> String {
+        self.writer.write_all(command.as_bytes()).await.unwrap();
+        self.writer.write_all(b"\r\n").await.unwrap();
+        self.writer.flush().await.unwrap();
+        self.read_until(tag).await
+    }
+
+    pub async fn read_until(&mut self, tag: &str) -> String {
+        let mut output = String::new();
+        loop {
+            let line = self.line().await;
+            output.push_str(&line);
+            if let Some(length) = literal_length(&line) {
+                let mut bytes = vec![0u8; length];
+                self.reader.read_exact(&mut bytes).await.unwrap();
+                output.push_str(&String::from_utf8_lossy(&bytes));
+            }
+            if line.starts_with(&format!("{tag} ")) {
+                break;
+            }
+        }
+        output
+    }
+}
+
+pub fn literal_length(line: &str) -> Option<usize> {
+    let end = line.trim_end_matches(['\r', '\n']);
+    let start = end.rfind('{')?;
+    if !end.ends_with('}') {
+        return None;
+    }
+    end[start + 1..end.len() - 1].parse().ok()
+}

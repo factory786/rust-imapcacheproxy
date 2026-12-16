@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 0 | 2 | 5 | 0 |
+| 14. Testing and validation | 1 | 1 | 5 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **72** | **14** | **9** | **5** |
+| **Total** | **73** | **13** | **9** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2148,13 +2148,28 @@ Keep FETCH memory bounded while supporting large messages.
 
 # 14. Testing and validation
 
-### G86 — Establish automated test infrastructure 🟡
+### G86 — Establish automated test infrastructure ✅
 
 Create unit, integration, and system test infrastructure.
 
-**Implementation evidence (2026-12-15):**
-- `cargo test` runs 95 unit tests plus 4 protocol integration tests.
-- End-to-end and real-client test infrastructure is not implemented yet.
+**Implementation:**
+- Unit tests remain embedded in their modules and run under `cargo test`.
+- `tests/support/mod.rs` provides a reusable temporary database, account,
+  mailbox, cached message, local server, and protocol client fixture.
+- `tests/imap_integration.rs` verifies the fixture through a real local TCP
+  connection with LOGIN, LIST, SELECT, and FETCH.
+- `src/upstream/test_server.rs` is available to crate tests as a fake upstream
+  server for synchronization, degraded-connectivity, and acceptance tests.
+- `tests/real_clients.rs` remains the opt-in real-client compatibility test.
+- `tests/imap_codec_smoke.rs` covers protocol codec round-trips.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 195 library tests, 1 integration test, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved.
 
 ### G87 — Implement mailbox and identity unit tests 🟡
 

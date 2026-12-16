@@ -15,7 +15,7 @@ pub mod sync;
 pub mod tls;
 
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 
 use crate::error::Result;
 use crate::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MailboxId, MimeStructure};
