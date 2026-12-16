@@ -95,6 +95,13 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
 
+The real-client integration test is ignored by default because it needs Mutt,
+Alpine, and Emacs:
+
+```sh
+cargo test --test real_clients -- --ignored --nocapture
+```
+
 ## Usage
 
 The binary validates configuration, opens the SQLite metadata database, applies

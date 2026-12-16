@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documented backup and restore procedure with post-restore health checks.
 - Unix permissions of `0700` for storage/database directories and `0600` for
   message and database files.
+- Transaction rollback coverage and a passing real-client test with Mutt,
+  Alpine, and Emacs.
 
 ### Changed
 

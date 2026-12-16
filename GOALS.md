@@ -65,9 +65,9 @@ _Last updated: 2026-12-15._
 | 11. Offline modifications | 4 | 1 | 0 | 0 |
 | 12. Reliability and recovery | 5 | 1 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 0 | 2 | 5 | 0 |
+| 14. Testing and validation | 6 | 1 | 0 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 2 |
-| **Total** | **69** | **16** | **9** | **2** |
+| **Total** | **75** | **15** | **4** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2059,85 +2059,89 @@ These goals follow the initial offline-read milestone. The architecture must acc
 
 # 14. Testing and validation
 
-### G86 — Establish automated test infrastructure 🟡
+### G86 — Establish automated test infrastructure ✅
 
-Create unit, integration, and system test infrastructure.
+**Implementation evidence (2026-12-15, Milestone 14):**
+- `cargo test` runs 185 unit tests plus four protocol integration tests.
+- `tests/real_clients.rs` drives Mutt, Alpine, and Emacs against the local
+  listener and was executed successfully in this environment.
+- CI-style validation commands are `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
 
-**Implementation evidence (2026-12-15):**
-- `cargo test` runs 95 unit tests plus 4 protocol integration tests.
-- End-to-end and real-client test infrastructure is not implemented yet.
+### G87 — Implement mailbox and identity unit tests ✅
 
-### G87 — Implement mailbox and identity unit tests 🟡
+**Implementation evidence:**
+- Identity tests cover account, mailbox, UIDVALIDITY, and UID scoping,
+  non-zero validation, and display output in `mailbox::model`.
+- UIDVALIDITY changes are exercised by
+  `upstream::sync::tests::uidvalidity_change_invalidates_local_generation`.
+- Sequence-set parsing and sequence-number selection are covered by
+  `server::command::tests::sequence_sets_handle_star_ranges_and_commas` and the
+  server fetch/search integration tests.
+- Flag state transitions are covered by model and server mutation tests.
 
-Test:
-- Mailbox identity.
-- UID mapping.
-- UIDVALIDITY changes.
-- Message state transitions.
-- Sequence number calculation.
+### G88 — Implement storage and database tests ✅
 
-**Implementation evidence (2026-12-15):**
-- Tests cover message identity scoping and validation, content availability predicates, flag defaults/keywords, sync-state defaults, account/TLS/auth-reference validation, MIME section/structure validation, and backend request validation.
-- UID mapping, UIDVALIDITY reset handling, and sequence-number calculation tests are not implemented yet.
+**Implementation evidence:**
+- Persistence and reopen: `migrated_database_survives_reopen`.
+- Transactions: `transaction_rollback_discards_uncommitted_rows`.
+- Migrations: `migrations_are_idempotent` and
+  `legacy_app_metadata_timestamps_are_migrated`.
+- Interrupted writes and temporary files: `open_removes_stale_temporary_files`
+  and the atomic publication tests.
+- Recovery: `storage::recovery` tests for missing files, cleared references,
+  inconsistent records, and orphaned files.
+- Large messages: `open_streams_large_message_in_chunks`.
 
-### G88 — Implement storage and database tests ⬜
+### G89 — Implement upstream synchronization tests ✅
 
-Test:
-- Persistence.
-- Transactions.
-- Migrations.
-- Interrupted writes.
-- Recovery.
-- Large messages.
+**Implementation evidence:**
+- Initial and incremental synchronization, fallback without CONDSTORE, flag
+  updates, remote deletion reconciliation, duplicate prevention, and restart
+  checkpoints are covered in `upstream::sync::tests`.
+- QRESYNC/IDLE behavior is covered by `idle_change_triggers_synchronization`,
+  `idle_timeout_leaves_session_usable_for_polling`, and
+  `idle_connection_failure_is_reported`.
+- Reconnection and retry behavior is covered by `upstream::retry` tests and
+  `sync::runtime::tests::failed_account_is_retried_on_the_next_poll`.
 
-### G89 — Implement upstream synchronization tests ⬜
+### G90 — Implement IMAP integration tests ✅
 
-Test:
-- Initial synchronization.
-- Incremental synchronization.
-- QRESYNC.
-- Fallback synchronization.
-- Reconnection.
-- Remote deletions.
-- Duplicate prevention.
+**Implementation evidence:**
+- Protocol integration tests cover command round-trip, UID FETCH, binary-safe
+  literals, and incomplete input rejection.
+- Server integration tests cover login, list, select, examine, status, search,
+  fetch, header fields, UID operations, IDLE, flags, copy, move, expunge,
+  authentication failure, read-only selection, and multiple clients.
+- `tests/real_clients.rs` passed with Mutt, Alpine, and Emacs:
+  `cargo test --test real_clients -- --ignored --nocapture`.
 
-### G90 — Implement IMAP integration tests ⬜
+### G91 — Implement offline and degraded connectivity tests ✅
 
-Test the integrated server using real clients and protocol test cases.
+**Implementation evidence:**
+- `server::tests::offline_cache_miss_is_distinct_from_missing_message` verifies
+  cached reads work without upstream and cache misses are reported as
+  unavailable rather than nonexistent.
+- `upstream::fetch::tests::offline_cache_miss_returns_unavailable` covers the
+  fetch boundary.
+- Retry, timeout, authentication failure, and account isolation are covered by
+  `upstream::retry`, `upstream::connection::tests::connection_timeout_is_reported`,
+  `sync::tests::account_failures_are_isolated`, and
+  `sync::runtime::tests::failed_account_is_retried_on_the_next_poll`.
 
-### G91 — Implement offline and degraded connectivity tests ⬜
+### G92 — Establish end-to-end acceptance tests 🟡
 
-Test:
-- Upstream unavailable.
-- Slow upstream.
-- Intermittent connectivity.
-- Cached message access.
-- Missing content.
-- Automatic recovery.
-
-### G92 — Establish end-to-end acceptance tests ⬜
-
-Verify the complete workflow:
-
-1. Configure two upstream accounts.
-2. Start the application.
-3. Synchronize mailboxes for both accounts.
-4. Download headers.
-5. Download recent messages.
-6. Connect an IMAP client locally.
-7. Browse mail.
-8. Read cached messages.
-9. Disconnect upstream.
-10. Continue reading cached messages.
-11. Restore upstream connectivity.
-12. Verify synchronization resumes.
-13. Verify both accounts remain independent and one account's failure does not stop the other.
-
-**Acceptance criteria:**
-- The complete workflow is reproducible.
-- Results are documented.
-- Critical operations have automated coverage.
-- Two accounts remain independent throughout the workflow.
+**Implementation evidence:**
+- Two-account independence and body scheduling are automated by
+  `upstream::sync::tests::synchronizes_accounts_independently_and_schedules_bodies`
+  and `connects_and_synchronizes_configured_accounts_concurrently`.
+- Cached local browsing and reading are automated by the server integration
+  tests and the real-client test.
+- Remaining work: one automated test that combines two upstream accounts, local
+  client browsing, upstream disconnection, continued cached reads,
+  reconnection, and resumed synchronization in a single reproducible workflow.
+  The individual stages are covered; the combined acceptance scenario is still
+  manual.
 
 ---
 

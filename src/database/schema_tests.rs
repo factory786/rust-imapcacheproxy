@@ -1,7 +1,9 @@
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, EntityTrait, PaginatorTrait, Set, TransactionTrait,
+};
 use sea_orm_migration::SchemaManager;
 
 use super::entities::{account, app_metadata, mailbox, message, pending_operation, sync_state};
@@ -293,5 +295,25 @@ async fn legacy_app_metadata_timestamps_are_migrated() {
     assert_eq!(row.value, "7");
     assert!(row.created_at > 0);
     assert!(row.updated_at > 0);
+    database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn transaction_rollback_discards_uncommitted_rows() {
+    let dir = TestDir::new();
+    let database = migrated(&dir).await;
+    let transaction = database.connection().begin().await.unwrap();
+    account_active("rollback")
+        .insert(&transaction)
+        .await
+        .unwrap();
+    transaction.rollback().await.unwrap();
+    assert_eq!(
+        account::Entity::find()
+            .count(database.connection())
+            .await
+            .unwrap(),
+        0
+    );
     database.close().await.unwrap();
 }
