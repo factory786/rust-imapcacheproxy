@@ -569,3 +569,69 @@ async fn copy_and_move_to_local_only_mailbox_stay_local() {
         "unexpected queued operations: {pending:?}"
     );
 }
+
+#[tokio::test]
+async fn list_marks_recognized_special_use_mailboxes() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let capability = client.command("R1", "R1 CAPABILITY").await;
+    assert!(
+        capability.contains("SPECIAL-USE"),
+        "capability response: {capability}"
+    );
+    let login = client.command("R2", "R2 LOGIN alice secret").await;
+    assert!(login.contains("R2 OK"), "login response: {login}");
+    for (tag, name) in [
+        ("R3", "work/Sent"),
+        ("R4", "work/Drafts"),
+        ("R5", "work/Trash"),
+        ("R6", "work/Junk"),
+        ("R7", "work/Gesendet"),
+        ("R8", "work/Papierkorb"),
+        ("R9", "work/Archive"),
+    ] {
+        let response = client
+            .command(tag, &format!("{tag} CREATE \"{name}\""))
+            .await;
+        assert!(
+            response.contains(&format!("{tag} OK")),
+            "create response: {response}"
+        );
+    }
+
+    let list = client.command("R10", "R10 LIST \"\" \"*\"").await;
+    for (name, attribute) in [
+        ("work/Sent", "\\Sent"),
+        ("work/Drafts", "\\Drafts"),
+        ("work/Trash", "\\Trash"),
+        ("work/Junk", "\\Junk"),
+        ("work/Gesendet", "\\Sent"),
+        ("work/Papierkorb", "\\Trash"),
+    ] {
+        let line = list
+            .lines()
+            .find(|line| line.contains(&format!("\"{name}\"")))
+            .unwrap_or_else(|| panic!("missing {name} in {list}"));
+        assert!(
+            line.contains(attribute),
+            "{name} should have {attribute}: {line}"
+        );
+    }
+    let archive = list
+        .lines()
+        .find(|line| line.contains("\"work/Archive\""))
+        .expect("Archive in LIST");
+    assert!(!archive.contains("\\Sent"), "Archive attributes: {archive}");
+    assert!(
+        !archive.contains("\\Drafts"),
+        "Archive attributes: {archive}"
+    );
+    assert!(
+        !archive.contains("\\Trash"),
+        "Archive attributes: {archive}"
+    );
+    assert!(!archive.contains("\\Junk"), "Archive attributes: {archive}");
+}

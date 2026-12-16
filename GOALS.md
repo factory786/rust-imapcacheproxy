@@ -2658,7 +2658,7 @@ real-client test.
 
 **Commit:** `59ba90c`.
 
-### G106 — Advertise SPECIAL-USE mailbox attributes ⬜
+### G106 — Advertise SPECIAL-USE mailbox attributes ✅
 
 Expose standard special-use attributes for recognized mailbox names.
 
@@ -2669,6 +2669,25 @@ Expose standard special-use attributes for recognized mailbox names.
 - Recognition is case-insensitive and supports common localized names.
 - Unrecognized mailboxes receive no special-use attribute.
 - Clients can use the attributes to avoid creating duplicate local folders.
+
+**Implementation:**
+- `server::session::CAPABILITIES` advertises `SPECIAL-USE`.
+- `special_use_attribute` recognizes Sent, Drafts, Trash, and Junk names,
+  case-insensitively, including common localized variants.
+- `format_mailbox_attributes` prepends the recognized attribute to LIST
+  responses; unrecognized names are unchanged.
+
+**Tests:**
+- `tests/imap_integration.rs::list_marks_recognized_special_use_mailboxes`
+- `src/server/session.rs` unit test
+  `special_use_names_are_case_insensitive_and_localized`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 213 library tests, 16 integration tests, 4 codec tests, and 1 ignored
+real-client test.
+
+**Commit:** `b24be16`.
 
 ---
 
