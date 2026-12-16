@@ -1647,9 +1647,14 @@ Advertise only supported local IMAP capabilities.
 
 **Implementation evidence (2026-12-15, Milestone 7):**
 - The greeting and CAPABILITY response advertise only `IMAP4rev1 IDLE`.
-- Unsupported commands and FETCH/STATUS/SEARCH items return
+- Unsupported FETCH/STATUS/SEARCH items and unknown commands return
   `BAD [UNSUPPORTED]`; upstream extensions are not exposed.
-- Test: `client_can_list_select_search_and_fetch_cached_messages`.
+- `CREATE`, `DELETE`, `RENAME`, and `APPEND` return `NO [CANNOT]` rather than
+  `BAD`, because clients such as Claws Mail treat `BAD` as a protocol failure
+  and close the connection. `SUBSCRIBE` and `UNSUBSCRIBE` are accepted as
+  no-ops. Mailbox mutations must still be performed upstream.
+- Tests: `client_can_list_select_search_and_fetch_cached_messages` and
+  `unsupported_mailbox_mutations_return_no_not_bad`.
 - Commit: 7c81e5b.
 
 

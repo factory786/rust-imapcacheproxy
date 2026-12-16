@@ -23,7 +23,9 @@ notifications, and retrieve selected header fields. Local flag changes, copy,
 move, and expunge are applied immediately and queued for upstream replay. A
 runtime scheduler drives periodic upstream synchronization when credentials
 are available; without credentials the listener runs in cache-only mode. Lazy
-server-side content retrieval and APPEND remain incomplete.
+server-side content retrieval and APPEND remain incomplete. Mailbox creation,
+deletion, and renaming are not supported locally; those changes must be made
+upstream.
 
 The M1-service contract is transport-neutral. The current implementation is an
 in-process typed Rust API. Future adapters for a custom IMAP synchronization
@@ -47,7 +49,7 @@ owns upstream connections and scheduling.
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
 | Metadata database | ✅ Implemented (SQLite via SeaORM 2.0.4, core schema, migrations, startup health check) |
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
-| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, lazy cache-miss retrieval, and local TLS pending) |
+| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE; verified with Mutt, Alpine, and Gnus; APPEND, CREATE/DELETE/RENAME, lazy cache-miss retrieval, and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, and EXPUNGE (persistent queue, replay, retry, permanent failures, and flag/copy/move conflict handling; APPEND is not in scope) |
