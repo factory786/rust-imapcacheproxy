@@ -425,6 +425,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rolled_back_transaction_leaves_no_rows() {
+        use sea_orm::{ActiveModelTrait, Set, TransactionTrait};
+
+        let dir = TestDir::new();
+        let database = open(&dir).await;
+        database.run_migrations().await.unwrap();
+        let transaction = database.connection().begin().await.unwrap();
+        entities::account::ActiveModel {
+            local_name: Set("rollback".to_string()),
+            upstream_host: Set("imap.example.com".to_string()),
+            upstream_port: Set(993),
+            username: Set("user@example.com".to_string()),
+            auth_reference: Set("rollback-credentials".to_string()),
+            tls_mode: Set("implicit".to_string()),
+            tls_server_name: Set(None),
+            allow_plaintext: Set(false),
+            status: Set("unknown".to_string()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            ..Default::default()
+        }
+        .insert(&transaction)
+        .await
+        .unwrap();
+        transaction.rollback().await.unwrap();
+
+        assert!(database.list_accounts().await.unwrap().is_empty());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn migrations_are_idempotent() {
         let dir = TestDir::new();
         let database = open(&dir).await;

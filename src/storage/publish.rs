@@ -76,7 +76,7 @@ mod tests {
         }
     }
 
-    async fn database(dir: &TestDir) -> Database {
+    async fn open_database(dir: &TestDir) -> Database {
         let config = DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap();
         let database = Database::connect(&config).await.unwrap();
         database.run_migrations().await.unwrap();
@@ -144,7 +144,7 @@ mod tests {
     #[tokio::test]
     async fn publish_updates_database_after_store() {
         let dir = TestDir::new();
-        let database = database(&dir).await;
+        let database = open_database(&dir).await;
         let stored = insert_message(&database).await;
         let store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
         let content = b"Subject: test\r\n\r\nbody".to_vec();
@@ -174,9 +174,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn large_published_message_survives_database_and_store_reopen() {
+        let dir = TestDir::new();
+        let database = open_database(&dir).await;
+        let stored = insert_message(&database).await;
+        let store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
+        let content = vec![b'x'; 5 * 1024 * 1024];
+
+        let reference = publish_message(
+            &store,
+            &database,
+            MessageId::new(stored.id as u64),
+            &content,
+        )
+        .await
+        .unwrap();
+        database.close().await.unwrap();
+
+        let reopened = open_database(&dir).await;
+        let reloaded = message::Entity::find_by_id(stored.id)
+            .one(reopened.connection())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.content_state, "complete");
+        assert_eq!(
+            reloaded.storage_reference.as_deref(),
+            Some(reference.as_str())
+        );
+        let reopened_store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
+        assert_eq!(
+            reopened_store
+                .load(&reference)
+                .unwrap()
+                .map(|bytes| bytes.len()),
+            Some(content.len())
+        );
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn publish_missing_message_returns_not_found() {
         let dir = TestDir::new();
-        let database = database(&dir).await;
+        let database = open_database(&dir).await;
         let store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
 
         let result = publish_message(
@@ -194,7 +234,7 @@ mod tests {
     #[tokio::test]
     async fn publish_rejects_empty_content() {
         let dir = TestDir::new();
-        let database = database(&dir).await;
+        let database = open_database(&dir).await;
         let stored = insert_message(&database).await;
         let store = FilesystemMessageStore::open(dir.0.join("messages")).unwrap();
 

@@ -451,6 +451,19 @@ mod tests {
     }
 
     #[test]
+    fn failed_store_removes_temporary_file_and_leaves_no_partial_message() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        fs::create_dir_all(dir.0.join("12.eml")).unwrap();
+
+        let result = store.store(MessageId::new(12), b"partial content");
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+        assert!(dir.0.join("12.eml").is_dir());
+    }
+
+    #[test]
     fn open_section_streams_full_headers_and_body() {
         let dir = TestDir::new();
         let store = store(&dir);

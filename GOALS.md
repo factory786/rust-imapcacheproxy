@@ -65,9 +65,9 @@ _Last updated: 2026-12-16._
 | 11. Offline modifications | 5 | 0 | 0 | 0 |
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
-| 14. Testing and validation | 2 | 0 | 5 | 0 |
+| 14. Testing and validation | 3 | 0 | 4 | 0 |
 | 15. Future extensions | 0 | 0 | 0 | 5 |
-| **Total** | **74** | **12** | **9** | **5** |
+| **Total** | **75** | **12** | **8** | **5** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -2203,7 +2203,7 @@ Test:
 
 **Status:** Achieved.
 
-### G88 — Implement storage and database tests ⬜
+### G88 — Implement storage and database tests ✅
 
 Test:
 - Persistence.
@@ -2212,6 +2212,37 @@ Test:
 - Interrupted writes.
 - Recovery.
 - Large messages.
+
+**Implementation:**
+- Persistence: `database::tests::migrated_database_survives_reopen`,
+  `database::schema_tests::core_records_survive_reopen`,
+  `database::operations_tests::queued_operation_survives_database_reopen`, and
+  `storage::filesystem::tests::stored_message_survives_store_reopen`.
+- Transactions: `database::tests::rolled_back_transaction_leaves_no_rows`
+  verifies an uncommitted insert is discarded.
+- Migrations: `database::tests::migrations_are_idempotent`,
+  `database::schema_tests::legacy_app_metadata_timestamps_are_migrated`, and
+  `database::tests::sqlite_database_opens_and_migrates`.
+- Interrupted writes:
+  `storage::filesystem::tests::failed_store_removes_temporary_file_and_leaves_no_partial_message`
+  verifies a failed rename leaves no published message and removes the
+  temporary file. `storage::recovery::tests::recover_clears_missing_files_and_reports_orphans`
+  verifies stale temporary files are removed at startup.
+- Recovery: the `storage::recovery` tests cover missing files, orphaned files,
+  complete content without a reference, and a reference whose file exists.
+- Large messages:
+  `storage::publish::tests::large_published_message_survives_database_and_store_reopen`
+  publishes a 5 MiB message and reopens both the database and store.
+  `storage::filesystem::tests::open_streams_large_message_in_chunks` streams a
+  1 MiB message in chunks.
+
+**Validation:**
+- `cargo fmt --check`, `cargo check`, and
+  `cargo clippy --all-targets --all-features -- -D warnings` passed.
+- `cargo test` passed: 202 library tests, 1 integration test, 4 codec tests,
+  and 1 ignored real-client test.
+
+**Status:** Achieved.
 
 ### G89 — Implement upstream synchronization tests ⬜
 
