@@ -10,10 +10,11 @@ use imapcacheproxy::config::{
     SyncPolicyConfig, SyncToken, UpstreamConfig,
 };
 use imapcacheproxy::database::{Database, DatabaseConfig};
+use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
-use imapcacheproxy::mailbox::{Account, AccountId, Mailbox};
+use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
 use imapcacheproxy::storage::{
@@ -23,8 +24,9 @@ use imapcacheproxy::storage::{
 use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
-    sync_configured_accounts, CredentialProvider, EnvironmentCredentialProvider, ImapUpstream,
-    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
+    sync_configured_accounts_with_limiter, ConnectionLimiter, CredentialProvider,
+    EnvironmentCredentialProvider, ImapUpstream, TlsConnectorFactory, UpstreamConnectionConfig,
+    DEFAULT_CONNECTION_TIMEOUT,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -292,7 +294,11 @@ async fn start_sync_scheduler(
     let mut enabled = 0;
     for account in &accounts {
         if credentials.password(&account.auth).is_ok() {
-            scheduler.register_account(account.id, epoch_seconds());
+            scheduler.register_account_with_backoff(
+                account.id,
+                epoch_seconds(),
+                account.backoff.as_secs().max(1),
+            );
             enabled += 1;
         } else {
             log::info!(
@@ -314,12 +320,14 @@ async fn start_sync_scheduler(
         }
     };
     let scheduler = Arc::new(scheduler);
+    let limiter = Arc::new(ConnectionLimiter::new());
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(run_scheduler(
         scheduler,
         move |job| {
             let service = Arc::clone(&service);
             let tls = tls.clone();
+            let limiter = Arc::clone(&limiter);
             async move {
                 let account = service
                     .list_accounts()
@@ -327,18 +335,31 @@ async fn start_sync_scheduler(
                     .into_iter()
                     .find(|account| account.id == job.account)
                     .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
-                let outcomes = sync_configured_accounts(
+                let outcomes = sync_configured_accounts_with_limiter(
                     service.as_ref(),
                     &EnvironmentCredentialProvider,
                     &tls,
                     std::slice::from_ref(&account),
+                    limiter.as_ref(),
                 )
                 .await;
-                let report = outcomes
+                let outcome = outcomes
                     .into_iter()
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("synchronization produced no outcome"))?
-                    .result?;
+                    .ok_or_else(|| anyhow::anyhow!("synchronization produced no outcome"))?;
+                let status = match &outcome.result {
+                    Ok(_) => AccountStatus::Active,
+                    Err(Error::Authentication(_)) => AccountStatus::AuthenticationFailed,
+                    Err(Error::Network(_) | Error::Tls(_)) => AccountStatus::Unreachable,
+                    Err(_) => AccountStatus::Unknown,
+                };
+                if let Err(error) = service.set_account_status(account.id, status).await {
+                    log::warn!(
+                        "failed to persist status for account {}: {error}",
+                        account.name
+                    );
+                }
+                let report = outcome.result?;
                 Ok::<SyncReport, anyhow::Error>(SyncReport {
                     mailboxes_synced: report.mailboxes as u32,
                     messages_discovered: report.messages as u32,

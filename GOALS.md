@@ -271,7 +271,7 @@ Implement centralized configuration with sensible defaults.
 - CLI mapping in `src/main.rs` and a TOML accounts file via `--accounts-file`. The full documented setting set remains incomplete.
 - Multi-account configuration is provided by G97; runtime synchronization remains pending.
 
-### G97 — Support multiple upstream IMAP accounts 🟡
+### G97 — Support multiple upstream IMAP accounts ✅
 
 Support multiple independently configured upstream IMAP accounts through one
 local IMAP endpoint.
@@ -305,8 +305,24 @@ local IMAP endpoint.
 - Tests: 19 configuration tests, 3 accounts-file tests, `sync_accounts_inserts_and_updates_without_duplicates`, 2 namespace tests, and `account_failures_are_isolated`.
 - Manual verification: two accounts loaded from TOML, persisted to SQLite, and logged independently at startup.
 - Milestone 7 adds client-facing namespace/auth wiring: `src/server/auth.rs` maps a local user to allowed account IDs, and `src/server/backend.rs` routes account-scoped mailbox names.
-- Remaining: persisted per-account status transitions and connection-limit enforcement.
-- Commit: `9f5b004` (merge of G97 multi-account support).
+- `src/database/migrations/m20261215_000006_add_account_runtime_settings.rs`
+  persists per-account connection limits and backoff values; `Account` exposes
+  `connection_limit` and `backoff`.
+- `src/upstream/limiter.rs` enforces per-account connection limits with an
+  independent semaphore per account. `sync_configured_accounts_with_limiter`
+  holds a permit for the full upstream connection lifetime.
+- `src/sync/runtime.rs` records failed attempts through
+  `SyncScheduler::record_failure`, applying the account's configured backoff.
+- `src/main.rs` persists runtime status transitions: `Active` after success,
+  `AuthenticationFailed` for authentication errors, `Unreachable` for network
+  or TLS errors, and `Unknown` for other failures.
+- Tests: `runtime_settings_and_status_are_persisted`,
+  `failed_accounts_use_configured_backoff`,
+  `limit_blocks_extra_connections_for_one_account`, and
+  `different_accounts_have_independent_limits`.
+- Remaining: none.
+- Commit: `9f5b004` (initial multi-account support); runtime-limit work on
+  `feature/G97-account-runtime-limits`.
 
 ### G98 — Enforce the M1-service ownership boundary ✅
 

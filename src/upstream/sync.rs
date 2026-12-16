@@ -10,6 +10,7 @@ use crate::service::MailboxService;
 
 use super::credentials::CredentialProvider;
 use super::discovery::discover_and_persist_mailboxes;
+use super::limiter::ConnectionLimiter;
 use super::tls::TlsConnectorFactory;
 use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 
@@ -135,7 +136,29 @@ pub async fn sync_configured_accounts(
     tls: &TlsConnectorFactory,
     accounts: &[Account],
 ) -> Vec<AccountSyncOutcome> {
+    let limiter = ConnectionLimiter::new();
+    sync_configured_accounts_with_limiter(service, credentials, tls, accounts, &limiter).await
+}
+
+/// Connect and synchronize accounts while enforcing per-account connection
+/// limits across concurrent runs.
+pub async fn sync_configured_accounts_with_limiter(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    accounts: &[Account],
+    limiter: &ConnectionLimiter,
+) -> Vec<AccountSyncOutcome> {
     let futures = accounts.iter().map(|account| async move {
+        let _permit = match limiter.acquire(account.id, account.connection_limit).await {
+            Ok(permit) => permit,
+            Err(error) => {
+                return AccountSyncOutcome {
+                    account: account.id,
+                    result: Err(error),
+                }
+            }
+        };
         let config = connection_config(account);
         let mut source = match ImapUpstream::connect(
             &config,
