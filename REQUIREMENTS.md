@@ -495,7 +495,14 @@ The implementation must correctly handle:
 - Mailbox selection state.
 - Client session state.
 
-The implementation must not rely on line-based parsing alone because IMAP literals can contain arbitrary message data, including CRLF sequences.
+The implementation must not rely on line-based parsing alone because IMAP
+literals can contain arbitrary message data, including CRLF sequences.
+
+The server must accept synchronizing and non-synchronizing literals in command
+arguments, including multiple literals in one command. A literal must be read
+by its declared octet count, not by line boundaries, and must not be silently
+truncated or interpreted as a quoted string. Invalid or oversized command
+literals must produce a clear tagged error without terminating the session.
 
 The proxy must correctly handle message bodies, partial FETCH requests, MIME sections, and binary-safe message content.
 

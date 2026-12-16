@@ -105,9 +105,14 @@ The server is integrated with the project's local mailbox backend through
 `src/server/backend.rs`. It does not require an independent remote mailbox to
 become the source of truth.
 
-Known limitations: incoming command literals are not accepted yet, local client
-TLS is not implemented, and cache misses are returned as NIL rather than
-triggering upstream lazy retrieval from the server session.
+Command literals are read by declared octet count for synchronizing and
+non-synchronizing forms. Text command arguments are reconstructed after literal
+decoding; APPEND content remains raw bytes. Multiple literals per command are
+supported.
+
+Known limitations: local client TLS is not implemented, and cache misses are
+returned as NIL rather than triggering upstream lazy retrieval from the server
+session.
 
 ### 2.1.1 Backend Integration
 

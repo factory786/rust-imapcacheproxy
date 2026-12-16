@@ -508,6 +508,10 @@ Verify that the selected server and adapter preserve correct IMAP semantics.
 **Acceptance criteria:**
 - Integrated protocol tests pass.
 - No incorrect assumptions are made about line-based IMAP framing.
+- Synchronizing and non-synchronizing command literals are accepted, including
+  multiple literals in one command.
+- Invalid or oversized command literals produce a tagged error and leave the
+  session usable.
 - Only supported capabilities are advertised.
 
 **Implementation evidence (2026-12-15, Milestone 7):**
