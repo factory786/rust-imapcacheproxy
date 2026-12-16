@@ -1437,7 +1437,7 @@ Older message bodies should be downloaded when requested.
 - `cargo test`: 146 unit tests and 4 protocol integration tests pass.
 - Commit: b2bfe7e.
 
-### G47 — Implement attachment handling 🟡
+### G47 — Implement attachment handling ✅
 
 Preserve attachments with complete downloaded messages.
 
@@ -1456,10 +1456,18 @@ Fetch missing content on demand when online.
   fabricating missing data.
 - Oversized messages are rejected with `Unavailable` while metadata remains
   usable.
-- Remaining work: client-facing streaming of large attachment sections and
-  persistence of individually fetched sections.
-- `cargo test`: 148 unit tests and 4 protocol integration tests pass.
-- Commit: 219eeb2.
+- Client-facing MIME-part FETCH now streams the requested part directly from
+  the stored message file after resolving its byte range, so large attachment
+  sections no longer need a section-sized buffer.
+- FETCH of any non-header section ensures the complete message is retrieved and
+  published before serving it, so individually requested sections are persisted
+  as part of the complete message.
+- Tests: `open_section_streams_mime_part_body`,
+  `read_section_mime_parts`, and
+  `streamed_mime_part_ignores_buffering_limit`.
+- Remaining: none.
+- Commit: 219eeb2 (initial attachment handling); MIME-part streaming on
+  `feature/G47-mime-section-streaming`.
 
 ### G48 — Implement duplicate-download prevention ✅
 

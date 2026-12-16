@@ -899,9 +899,12 @@ the requested section.
   chunks.
 - Partial FETCH applies its offset and length to the stream before writing the
   IMAP literal.
-- MIME-part extraction uses `mailparse`, which requires complete message bytes.
-  That path is bounded by `max_fetch_bytes`; an oversized buffered section
-  returns a tagged `NO [LIMIT]` response instead of risking unbounded memory.
+- MIME-part sections resolve their byte range with `mailparse`, which requires
+  complete message bytes, then stream that range directly from the stored file.
+  The parser's temporary complete-message buffer is released before streaming.
+- Fallback buffered sections are bounded by `max_fetch_bytes`; an oversized
+  buffered section returns a tagged `NO [LIMIT]` response instead of risking
+  unbounded memory.
 - `max_fetch_bytes` also bounds filtered-header sections.
 - `max_concurrent_fetches` bounds concurrent FETCH commands across client
   sessions with a shared semaphore.
