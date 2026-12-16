@@ -133,8 +133,8 @@ async fn unsupported_mailbox_mutations_return_no_not_bad() {
     assert!(login.contains("D1 OK"), "login response: {login}");
 
     for (tag, command) in [
-        ("D2", "D2 DELETE \"Queue\""),
-        ("D3", "D3 RENAME \"Queue\" \"Outbox\""),
+        ("D2", "D2 DELETE \"work/INBOX\""),
+        ("D3", "D3 RENAME \"work/INBOX\" \"work/Other\""),
         ("D4", "D4 APPEND \"work/INBOX\""),
     ] {
         let response = client.command(tag, command).await;
@@ -394,4 +394,115 @@ async fn oversized_append_is_rejected_without_desynchronizing() {
     );
     let noop = client.command("L4", "L4 NOOP").await;
     assert!(noop.contains("L4 OK"), "session response: {noop}");
+}
+
+#[tokio::test]
+async fn delete_and_rename_local_only_mailboxes_preserve_messages() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("M1", "M1 LOGIN alice secret").await;
+    assert!(login.contains("M1 OK"), "login response: {login}");
+    let create = client.command("M2", "M2 CREATE \"work/Sent\"").await;
+    assert!(create.contains("M2 OK"), "create response: {create}");
+    let content = b"Subject: saved\r\nFrom: Alice <alice@example.com>\r\n\r\nsaved body\r\n";
+    let prefix = format!("M3 APPEND \"work/Sent\" {{{}}}", content.len());
+    let append = client.command_with_literal("M3", &prefix, content).await;
+    assert!(append.contains("M3 OK"), "append response: {append}");
+
+    let rename = client
+        .command("M4", "M4 RENAME \"work/Sent\" \"work/Archive\"")
+        .await;
+    assert!(rename.contains("M4 OK"), "rename response: {rename}");
+    let list = client.command("M5", "M5 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/Archive\""), "list response: {list}");
+    assert!(!list.contains("\"work/Sent\""), "list response: {list}");
+
+    let select = client.command("M6", "M6 SELECT \"work/Archive\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+    let fetch = client.command("M7", "M7 UID FETCH 1 (BODY.PEEK[])").await;
+    assert!(fetch.contains("saved body"), "fetch response: {fetch}");
+
+    let delete = client.command("M8", "M8 DELETE \"work/Archive\"").await;
+    assert!(delete.contains("M8 OK"), "delete response: {delete}");
+    let list = client.command("M9", "M9 LIST \"\" \"*\"").await;
+    assert!(!list.contains("\"work/Archive\""), "list response: {list}");
+
+    let delete_upstream = client.command("M10", "M10 DELETE \"work/INBOX\"").await;
+    assert!(
+        delete_upstream.contains("M10 NO [CANNOT]"),
+        "upstream delete response: {delete_upstream}"
+    );
+    let rename_upstream = client
+        .command("M11", "M11 RENAME \"work/INBOX\" \"work/Other\"")
+        .await;
+    assert!(
+        rename_upstream.contains("M11 NO [CANNOT]"),
+        "upstream rename response: {rename_upstream}"
+    );
+    let missing = client.command("M12", "M12 SELECT \"work/Archive\"").await;
+    assert!(
+        missing.contains("M12 NO [NONEXISTENT]"),
+        "select response: {missing}"
+    );
+}
+
+#[tokio::test]
+async fn renamed_local_mailbox_survives_restart() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("N1", "N1 LOGIN alice secret").await;
+    assert!(login.contains("N1 OK"), "login response: {login}");
+    let create = client.command("N2", "N2 CREATE \"work/Drafts\"").await;
+    assert!(create.contains("N2 OK"), "create response: {create}");
+    let content = b"Subject: draft\r\n\r\ndraft body\r\n";
+    let prefix = format!("N3 APPEND \"work/Drafts\" {{{}}}", content.len());
+    let append = client.command_with_literal("N3", &prefix, content).await;
+    assert!(append.contains("N3 OK"), "append response: {append}");
+    let rename = client
+        .command("N4", "N4 RENAME \"work/Drafts\" \"work/Later\"")
+        .await;
+    assert!(rename.contains("N4 OK"), "rename response: {rename}");
+    let logout = client.command("N5", "N5 LOGOUT").await;
+    assert!(logout.contains("N5 OK"), "logout response: {logout}");
+    server.shutdown().await.unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("O1", "O1 LOGIN alice secret").await;
+    assert!(login.contains("O1 OK"), "login response: {login}");
+    let select = client.command("O2", "O2 SELECT \"work/Later\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+    let fetch = client.command("O3", "O3 UID FETCH 1 (BODY.PEEK[])").await;
+    assert!(fetch.contains("draft body"), "fetch response: {fetch}");
+}
+
+#[tokio::test]
+async fn rename_rejects_existing_local_mailbox_name() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+
+    let login = client.command("P1", "P1 LOGIN alice secret").await;
+    assert!(login.contains("P1 OK"), "login response: {login}");
+    let first = client.command("P2", "P2 CREATE \"work/Sent\"").await;
+    assert!(first.contains("P2 OK"), "create response: {first}");
+    let second = client.command("P3", "P3 CREATE \"work/Temp\"").await;
+    assert!(second.contains("P3 OK"), "create response: {second}");
+    let rename = client
+        .command("P4", "P4 RENAME \"work/Sent\" \"work/Temp\"")
+        .await;
+    assert!(
+        rename.contains("P4 NO [CONFLICT]"),
+        "rename response: {rename}"
+    );
+    let select = client.command("P5", "P5 SELECT \"work/Sent\"").await;
+    assert!(select.contains("P5 OK"), "select response: {select}");
 }

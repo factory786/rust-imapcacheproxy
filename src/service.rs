@@ -371,6 +371,75 @@ impl MailboxService {
         Err(Error::NotFound(format!("mailbox {local_name}")))
     }
 
+    /// Delete a local-only mailbox and all of its stored content.
+    pub async fn delete_local_mailbox(
+        &self,
+        account_ids: &[AccountId],
+        local_name: &str,
+    ) -> Result<ScopedMailbox> {
+        let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        if !scoped.mailbox.local_only {
+            return Err(Error::Unsupported(format!(
+                "DELETE of upstream mailbox {} is not supported",
+                scoped.local_name
+            )));
+        }
+        if let Some(uidvalidity) = scoped.mailbox.uidvalidity {
+            for message in self
+                .database
+                .list_messages(&scoped.mailbox, uidvalidity)
+                .await?
+            {
+                self.remove_content(&message)?;
+            }
+        }
+        self.database.delete_mailbox(scoped.mailbox.id).await?;
+        Ok(scoped)
+    }
+
+    /// Rename a local-only mailbox.
+    pub async fn rename_local_mailbox(
+        &self,
+        account_ids: &[AccountId],
+        local_name: &str,
+        new_name: &str,
+    ) -> Result<ScopedMailbox> {
+        let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        if !scoped.mailbox.local_only {
+            return Err(Error::Unsupported(format!(
+                "RENAME of upstream mailbox {} is not supported",
+                scoped.local_name
+            )));
+        }
+        let account = self.database.find_account(scoped.mailbox.account).await?;
+        let remote_name = match split_local_mailbox_name(new_name) {
+            Ok((account_name, remote_name)) if account_name == account.name => {
+                remote_name.to_string()
+            }
+            Ok(_) if account_ids.len() != 1 => {
+                return Err(Error::Unavailable(
+                    "mailbox name must be account-scoped when multiple accounts are accessible"
+                        .to_string(),
+                ));
+            }
+            _ if account_ids.len() == 1 => new_name.to_string(),
+            _ => {
+                return Err(Error::Unavailable(
+                    "mailbox name must be account-scoped when multiple accounts are accessible"
+                        .to_string(),
+                ));
+            }
+        };
+        let mailbox = self
+            .database
+            .rename_local_mailbox(scoped.mailbox.id, &remote_name)
+            .await?;
+        Ok(ScopedMailbox {
+            local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+            mailbox,
+        })
+    }
+
     /// Append a message to a local-only mailbox.
     pub async fn append_local_message(
         &self,

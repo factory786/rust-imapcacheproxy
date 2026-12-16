@@ -194,6 +194,8 @@ impl Session {
                     "EXAMINE" => self.select(&command, writer, true).await,
                     "STATUS" => self.status(&command, writer).await,
                     "CREATE" => self.create_mailbox(&command, writer).await,
+                    "DELETE" => self.delete_mailbox(&command, writer).await,
+                    "RENAME" => self.rename_mailbox(&command, writer).await,
                     "SEARCH" => self.search(&command, writer, false).await,
                     "FETCH" => self.fetch(&command, writer, false).await,
                     "STORE" => self.store_flags(&command, writer, false).await,
@@ -210,12 +212,11 @@ impl Session {
                     "SUBSCRIBE" | "UNSUBSCRIBE" => {
                         write_line(writer, &format!("{tag} OK {} completed", command.name)).await
                     }
-                    "DELETE" | "RENAME" | "APPEND" => {
+                    "APPEND" => {
                         write_line(
                             writer,
                             &format!(
-                                "{tag} NO [CANNOT] {} is not supported; change mailboxes upstream",
-                                command.name
+                                "{tag} NO [CANNOT] APPEND requires a literal message; change upstream mailboxes upstream"
                             ),
                         )
                         .await
@@ -463,6 +464,97 @@ impl Session {
         match self.backend.create_mailbox(self.accounts(), name).await {
             Ok(_) => {
                 write_line(writer, &format!("{} OK CREATE completed", command.tag)).await?;
+            }
+            Err(error) => self.respond_error(&command.tag, error, writer).await?,
+        }
+        Ok(())
+    }
+
+    async fn delete_mailbox(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        let Some(name) = command.args.first() else {
+            write_line(
+                writer,
+                &format!("{} BAD DELETE requires a mailbox", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        match self
+            .backend
+            .delete_local_mailbox(self.accounts(), name)
+            .await
+        {
+            Ok(deleted) => {
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.scoped.mailbox.id == deleted.mailbox.id)
+                {
+                    self.selected = None;
+                    self.read_only = false;
+                }
+                write_line(writer, &format!("{} OK DELETE completed", command.tag)).await?;
+            }
+            Err(Error::Unsupported(_)) => {
+                write_line(
+                    writer,
+                    &format!(
+                        "{} NO [CANNOT] DELETE of an upstream mailbox is not supported",
+                        command.tag
+                    ),
+                )
+                .await?;
+            }
+            Err(error) => self.respond_error(&command.tag, error, writer).await?,
+        }
+        Ok(())
+    }
+
+    async fn rename_mailbox(
+        &mut self,
+        command: &ParsedCommand,
+        writer: &mut BufWriter<OwnedWriteHalf>,
+    ) -> Result<()> {
+        if command.args.len() < 2 {
+            write_line(
+                writer,
+                &format!(
+                    "{} BAD RENAME requires old and new mailbox names",
+                    command.tag
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        let old_id = self
+            .selected
+            .as_ref()
+            .map(|snapshot| snapshot.scoped.mailbox.id);
+        match self
+            .backend
+            .rename_local_mailbox(self.accounts(), &command.args[0], &command.args[1])
+            .await
+        {
+            Ok(renamed) => {
+                if old_id == Some(renamed.mailbox.id) {
+                    let snapshot = self.backend.snapshot(renamed).await?;
+                    self.selected = Some(snapshot);
+                }
+                write_line(writer, &format!("{} OK RENAME completed", command.tag)).await?;
+            }
+            Err(Error::Unsupported(_)) => {
+                write_line(
+                    writer,
+                    &format!(
+                        "{} NO [CANNOT] RENAME of an upstream mailbox is not supported",
+                        command.tag
+                    ),
+                )
+                .await?;
             }
             Err(error) => self.respond_error(&command.tag, error, writer).await?,
         }
