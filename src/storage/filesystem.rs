@@ -172,7 +172,27 @@ impl MessageStore for FilesystemMessageStore {
                     length: total.saturating_sub(start),
                 }))
             }
-            MessageSection::MimePart(_) => Ok(None),
+            MessageSection::MimePart(section_id) => {
+                let Some(content) = self.load(reference)? else {
+                    return Ok(None);
+                };
+                let Some((offset, length)) = mime_part_range(&content, section_id) else {
+                    return Ok(None);
+                };
+                drop(content);
+                let mut file = self.open_file(reference)?.ok_or_else(|| {
+                    Error::Storage(format!(
+                        "message {} disappeared while opening a MIME section",
+                        path.display()
+                    ))
+                })?;
+                file.seek(SeekFrom::Start(offset as u64))
+                    .map_err(|error| storage_error("seek MIME section", &path, error))?;
+                Ok(Some(SectionStream {
+                    reader: Box::new(io::BufReader::new(file.take(length as u64))),
+                    length: length as u64,
+                }))
+            }
         }
     }
 
@@ -329,6 +349,11 @@ fn read_header_block(reader: &mut impl Read) -> io::Result<(Vec<u8>, usize, Vec<
 }
 
 fn extract_mime_part(content: &[u8], section: &str) -> Option<Vec<u8>> {
+    let (offset, length) = mime_part_range(content, section)?;
+    Some(content[offset..offset + length].to_vec())
+}
+
+fn mime_part_range(content: &[u8], section: &str) -> Option<(usize, usize)> {
     let parsed = mailparse::parse_mail(content).ok()?;
     let segments: Vec<usize> = section
         .split('.')
@@ -341,17 +366,21 @@ fn extract_mime_part(content: &[u8], section: &str) -> Option<Vec<u8>> {
         }
         if current.subparts.is_empty() {
             if index == segments.len() - 1 && *segment == 1 {
-                return Some(raw_part_body(current));
+                let body = raw_part_body(current);
+                let offset = body.as_ptr() as usize - content.as_ptr() as usize;
+                return Some((offset, body.len()));
             }
             return None;
         }
         current = current.subparts.get(segment - 1)?;
     }
-    Some(raw_part_body(current))
+    let body = raw_part_body(current);
+    let offset = body.as_ptr() as usize - content.as_ptr() as usize;
+    Some((offset, body.len()))
 }
 
-fn raw_part_body(parsed: &mailparse::ParsedMail<'_>) -> Vec<u8> {
-    split_raw_headers_body(parsed.raw_bytes).1.to_vec()
+fn raw_part_body<'a>(parsed: &'a mailparse::ParsedMail<'a>) -> &'a [u8] {
+    split_raw_headers_body(parsed.raw_bytes).1
 }
 
 fn split_raw_headers_body(raw: &[u8]) -> (&[u8], &[u8]) {
@@ -617,6 +646,23 @@ mod tests {
                 .unwrap(),
             StoredContent::Available(b"hello\r\nworld".to_vec())
         );
+    }
+
+    #[test]
+    fn open_section_streams_mime_part_body() {
+        let dir = TestDir::new();
+        let store = store(&dir);
+        let content = b"From: a@example.com\r\nSubject: multipart\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"BOUND\"\r\n\r\n--BOUND\r\nContent-Type: text/plain\r\n\r\nhello\r\n--BOUND\r\nContent-Type: application/octet-stream\r\n\r\nAAECAw==\r\n--BOUND--\r\n".to_vec();
+        let reference = store.store(MessageId::new(5), &content).unwrap();
+
+        let mut stream = store
+            .open_section(&reference, &MessageSection::mime_part("2").unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.length, 8);
+        let mut bytes = Vec::new();
+        stream.reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"AAECAw==");
     }
 
     #[test]

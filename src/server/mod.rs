@@ -806,7 +806,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_buffered_mime_part_returns_limit() {
+    async fn streamed_mime_part_ignores_buffering_limit() {
         let env = setup().await;
         let server = start_with_config(
             &env,
@@ -822,7 +822,8 @@ mod tests {
         client.command("H1", "H1 LOGIN \"alice\" \"secret\"").await;
         client.command("H2", "H2 SELECT \"work/INBOX\"").await;
         let response = client.command("H3", "H3 UID FETCH 101 (BODY[1])").await;
-        assert!(response.contains("NO [LIMIT]"), "{response:?}");
+        assert!(response.contains("BODY[1] {12}"), "{response:?}");
+        assert!(response.contains("first body"), "{response:?}");
     }
 
     #[tokio::test]
