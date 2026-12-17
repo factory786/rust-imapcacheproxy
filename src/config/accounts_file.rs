@@ -86,6 +86,7 @@ struct MailboxPolicyEntry {
     download_recent_days: Option<u64>,
     download_on_demand: Option<bool>,
     content_retention_days: Option<u64>,
+    storage_limit_bytes: Option<u64>,
 }
 
 fn default_port() -> u16 {
@@ -167,6 +168,7 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
                 download_recent_days: mailbox.download_recent_days,
                 download_on_demand: mailbox.download_on_demand,
                 content_retention_days: mailbox.content_retention_days,
+                storage_limit_bytes: mailbox.storage_limit_bytes.filter(|limit| *limit > 0),
             })
             .collect(),
         smtp: entry

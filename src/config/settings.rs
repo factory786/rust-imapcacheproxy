@@ -172,6 +172,8 @@ pub struct MailboxPolicyConfig {
     pub download_on_demand: Option<bool>,
     /// `0` disables retention for this mailbox.
     pub content_retention_days: Option<u64>,
+    /// Complete-content byte limit for this mailbox. Zero disables it.
+    pub storage_limit_bytes: Option<u64>,
 }
 
 /// One independently configured upstream account.

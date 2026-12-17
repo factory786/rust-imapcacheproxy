@@ -233,6 +233,9 @@ pub struct PolicySetArgs {
     /// Age-based content retention in days; 0 disables retention.
     #[arg(long)]
     pub content_retention_days: Option<u64>,
+    /// Complete-content byte limit for the mailbox; 0 disables it.
+    #[arg(long)]
+    pub storage_limit_bytes: Option<u64>,
     /// Confirm writing the configuration file.
     #[arg(long)]
     pub yes: bool,
@@ -657,6 +660,8 @@ mod tests {
             "false",
             "--content-retention-days",
             "90",
+            "--storage-limit-bytes",
+            "4096",
             "--yes",
         ])
         .unwrap();
@@ -669,6 +674,7 @@ mod tests {
                 assert_eq!(args.download_recent_days, Some(7));
                 assert_eq!(args.download_on_demand, Some(false));
                 assert_eq!(args.content_retention_days, Some(90));
+                assert_eq!(args.storage_limit_bytes, Some(4096));
                 assert!(args.yes);
             }
             _ => panic!("unexpected command"),

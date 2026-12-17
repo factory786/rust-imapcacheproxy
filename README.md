@@ -295,6 +295,7 @@ download_on_demand = false
 name = "Archive"
 download_recent_days = 365
 content_retention_days = 0
+storage_limit_bytes = 1073741824
 
 [accounts.smtp]
 host = "smtp.work.example"
@@ -320,7 +321,10 @@ overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
 account fields inherit from global defaults. `download_recent_days = 0` means
 all bodies; `content_retention_days = 0` disables age-based retention for that
-scope. `--health` reports the effective policy when `--accounts-file` is
+scope. `storage_limit_bytes` sets a per-mailbox complete-content limit; zero or
+omitted disables it. Eviction enforces both the mailbox limit and the global
+`--storage-limit-bytes`. `--health` reports each configured mailbox limit and
+its current complete-content usage. `--health` reports the effective policy when `--accounts-file` is
 provided. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
 Configuration, persistence, namespace routing, local authentication, and
 failure-isolated synchronization are implemented. The runtime scheduler starts
@@ -337,7 +341,8 @@ it, and `policy validate` checks a file without writing:
 ```sh
 imapcacheproxy policy set --accounts-file accounts.toml \
   --account work --mailbox INBOX --download-recent-days 7 \
-  --download-on-demand false --content-retention-days 90 --yes
+  --download-on-demand false --content-retention-days 90 \
+  --storage-limit-bytes 1073741824 --yes
 imapcacheproxy policy unset --accounts-file accounts.toml \
   --account work --mailbox INBOX --yes
 imapcacheproxy policy validate --config-file config.toml

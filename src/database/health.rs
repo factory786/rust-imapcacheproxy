@@ -23,6 +23,8 @@ pub struct AccountHealth {
     pub cached_messages: usize,
     pub pending_downloads: usize,
     pub pending_operations: usize,
+    /// Complete-content bytes per mailbox name.
+    pub mailbox_usage: Vec<(String, u64)>,
 }
 
 /// Aggregate counters across all accounts.
@@ -60,6 +62,7 @@ impl Database {
             let mut last_error = None;
             let mut known_messages = 0;
             let mut cached_messages = 0;
+            let mut mailbox_usage = Vec::with_capacity(mailboxes.len());
             for mailbox in &mailboxes {
                 let checkpoint = self.load_mailbox_checkpoint(mailbox.id).await?;
                 last_successful_sync =
@@ -83,6 +86,16 @@ impl Database {
                     .count(self.connection())
                     .await
                     .map_err(db_error)? as usize;
+                let usage = message::Entity::find()
+                    .filter(message::Column::MailboxId.eq(mailbox_id))
+                    .filter(message::Column::ContentState.eq(COMPLETE_CONTENT_STATE))
+                    .all(self.connection())
+                    .await
+                    .map_err(db_error)?
+                    .into_iter()
+                    .map(|message| message.size.max(0) as u64)
+                    .sum();
+                mailbox_usage.push((mailbox.remote_name.clone(), usage));
             }
             let pending_downloads = pending_operation::Entity::find()
                 .filter(pending_operation::Column::AccountId.eq(account_id))
@@ -115,6 +128,7 @@ impl Database {
                 cached_messages,
                 pending_downloads,
                 pending_operations,
+                mailbox_usage,
             };
             totals.accounts += 1;
             totals.mailboxes += entry.mailboxes;

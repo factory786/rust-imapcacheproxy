@@ -1430,7 +1430,17 @@ or validation failure logs a warning and leaves the previous registry in place.
 The reload covers account and mailbox download and retention policy only.
 Listener, storage, database, and credential settings require a restart.
 
-## 11.1.2 Policy editing
+## 11.1.2 Per-mailbox storage limits
+
+Each mailbox policy may set `storage_limit_bytes`. The effective policy carries
+the limit independently of the global limit. Eviction first applies age-based
+retention, then each mailbox limit, then the global limit. Mailbox groups are
+evicted oldest-access first, and already-selected content is not counted twice.
+A zero or omitted mailbox limit disables only that mailbox limit; the global
+limit still applies. Health output reports the configured limit and the current
+complete-content usage for each configured mailbox.
+
+## 11.1.3 Policy editing
 
 `policy set` and `policy unset` edit the TOML configuration file directly with
 `toml_edit`, preserving comments and formatting. The edit is written to a
@@ -1440,7 +1450,7 @@ file serializes editors. Readers do not take the lock; the atomic rename means
 they observe either the old or the new complete file. Invalid input, unknown
 accounts, and missing overrides fail without changing the file.
 
-## 11.1.3 Command-line interface architecture
+## 11.1.4 Command-line interface architecture
 
 The CLI is a thin operator adapter over the same services used by the server.
 It must not duplicate mailbox, policy, Outbox, or storage logic.

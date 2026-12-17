@@ -20,6 +20,8 @@ pub struct EffectiveMailboxPolicy {
     pub download_on_demand: bool,
     /// Age-based content retention. `None` disables retention.
     pub content_retention: Option<Duration>,
+    /// Per-mailbox complete-content byte limit. `None` disables it.
+    pub storage_limit_bytes: Option<u64>,
 }
 
 impl Default for EffectiveMailboxPolicy {
@@ -30,6 +32,7 @@ impl Default for EffectiveMailboxPolicy {
             )),
             download_on_demand: true,
             content_retention: None,
+            storage_limit_bytes: None,
         }
     }
 }
@@ -133,13 +136,15 @@ impl PolicyRegistry {
         policies
     }
 
-    pub fn has_retention(&self) -> bool {
+    pub fn has_limits(&self) -> bool {
         self.global_retention.is_some()
             || self
                 .accounts
                 .values()
                 .chain(self.mailboxes.values())
-                .any(|policy| policy.content_retention.is_some())
+                .any(|policy| {
+                    policy.content_retention.is_some() || policy.storage_limit_bytes.is_some()
+                })
     }
 
     pub fn global_policy(&self) -> EffectiveMailboxPolicy {
@@ -174,6 +179,7 @@ fn effective_account_policy(
         download_window,
         download_on_demand: account.sync_policy.download_on_demand,
         content_retention,
+        storage_limit_bytes: None,
     }
 }
 
@@ -197,6 +203,7 @@ fn effective_mailbox_policy(
             .download_on_demand
             .unwrap_or(account.download_on_demand),
         content_retention,
+        storage_limit_bytes: mailbox.storage_limit_bytes.filter(|limit| *limit > 0),
     }
 }
 
@@ -240,6 +247,7 @@ mod tests {
             download_recent_days: Some(365),
             download_on_demand: Some(false),
             content_retention_days: Some(0),
+            storage_limit_bytes: None,
         }];
         let registry = PolicyRegistry::from_account_configs(
             &[account],
