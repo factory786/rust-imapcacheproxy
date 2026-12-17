@@ -1,12 +1,8 @@
-mod backend;
+mod api;
 mod model;
 mod namespace;
 
-pub use backend::{
-    DeleteRequest, ExpungeRequest, FetchItem, FetchRequest, FetchedContent, FetchedMessage,
-    FlagUpdate, FlagUpdateMode, MailboxBackend, MailboxSelection, MailboxStatus, MessageContent,
-    SearchFilter, SearchQuery, SearchResult, TransferRequest, UidRange,
-};
+pub use api::{FlagUpdate, FlagUpdateMode, SearchFilter, SearchQuery, SearchResult, UidRange};
 pub use model::{
     Account, AccountId, AccountStatus, AuthReference, ContentAvailability, Envelope, Flags,
     Mailbox, MailboxAttributes, MailboxId, Message, MessageId, MessageIdentity, MessageSection,

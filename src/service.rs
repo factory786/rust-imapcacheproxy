@@ -1283,6 +1283,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn service_is_usable_without_an_imap_server() {
+        let fixture = fixture().await;
+        let mailboxes = fixture
+            .service
+            .list_mailboxes(&[fixture.account])
+            .await
+            .unwrap();
+        assert_eq!(mailboxes.len(), 1);
+        assert_eq!(mailboxes[0].local_name, "work/INBOX");
+
+        let scoped = fixture
+            .service
+            .resolve_mailbox(&[fixture.account], "work/INBOX")
+            .await
+            .unwrap();
+        let snapshot = fixture.service.snapshot(scoped).await.unwrap();
+        assert_eq!(snapshot.uidvalidity, 1);
+        assert_eq!(snapshot.messages.len(), 1);
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn service_owns_the_store_handle() {
         let fixture = fixture().await;
         let reference = fixture
