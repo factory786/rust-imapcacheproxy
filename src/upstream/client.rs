@@ -525,6 +525,16 @@ impl ImapUpstream {
         Ok(())
     }
 
+    /// Delete a mailbox.
+    pub async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.session.delete(name).await.map_err(map_imap_error)
+    }
+
+    /// Rename a mailbox.
+    pub async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.session.rename(from, to).await.map_err(map_imap_error)
+    }
+
     /// Log out and close the connection.
     pub async fn logout(mut self) -> Result<()> {
         self.session.logout().await.map_err(map_imap_error)
@@ -827,6 +837,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(uid, Some(TestServerOptions::default().mailboxes[0].uidnext));
+    }
+
+    #[tokio::test]
+    async fn deletes_and_renames_mailboxes() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+        client.rename_mailbox("INBOX", "Archive").await.unwrap();
+        client.delete_mailbox("Archive").await.unwrap();
     }
 
     #[tokio::test]

@@ -29,6 +29,8 @@ pub trait OperationApplier: Send {
         content: &[u8],
         message_id: Option<&str>,
     ) -> Result<Option<u32>>;
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()>;
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()>;
 }
 
 /// Adapter from the concrete upstream client to the replay interface.
@@ -86,6 +88,17 @@ impl OperationApplier for ImapOperationApplier<'_> {
             .await
             .map_err(operation_error)
     }
+
+    async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        self.0.delete_mailbox(name).await.map_err(operation_error)
+    }
+
+    async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+        self.0
+            .rename_mailbox(from, to)
+            .await
+            .map_err(operation_error)
+    }
 }
 
 /// An upstream command rejection cannot succeed by retrying the same operation.
@@ -130,25 +143,32 @@ pub async fn replay_pending_operations(
             }
             Err(error) => return Err(error),
         };
-        if mailbox.attributes.no_select {
+        if mailbox.attributes.no_select && operation.operation_type != "delete_mailbox" {
             service
                 .fail_mailbox_operation(operation.id, "mailbox is not selectable")
                 .await?;
             report.failed += 1;
             continue;
         }
-        if let Err(error) = applier.select(&mailbox.remote_name).await {
-            handle_replay_error(service, &operation, error, &mut report).await?;
-            continue;
+        if operation.operation_type != "delete_mailbox"
+            && operation.operation_type != "rename_mailbox"
+        {
+            if let Err(error) = applier.select(&mailbox.remote_name).await {
+                handle_replay_error(service, &mailbox, &operation, error, &mut report).await?;
+                continue;
+            }
         }
         let outcome = apply_operation(service, applier, &mailbox, &operation).await;
         match outcome {
             Ok(()) => {
                 service.complete_mailbox_operation(operation.id).await?;
+                if operation.operation_type == "delete_mailbox" {
+                    service.finalize_mailbox_delete(mailbox.id).await?;
+                }
                 report.completed += 1;
             }
             Err(error) => {
-                handle_replay_error(service, &operation, error, &mut report).await?;
+                handle_replay_error(service, &mailbox, &operation, error, &mut report).await?;
             }
         }
     }
@@ -213,6 +233,20 @@ async fn apply_operation(
             }
             Ok(())
         }
+        "delete_mailbox" => applier.delete_mailbox(&mailbox.remote_name).await,
+        "rename_mailbox" => {
+            let old_name = operation
+                .data
+                .get("old_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::InvalidData("queued rename has no old name".to_string()))?;
+            let new_name = operation
+                .data
+                .get("new_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::InvalidData("queued rename has no new name".to_string()))?;
+            applier.rename_mailbox(old_name, new_name).await
+        }
         "expunge" => applier.expunge(&parse_uids(&operation.data)?).await,
         "copy" => {
             let destination = parse_destination(&operation.data)?;
@@ -239,6 +273,7 @@ async fn apply_operation(
 
 async fn handle_replay_error(
     service: &MailboxService,
+    mailbox: &crate::mailbox::Mailbox,
     operation: &MailboxOperation,
     error: Error,
     report: &mut OperationReplayReport,
@@ -249,12 +284,14 @@ async fn handle_replay_error(
             service
                 .conflict_mailbox_operation(operation.id, &message)
                 .await?;
+            restore_mailbox_after_failure(service, mailbox, operation).await?;
             report.conflicts += 1;
         }
         Error::Config(_) | Error::InvalidData(_) | Error::Unsupported(_) => {
             service
                 .fail_mailbox_operation(operation.id, &message)
                 .await?;
+            restore_mailbox_after_failure(service, mailbox, operation).await?;
             report.failed += 1;
         }
         _ => {
@@ -265,6 +302,25 @@ async fn handle_replay_error(
         }
     }
     Ok(())
+}
+
+async fn restore_mailbox_after_failure(
+    service: &MailboxService,
+    mailbox: &crate::mailbox::Mailbox,
+    operation: &MailboxOperation,
+) -> Result<()> {
+    match operation.operation_type.as_str() {
+        "delete_mailbox" => service.set_mailbox_sync_status(mailbox.id, "idle").await,
+        "rename_mailbox" => {
+            let old_name = operation
+                .data
+                .get("old_name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::InvalidData("queued rename has no old name".to_string()))?;
+            service.rename_mailbox_by_id(mailbox.id, old_name).await
+        }
+        _ => Ok(()),
+    }
 }
 
 fn parse_mode(data: &Value) -> Result<FlagUpdateMode> {
@@ -341,6 +397,8 @@ mod tests {
         flags: Vec<RemoteFlagUpdate>,
         appended: Vec<(String, Flags, Vec<u8>, Option<String>)>,
         append_uid: Option<u32>,
+        deleted_mailboxes: Vec<String>,
+        renamed_mailboxes: Vec<(String, String)>,
         failures: Mutex<VecDeque<Error>>,
     }
 
@@ -394,6 +452,19 @@ mod tests {
                 message_id.map(str::to_string),
             ));
             Ok(self.append_uid)
+        }
+
+        async fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+            self.next_failure()?;
+            self.deleted_mailboxes.push(name.to_string());
+            Ok(())
+        }
+
+        async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<()> {
+            self.next_failure()?;
+            self.renamed_mailboxes
+                .push((from.to_string(), to.to_string()));
+            Ok(())
         }
     }
 
@@ -680,6 +751,85 @@ mod tests {
             .unwrap()
             .expect("pending append should match");
         assert_eq!(reconciled.identity.uid(), 77);
+    }
+
+    #[tokio::test]
+    async fn delete_mailbox_operation_replays_and_removes_local_mailbox() {
+        let (database, service, account, mailbox) = database().await;
+        database
+            .set_mailbox_sync_status(mailbox, "pending_delete")
+            .await
+            .unwrap();
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "delete_mailbox",
+                &json!({"name": "INBOX"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(applier.deleted_mailboxes, vec!["INBOX"]);
+        assert!(service.find_mailbox(mailbox).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rename_mailbox_operation_replays_upstream() {
+        let (database, service, account, mailbox) = database().await;
+        database.rename_mailbox(mailbox, "Archive").await.unwrap();
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "rename_mailbox",
+                &json!({"old_name": "INBOX", "new_name": "Archive"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(
+            applier.renamed_mailboxes,
+            vec![("INBOX".to_string(), "Archive".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_upstream_rename_restores_the_local_name() {
+        let (database, service, account, mailbox) = database().await;
+        database.rename_mailbox(mailbox, "Archive").await.unwrap();
+        database
+            .enqueue_mailbox_operation(
+                account,
+                mailbox,
+                None,
+                "rename_mailbox",
+                &json!({"old_name": "INBOX", "new_name": "Archive"}),
+            )
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        applier.failures.lock().unwrap().push_back(Error::Conflict(
+            "upstream rejected the command: rename failed".to_string(),
+        ));
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(
+            service.find_mailbox(mailbox).await.unwrap().remote_name,
+            "INBOX"
+        );
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ pub async fn discover_and_persist_mailboxes(
     account_id: AccountId,
 ) -> Result<DiscoveryReport> {
     let remote = source.list_mailboxes().await?;
+    let renaming = service.pending_rename_sources(account_id).await?;
     let existing = service.list_account_mailboxes(account_id).await?;
     let existing_names: BTreeSet<String> = existing
         .iter()
@@ -40,6 +41,9 @@ pub async fn discover_and_persist_mailboxes(
     let mut discovered = 0;
     let mut updated = 0;
     for mailbox in &remote {
+        if renaming.contains(&mailbox.remote_name) {
+            continue;
+        }
         if existing_names.contains(&mailbox.remote_name) {
             updated += 1;
         } else {

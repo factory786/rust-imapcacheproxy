@@ -192,6 +192,25 @@ impl Database {
         Ok(row.id)
     }
 
+    /// Names that a queued rename is moving away from.
+    pub async fn pending_rename_sources(
+        &self,
+        account: AccountId,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let operations = self.pending_mailbox_operations(account).await?;
+        Ok(operations
+            .into_iter()
+            .filter(|operation| operation.operation_type == "rename_mailbox")
+            .filter_map(|operation| {
+                operation
+                    .data
+                    .get("old_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect())
+    }
+
     /// List pending or retryable mailbox modifications for an account.
     pub async fn pending_mailbox_operations(
         &self,
