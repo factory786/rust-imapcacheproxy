@@ -1357,7 +1357,7 @@ recognize Sent, Drafts, Trash, and Junk folders through SPECIAL-USE. The full
 validation suite passes.
 
 **Status:** Complete. G103–G106 are achieved. The operator promoted this
-milestone on 2026-12-16. Upstream APPEND remains backlog.
+milestone on 2026-12-16. Upstream APPEND is tracked by G107 in Milestone 21.
 
 ## Milestone 20 — QRESYNC/VANISHED Synchronization
 
@@ -1372,6 +1372,23 @@ correctly, and the full validation suite passes.
 
 **Status:** Complete. G102 is achieved and G36 is complete. The operator
 promoted the deferred QRESYNC work on 2026-12-16. See `GOALS.md` G102 and G36.
+
+## Milestone 21 — Remaining Backlog Completion
+
+- Implement queued upstream APPEND (G107).
+- Implement upstream DELETE and RENAME (G108).
+- Implement local client TLS (G109).
+- Implement policy hot reload (G110).
+- Implement a policy editing interface (G111).
+- Implement per-mailbox storage limits (G112).
+- Implement the local-destination move policy (G113).
+
+**Exit condition:** Every remaining backlog goal is implemented, tested, and
+documented. Security-sensitive G109 completes the security review required by
+`AGENTS.md` §8 before implementation. The full validation suite passes.
+
+**Status:** ⬜ Not started. Assigned on 2026-12-16 by operator request. No
+implementation branch has been created.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1434,12 +1451,14 @@ for context and are not eligible for selection. The active registry is:
 | 18 | Durable event log or outbox | G101 | Complete |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
+| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113 | ⬜ Not started |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10–20 are complete. No goal with a formal
-milestone assignment remains incomplete or deferred. Items listed as backlog in
-`GOALS.md` are still unassigned and cannot be selected until the operator
-assigns them to a milestone.
+point for a bulk run. Milestones 10–20 are complete. Milestone 21 is assigned
+and not started; it is the next valid milestone. Every remaining backlog item
+listed in `GOALS.md` §15.2 has a stable goal ID and belongs to Milestone 21.
+G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
+implementation.
 
 ### 16.2 Milestone decision log
 
@@ -1766,6 +1785,33 @@ performed before the correction; Milestone 14 evidence is preserved on
   use in-process test servers.
 - **Outcome:** G93, G102, and G36 are achieved. Milestones 11 and 20 are
   complete.
+
+### 2026-12-16 — Milestone 21 — Remaining backlog assignment
+
+- **Operator request:** "create Goals for remaining backlog and assign them to a
+  milestone first", after documenting the security problem and merging the
+  G93/G102 work.
+- **Milestone and exit condition:** Milestone 21, Remaining Backlog Completion.
+  Exit condition: G107–G113 are implemented, tested, and documented, including
+  the G109 security review, and the full validation suite passes.
+- **Questions asked (with recommendations):** None. The operator asked for goal
+  creation and milestone assignment before implementation. Scope was taken from
+  the previously documented backlog.
+- **Operator answers or explicit delegation:** Create goals and assign them to
+  a milestone first.
+- **Accepted decisions:** G107 (queued upstream APPEND), G108 (upstream DELETE
+  and RENAME), G109 (local client TLS), G110 (policy hot reload), G111 (policy
+  editing interface), G112 (per-mailbox storage limits), and G113
+  (local-destination move policy) are created and assigned only to Milestone
+  21. G111 is specified as an operator interface; a web UI is not required.
+  G109 is security-sensitive.
+- **Deferrals and partial-goal treatment:** No goal is deferred. All seven goals
+  are `⬜ Not achieved`.
+- **Validation commands and limits:** Documentation-only goal and milestone
+  creation. No implementation branch was created and no code validation was
+  required beyond the post-merge suite.
+- **Outcome:** Milestone 21 is assigned and not started. It is the next valid
+  milestone.
 
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 

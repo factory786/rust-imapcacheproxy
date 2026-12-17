@@ -3138,8 +3138,8 @@ Keep message copies inside the local cache when the destination is local-only.
 local-only mailbox does not modify the upstream source, because the accepted
 Milestone 19 decision forbids queueing an upstream operation for a local-only
 destination. The source message can reappear after the next upstream
-synchronization. Upstream queued APPEND and a local-destination move policy
-remain backlog.
+synchronization. Upstream queued APPEND is tracked by G107 and the
+local-destination move policy by G113 in Milestone 21.
 
 **Validation:** `cargo fmt --check`, `cargo check`,
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
@@ -3178,6 +3178,111 @@ passed: 213 library tests, 16 integration tests, 4 codec tests, and 1 ignored
 real-client test.
 
 **Commit:** `b24be16`.
+
+---
+
+# 15.2 Remaining backlog goals (Milestone 21)
+
+These goals were created from the remaining backlog and assigned to Milestone
+21 before implementation. Their status is `⬜ Not achieved`.
+
+### G107 — Implement queued upstream APPEND ⬜
+
+Accept `APPEND` for upstream-backed mailboxes and replay it through the
+persistent operation queue.
+
+**Acceptance criteria:**
+- `APPEND` to a synchronized upstream mailbox stores the message and queues an
+  upstream append operation.
+- The operation is replayed when connectivity returns, with flags and optional
+  internal date.
+- `APPENDUID` is used when the server advertises UIDPLUS; servers without it
+  reconcile the appended message by synchronization without creating a
+  duplicate.
+- Permanent rejections and transient failures follow the existing operation
+  retry and conflict rules.
+- Tests cover online append, offline queueing, reconnect replay, duplicate
+  prevention, and a server without UIDPLUS.
+
+### G108 — Implement upstream DELETE and RENAME ⬜
+
+Support mailbox deletion and renaming for upstream-backed mailboxes.
+
+**Acceptance criteria:**
+- `DELETE` queues an upstream delete and removes the local mailbox only after
+  the upstream operation succeeds.
+- `RENAME` queues an upstream rename and updates the local name and namespace
+  consistently.
+- Local-only mailbox behavior remains unchanged.
+- Missing, non-empty, or rejected upstream operations are recorded as
+  conflicts without corrupting local state.
+- Tests cover online and offline delete/rename, restart replay, and conflict
+  handling.
+
+### G109 — Implement local client TLS ⬜
+
+Add optional TLS for the local IMAP listener.
+
+**Acceptance criteria:**
+- Certificate and key paths are configurable and validated at startup.
+- TLS 1.2 and 1.3 are supported through the existing rustls stack.
+- TLS is established before the IMAP greeting; plaintext clients are rejected
+  when TLS is enabled.
+- Invalid, mismatched, or unreadable certificate/key material fails startup
+  with a clear error.
+- Loopback remains the default bind address.
+- Tests cover a successful TLS session, invalid certificate material, and no
+  silent downgrade.
+
+### G110 — Implement policy hot reload ⬜
+
+Reload account and mailbox policy changes without restarting the service.
+
+**Acceptance criteria:**
+- A signal or documented file-change trigger reloads the accounts file.
+- Invalid reloads keep the previous configuration and log a clear error.
+- New downloads and eviction use the new policy; in-flight work completes with
+  a consistent snapshot.
+- Reload does not interrupt active client sessions or synchronization.
+- Tests cover valid reload, invalid reload, and concurrent access.
+
+### G111 — Implement a policy editing interface ⬜
+
+Provide an operator interface for inspecting and editing policy overrides.
+
+**Acceptance criteria:**
+- The interface lists effective global, account, and mailbox policy.
+- An operator can set or remove a mailbox override.
+- Writes are validated and atomic; invalid input changes nothing.
+- Credentials and message content are never exposed.
+- The interface is local-only and documented.
+- Tests cover set, unset, validation failure, and concurrent reads.
+
+### G112 — Implement per-mailbox storage limits ⬜
+
+Add storage limits scoped to one mailbox.
+
+**Acceptance criteria:**
+- A mailbox can configure a byte limit independently of the global limit.
+- Eviction enforces the mailbox limit and the global limit.
+- A zero or omitted limit disables the per-mailbox limit.
+- Configuration validation rejects invalid limits.
+- `--health` reports the effective limit and current usage.
+- Tests cover under-limit, over-limit, zero-limit, and global-limit interaction.
+
+### G113 — Implement local-destination move policy ⬜
+
+Allow an operator to choose how moving from an upstream mailbox to a local-only
+mailbox affects the upstream source.
+
+**Acceptance criteria:**
+- Policies are `reject` (default), `copy_only`, and `move_after_copy`.
+- `reject` preserves current behavior.
+- `copy_only` copies locally and leaves the upstream source unchanged.
+- `move_after_copy` copies locally and queues an upstream delete; failure is
+  recorded as a conflict without losing the local copy.
+- The policy is validated at startup and reported in `--health`.
+- Tests cover each policy and upstream failure.
 
 ---
 
