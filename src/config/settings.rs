@@ -55,6 +55,45 @@ impl std::str::FromStr for LocalDestinationMovePolicy {
     }
 }
 
+/// Account lifecycle state stored in the metadata database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountLifecycle {
+    /// Account exists but authentication has not completed.
+    PendingAuth,
+    /// Account is synchronized and available to clients.
+    #[default]
+    Active,
+    /// Account is retained for optional read-only cache access.
+    CachedOnly,
+    /// Account is retained but not served or synchronized.
+    Disabled,
+}
+
+impl AccountLifecycle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingAuth => "pending_auth",
+            Self::Active => "active",
+            Self::CachedOnly => "cached_only",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+impl std::str::FromStr for AccountLifecycle {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "pending_auth" => Ok(Self::PendingAuth),
+            "active" => Ok(Self::Active),
+            "cached_only" => Ok(Self::CachedOnly),
+            "disabled" => Ok(Self::Disabled),
+            other => Err(Error::Config(format!("unknown account lifecycle {other}"))),
+        }
+    }
+}
+
 /// Transport security used for the upstream IMAP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecurityMode {
@@ -216,6 +255,10 @@ pub struct MailboxPolicyConfig {
 /// One independently configured upstream account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountConfig {
+    /// Immutable account identity. Empty means generate one when stored.
+    pub uuid: String,
+    /// Stored lifecycle state.
+    pub lifecycle: AccountLifecycle,
     /// Stable local account name used in the mailbox namespace.
     pub name: String,
     pub upstream: UpstreamConfig,
@@ -227,6 +270,8 @@ pub struct AccountConfig {
     pub backoff: Duration,
     /// Local users allowed to access this account. Empty means all local users.
     pub local_users: Vec<String>,
+    /// Whether a cached-only account may be served.
+    pub cached_only_serving: bool,
     pub sync_policy: SyncPolicyConfig,
     /// Policy for moving messages to a local-only mailbox.
     pub local_move_policy: LocalDestinationMovePolicy,
@@ -238,6 +283,8 @@ pub struct AccountConfig {
 impl Default for AccountConfig {
     fn default() -> Self {
         Self {
+            uuid: String::new(),
+            lifecycle: AccountLifecycle::default(),
             name: String::new(),
             upstream: UpstreamConfig::default(),
             auth_reference: String::new(),
@@ -246,6 +293,7 @@ impl Default for AccountConfig {
             connection_limit: 1,
             backoff: Duration::from_secs(30),
             local_users: Vec::new(),
+            cached_only_serving: false,
             sync_policy: SyncPolicyConfig::default(),
             local_move_policy: LocalDestinationMovePolicy::default(),
             retention: AccountRetentionConfig::default(),
@@ -259,6 +307,11 @@ impl AccountConfig {
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             return Err(Error::Config("account name must not be empty".to_string()));
+        }
+        if !self.uuid.is_empty() && self.uuid.chars().any(char::is_whitespace) {
+            return Err(Error::Config(
+                "account uuid must not contain whitespace".to_string(),
+            ));
         }
         if self.name.chars().any(|character| {
             character.is_whitespace() || character == '/' || character.is_control()
@@ -432,6 +485,8 @@ pub struct Config {
     pub sync_token: Option<SyncToken>,
     /// Largest literal accepted by the internal synchronization listener.
     pub sync_max_literal_bytes: u64,
+    /// Optional Unix-domain control socket for runtime account management.
+    pub control_socket: Option<PathBuf>,
     /// Optional Unix-domain socket for the internal RPC adapter.
     pub rpc_socket: Option<PathBuf>,
     /// Token required by the internal RPC adapter.
@@ -464,6 +519,7 @@ impl Default for Config {
             sync_listen: None,
             sync_token: None,
             sync_max_literal_bytes: DEFAULT_SYNC_MAX_LITERAL_BYTES,
+            control_socket: None,
             rpc_socket: None,
             rpc_token: None,
             rpc_max_frame_bytes: DEFAULT_RPC_MAX_FRAME_BYTES,
@@ -489,12 +545,6 @@ impl Config {
                 "local_tls_cert and local_tls_key must be configured together".to_string(),
             ));
         }
-        if self.accounts.is_empty() {
-            return Err(Error::Config(
-                "at least one upstream account must be configured".to_string(),
-            ));
-        }
-
         if self.max_fetch_bytes == 0 {
             return Err(Error::Config(
                 "max_fetch_bytes must be greater than zero".to_string(),
@@ -517,6 +567,13 @@ impl Config {
         }
         if self.log_level.trim().is_empty() {
             return Err(Error::Config("log_level must not be empty".to_string()));
+        }
+        if let Some(socket) = &self.control_socket {
+            if socket.as_os_str().is_empty() {
+                return Err(Error::Config(
+                    "control_socket must not be empty".to_string(),
+                ));
+            }
         }
         if let Some(socket) = &self.rpc_socket {
             if socket.as_os_str().is_empty() {
@@ -769,11 +826,8 @@ mod tests {
     }
 
     #[test]
-    fn default_config_is_incomplete_until_an_account_is_set() {
-        let err = Config::default().validate().unwrap_err();
-        assert!(
-            matches!(err, Error::Config(message) if message.contains("at least one upstream account"))
-        );
+    fn default_config_allows_zero_accounts() {
+        assert_eq!(Config::default().validate(), Ok(()));
     }
 
     #[test]

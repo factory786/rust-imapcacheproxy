@@ -40,6 +40,7 @@ async fn setup() -> (TestDir, Database, FilesystemMessageStore, Mailbox) {
     let database = Database::connect(&config).await.unwrap();
     database.run_migrations().await.unwrap();
     let account = account::ActiveModel {
+        uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
         local_name: Set("work".to_string()),
         upstream_host: Set("imap.example.com".to_string()),
         upstream_port: Set(993),

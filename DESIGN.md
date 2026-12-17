@@ -1445,7 +1445,46 @@ validation.
 
 ---
 
-## 10.3 Credential Vault
+## 10.3 Control socket security problem and handling
+
+The local control socket is a privileged local interface. It can add, disable,
+enable, remove, and purge accounts, and it changes the account set used for
+local IMAP authorization and synchronization. If another local user or process
+can connect to it, that process can take over account lifecycle management,
+remove access, or purge cached data.
+
+The socket also exposes account metadata in `server status`: local names, UUIDs,
+lifecycle, synchronization status, and local-user access lists. It never returns
+passwords, tokens, or message content.
+
+Required handling:
+
+1. The control socket is Unix-domain only. It must not be replaced by a TCP
+   listener or exposed through a network interface.
+2. The default path is `$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling
+   back to the database directory. The path is configurable for containers and
+   tests.
+3. The socket is created with mode `0600`. The parent directory must be owned
+   and writable by the service account.
+4. The server checks the connecting peer's user ID with Unix peer credentials
+   and rejects connections from other users before reading a request.
+5. Requests are newline-delimited JSON with a bounded line size. Malformed
+   requests receive an error response and do not change state.
+6. Account mutations are written to the database first and then applied to the
+   running scheduler and authorization set. A failed reload is reported; the
+   database remains the authoritative record and the next successful reload
+   repairs runtime state.
+7. `account purge` requires explicit CLI confirmation and is the only operation
+   that deletes cached content. Removal retains data as `cached_only`.
+8. Control logs record lifecycle changes and failures but never credentials,
+   tokens, or message content.
+
+Residual risk: the service account and root can control the socket. A local
+process running as the service account can also replace the socket while the
+server is stopped. The design does not defend against a compromised service
+account or host; filesystem and runtime isolation remain the outer boundary.
+
+## 10.4 Credential Vault
 
 Credential material is encrypted at rest with envelope encryption.
 

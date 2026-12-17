@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestone 21 complete; account management, cached-only access, credential vault, and authentication goals G115–G120 planned in Milestones 22–25
+**Status:** Active development — Milestones 21–22 complete; cached-only access, credential vault, and authentication goals G117–G120 planned in Milestones 23–25
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -69,8 +69,8 @@ _Last updated: 2026-12-15._
 | 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
-| 15.3 Account management and credential vault | 0 | 0 | 6 | 0 |
-| **Total** | **114** | **0** | **6** | **0** |
+| 15.3 Account management and credential vault | 2 | 0 | 4 | 0 |
+| **Total** | **116** | **0** | **4** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3552,7 +3552,7 @@ These goals define the database-authoritative account model, cached-only access,
 runtime control plane, encrypted credential vault, dynamic authentication, and
 final multi-user vault support. They are planned after Milestone 21.
 
-### G115 — Make the account database authoritative and add account management CLI ⬜
+### G115 — Make the account database authoritative and add account management CLI ✅
 
 Replace runtime account configuration with database-owned account records and
 add lifecycle management through the `account` command group.
@@ -3581,7 +3581,49 @@ add lifecycle management through the `account` command group.
   idempotent TOML import, metadata-only export, policy migration, and CLI
   parsing.
 
-### G116 — Add a runtime account control plane and zero-account startup ⬜
+**Implementation evidence (2026-12-15, Milestone 22):**
+- `src/database/migrations/m20261218_000009_add_account_lifecycle.rs` adds
+  `uuid`, `lifecycle`, `local_users`, `cached_only_serving`, and
+  `settings_json`, and backfills UUIDs for existing rows.
+- `src/database/accounts.rs` treats the database as authoritative, preserves
+  UUIDs, matches by UUID, local name, then remote tuple for import, and exposes
+  `account_configs()` for export and policy reconstruction.
+- `src/config/settings.rs` defines `AccountLifecycle` and persists lifecycle,
+  local access, cached-only opt-in, and policy overrides in the account record.
+- `src/cli.rs` removes the legacy top-level account flags and `--accounts-file`,
+  and adds `account add`, `list`, `show`, `disable`, `enable`, `remove`,
+  `purge`, `import`, and `export`.
+- `src/main.rs` implements the account commands, versioned metadata-only TOML
+  export/import, explicit purge confirmation, and policy persistence through
+  the account record.
+- `src/config/accounts_file.rs` validates the TOML version and preserves UUID
+  and lifecycle on import.
+- `README.md` and `DESIGN.md` document the account command group and migration
+  behavior.
+
+**Tests:**
+- `database::accounts::tests::sync_accounts_inserts_and_updates_without_duplicates`
+- `database::accounts::tests::import_reattaches_by_remote_tuple_and_preserves_uuid`
+- `database::accounts::tests::lifecycle_and_purge_are_persisted`
+- `database::migrations::tests::account_lifecycle_migration_backfills_uuid_for_existing_rows`
+- `config::accounts_file::tests::rejects_unsupported_file_versions_and_keeps_uuid`
+- `cli::tests::parses_account_add_and_lifecycle_commands`
+- `cli::tests::parses_account_import_export_and_purge`
+- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
+  covers add, disable, remove, enable, purge, versioned export, metadata-only
+  export, policy persistence, import, and UUID preservation.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** Existing TOML account definitions remain accepted at
+startup and imported once for backward compatibility. They are not the
+authoritative runtime source.
+
+**Commit:** pending.
+
+### G116 — Add a runtime account control plane and zero-account startup ✅
 
 Allow account lifecycle changes against a running server without restart, and
 allow the server to start with no accounts.
@@ -3600,6 +3642,44 @@ allow the server to start with no accounts.
 - Control-socket failures are reported without leaving partial account state.
 - Tests cover zero-account startup, runtime add/remove, authorization reload,
   scheduler reload, unauthorized access, and concurrent requests.
+
+**Implementation evidence (2026-12-15, Milestone 22):**
+- `src/control.rs` implements the Unix-domain control server, JSON request
+  protocol, peer-UID check, `0600` socket mode, status response, and runtime
+  account mutations.
+- `src/main.rs` starts the control socket in full server mode, implements
+  `server status`, and routes account lifecycle commands through the socket
+  when the server is running.
+- `src/server/auth.rs` allows the local authenticator account set to be
+  replaced without restart.
+- `src/upstream/scheduler.rs` supports account registration, listing, and
+  unregistration so synchronization jobs follow lifecycle changes.
+- `src/control.rs` reloads policies, authorization, and scheduler jobs after
+  every mutation and removes orphaned content after purge.
+- `DESIGN.md` §10.3 records the control-socket security problem, handling, and
+  residual risk.
+
+**Tests:**
+- `control::tests::control_socket_adds_disables_and_purges_accounts` verifies
+  runtime add, disable, purge, authorization reload, and scheduler reload.
+- `control::tests::control_socket_handles_concurrent_requests_and_rejects_malformed_input`
+  verifies concurrent requests, malformed input, and `0600` permissions.
+- `control::tests::peer_uid_check_rejects_other_users` verifies the same-user
+  peer check.
+- `control::tests::zero_account_status_is_reported` verifies zero-account state.
+- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
+  starts the real binary with zero accounts and exercises `server status` and
+  runtime account commands.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** The socket is protected by filesystem permissions and
+peer UID checks, not a separate token. The service account and root remain
+trusted.
+
+**Commit:** pending.
 
 ### G117 — Implement cached-only account lifecycle and access ⬜
 

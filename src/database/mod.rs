@@ -441,6 +441,7 @@ mod tests {
         database.run_migrations().await.unwrap();
         let transaction = database.connection().begin().await.unwrap();
         entities::account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set("rollback".to_string()),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),

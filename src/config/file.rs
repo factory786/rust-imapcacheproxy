@@ -45,6 +45,8 @@ struct ConfigFile {
     #[serde(default)]
     sync_max_literal_bytes: Option<u64>,
     #[serde(default)]
+    control_socket: Option<PathBuf>,
+    #[serde(default)]
     rpc_socket: Option<PathBuf>,
     #[serde(default)]
     rpc_max_frame_bytes: Option<u64>,
@@ -114,6 +116,7 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         sync_max_literal_bytes: file
             .sync_max_literal_bytes
             .unwrap_or(defaults.sync_max_literal_bytes),
+        control_socket: file.control_socket,
         rpc_socket: file.rpc_socket,
         rpc_token: None,
         rpc_max_frame_bytes: file

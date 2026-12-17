@@ -129,6 +129,19 @@ impl SyncScheduler {
         true
     }
 
+    /// Return the currently registered accounts.
+    pub fn registered_accounts(&self) -> Vec<AccountId> {
+        self.lock().schedules.keys().copied().collect()
+    }
+
+    /// Remove an account and discard its queued jobs.
+    pub fn unregister_account(&self, account: AccountId) -> bool {
+        let mut state = self.lock();
+        let removed = state.schedules.remove(&account).is_some();
+        state.queued.retain(|job| job.account != account);
+        removed
+    }
+
     /// Queue a job once. Active and queued duplicates are rejected.
     pub fn enqueue(&self, account: AccountId, kind: SyncJobKind, now: i64) -> bool {
         let mut state = self.lock();

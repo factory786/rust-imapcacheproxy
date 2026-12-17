@@ -1,6 +1,10 @@
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use serde::{Deserialize, Serialize};
 
-use crate::config::AccountConfig;
+use crate::config::{
+    AccountConfig, AccountLifecycle, AccountRetentionConfig, LocalDestinationMovePolicy,
+    MailboxPolicyConfig, SecurityMode, SmtpConfig, SyncPolicyConfig, UpstreamConfig,
+};
 use crate::error::{Error, Result};
 use crate::mailbox::{Account, AccountId, AccountStatus, AuthReference, TlsConfig, TlsMode};
 
@@ -8,17 +12,44 @@ use super::entities::account;
 use super::{db_error, now_epoch, Database};
 
 impl Database {
-    /// Insert or update configured accounts, preserving runtime status.
+    /// Insert or update account definitions, preserving runtime status.
     pub async fn sync_accounts(&self, accounts: &[AccountConfig]) -> Result<Vec<account::Model>> {
+        self.upsert_accounts(accounts, false).await
+    }
+
+    /// Import account definitions, allowing remote-tuple reattachment when the
+    /// local name and UUID do not match an existing row.
+    pub async fn import_accounts(&self, accounts: &[AccountConfig]) -> Result<Vec<account::Model>> {
+        self.upsert_accounts(accounts, true).await
+    }
+
+    async fn upsert_accounts(
+        &self,
+        accounts: &[AccountConfig],
+        allow_remote_match: bool,
+    ) -> Result<Vec<account::Model>> {
         let mut stored = Vec::with_capacity(accounts.len());
         for config in accounts {
-            let existing = account::Entity::find()
-                .filter(account::Column::LocalName.eq(&config.name))
-                .one(self.connection())
-                .await
-                .map_err(db_error)?;
+            config.validate()?;
+            let existing = self
+                .find_account_row_for_sync(config, allow_remote_match)
+                .await?;
+            let uuid = existing
+                .as_ref()
+                .map(|row| row.uuid.clone())
+                .filter(|value| !value.is_empty())
+                .or_else(|| (!config.uuid.is_empty()).then(|| config.uuid.clone()))
+                .unwrap_or_else(new_account_uuid);
+            let settings = StoredSettings::from_config(config);
+            let settings_json = serde_json::to_string(&settings)
+                .map_err(|error| Error::Database(format!("serialize account settings: {error}")))?;
+            let local_users = serde_json::to_string(&config.local_users).map_err(|error| {
+                Error::Database(format!("serialize account local users: {error}"))
+            })?;
             let model = if let Some(existing) = existing {
                 let mut active: account::ActiveModel = existing.into();
+                active.uuid = Set(uuid);
+                active.local_name = Set(config.name.clone());
                 active.upstream_host = Set(config.upstream.host.clone());
                 active.upstream_port = Set(i32::from(config.upstream.port));
                 active.username = Set(config.upstream.username.clone());
@@ -28,10 +59,15 @@ impl Database {
                 active.allow_plaintext = Set(config.allow_plaintext);
                 active.connection_limit = Set(i32::from(config.connection_limit));
                 active.backoff_seconds = Set(config.backoff.as_secs() as i64);
+                active.lifecycle = Set(config.lifecycle.as_str().to_string());
+                active.local_users = Set(local_users);
+                active.cached_only_serving = Set(config.cached_only_serving);
+                active.settings_json = Set(settings_json);
                 active.updated_at = Set(now_epoch());
                 active.update(self.connection()).await.map_err(db_error)?
             } else {
                 account::ActiveModel {
+                    uuid: Set(uuid),
                     local_name: Set(config.name.clone()),
                     upstream_host: Set(config.upstream.host.clone()),
                     upstream_port: Set(i32::from(config.upstream.port)),
@@ -43,6 +79,10 @@ impl Database {
                     connection_limit: Set(i32::from(config.connection_limit)),
                     backoff_seconds: Set(config.backoff.as_secs() as i64),
                     status: Set("unknown".to_string()),
+                    lifecycle: Set(config.lifecycle.as_str().to_string()),
+                    local_users: Set(local_users),
+                    cached_only_serving: Set(config.cached_only_serving),
+                    settings_json: Set(settings_json),
                     created_at: Set(now_epoch()),
                     updated_at: Set(now_epoch()),
                     ..Default::default()
@@ -56,6 +96,41 @@ impl Database {
         Ok(stored)
     }
 
+    async fn find_account_row_for_sync(
+        &self,
+        config: &AccountConfig,
+        allow_remote_match: bool,
+    ) -> Result<Option<account::Model>> {
+        if !config.uuid.is_empty() {
+            if let Some(row) = account::Entity::find()
+                .filter(account::Column::Uuid.eq(&config.uuid))
+                .one(self.connection())
+                .await
+                .map_err(db_error)?
+            {
+                return Ok(Some(row));
+            }
+        }
+        if let Some(row) = account::Entity::find()
+            .filter(account::Column::LocalName.eq(&config.name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+        {
+            return Ok(Some(row));
+        }
+        if allow_remote_match {
+            return account::Entity::find()
+                .filter(account::Column::UpstreamHost.eq(&config.upstream.host))
+                .filter(account::Column::UpstreamPort.eq(i32::from(config.upstream.port)))
+                .filter(account::Column::Username.eq(&config.upstream.username))
+                .one(self.connection())
+                .await
+                .map_err(db_error);
+        }
+        Ok(None)
+    }
+
     /// List configured accounts.
     pub async fn list_accounts(&self) -> Result<Vec<Account>> {
         let rows = account::Entity::find()
@@ -64,6 +139,35 @@ impl Database {
             .await
             .map_err(db_error)?;
         rows.into_iter().map(account_from_model).collect()
+    }
+
+    /// List stored account rows, including lifecycle and local access metadata.
+    pub async fn list_account_models(&self) -> Result<Vec<account::Model>> {
+        account::Entity::find()
+            .order_by_asc(account::Column::LocalName)
+            .all(self.connection())
+            .await
+            .map_err(db_error)
+    }
+
+    /// Reconstruct importable account definitions from stored rows.
+    pub async fn account_configs(&self) -> Result<Vec<AccountConfig>> {
+        self.list_account_models()
+            .await?
+            .into_iter()
+            .map(account_config_from_model)
+            .collect()
+    }
+
+    /// Load one account definition by local name.
+    pub async fn account_config_by_name(&self, name: &str) -> Result<AccountConfig> {
+        let row = account::Entity::find()
+            .filter(account::Column::LocalName.eq(name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        account_config_from_model(row)
     }
 
     /// Load one account by local identifier.
@@ -93,6 +197,221 @@ impl Database {
         active.update(self.connection()).await.map_err(db_error)?;
         Ok(())
     }
+
+    /// Change an account lifecycle state.
+    pub async fn set_account_lifecycle(
+        &self,
+        name: &str,
+        lifecycle: AccountLifecycle,
+    ) -> Result<()> {
+        let row = account::Entity::find()
+            .filter(account::Column::LocalName.eq(name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        let mut active: account::ActiveModel = row.into();
+        active.lifecycle = Set(lifecycle.as_str().to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Delete an account and all dependent rows through cascading foreign keys.
+    pub async fn purge_account(&self, name: &str) -> Result<()> {
+        let result = account::Entity::delete_many()
+            .filter(account::Column::LocalName.eq(name))
+            .exec(self.connection())
+            .await
+            .map_err(db_error)?;
+        if result.rows_affected == 0 {
+            return Err(Error::NotFound(format!("account {name}")));
+        }
+        Ok(())
+    }
+}
+
+fn new_account_uuid() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct StoredSettings {
+    #[serde(default)]
+    sync_policy: StoredSyncPolicy,
+    #[serde(default)]
+    local_move_policy: String,
+    #[serde(default)]
+    retention_days: Option<u64>,
+    #[serde(default)]
+    mailbox_policies: Vec<StoredMailboxPolicy>,
+    #[serde(default)]
+    smtp: Option<StoredSmtp>,
+}
+
+impl StoredSettings {
+    fn from_config(config: &AccountConfig) -> Self {
+        Self {
+            sync_policy: StoredSyncPolicy {
+                download_recent_days: config.sync_policy.download_recent_days,
+                download_on_demand: config.sync_policy.download_on_demand,
+            },
+            local_move_policy: config.local_move_policy.as_str().to_string(),
+            retention_days: config.retention.content_retention_days,
+            mailbox_policies: config
+                .mailbox_policies
+                .iter()
+                .map(|mailbox| StoredMailboxPolicy {
+                    name: mailbox.name.clone(),
+                    download_recent_days: mailbox.download_recent_days,
+                    download_on_demand: mailbox.download_on_demand,
+                    content_retention_days: mailbox.content_retention_days,
+                    storage_limit_bytes: mailbox.storage_limit_bytes,
+                })
+                .collect(),
+            smtp: config.smtp.as_ref().map(|smtp| StoredSmtp {
+                host: smtp.host.clone(),
+                port: smtp.port,
+                security: smtp.security.as_str().to_string(),
+                username: smtp.username.clone(),
+                auth_reference: smtp.auth_reference.clone(),
+                from: smtp.from.clone(),
+                tls_server_name: smtp.tls_server_name.clone(),
+                allow_plaintext: smtp.allow_plaintext,
+                max_attempts: smtp.max_attempts,
+                retry_backoff_seconds: smtp.retry_backoff.as_secs(),
+            }),
+        }
+    }
+
+    fn into_config(
+        self,
+    ) -> (
+        SyncPolicyConfig,
+        LocalDestinationMovePolicy,
+        AccountRetentionConfig,
+        Vec<MailboxPolicyConfig>,
+        Option<SmtpConfig>,
+    ) {
+        let sync_policy = SyncPolicyConfig {
+            download_recent_days: self.sync_policy.download_recent_days,
+            download_on_demand: self.sync_policy.download_on_demand,
+        };
+        let local_move_policy = self
+            .local_move_policy
+            .parse()
+            .unwrap_or(LocalDestinationMovePolicy::Reject);
+        let retention = AccountRetentionConfig {
+            content_retention_days: self.retention_days,
+        };
+        let mailbox_policies = self
+            .mailbox_policies
+            .into_iter()
+            .map(|mailbox| MailboxPolicyConfig {
+                name: mailbox.name,
+                download_recent_days: mailbox.download_recent_days,
+                download_on_demand: mailbox.download_on_demand,
+                content_retention_days: mailbox.content_retention_days,
+                storage_limit_bytes: mailbox.storage_limit_bytes,
+            })
+            .collect();
+        let smtp = self.smtp.map(|smtp| SmtpConfig {
+            host: smtp.host,
+            port: smtp.port,
+            security: parse_security(&smtp.security),
+            username: smtp.username,
+            auth_reference: smtp.auth_reference,
+            from: smtp.from,
+            tls_server_name: smtp.tls_server_name,
+            allow_plaintext: smtp.allow_plaintext,
+            max_attempts: smtp.max_attempts,
+            retry_backoff: std::time::Duration::from_secs(smtp.retry_backoff_seconds),
+        });
+        (
+            sync_policy,
+            local_move_policy,
+            retention,
+            mailbox_policies,
+            smtp,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSyncPolicy {
+    download_recent_days: Option<u64>,
+    download_on_demand: bool,
+}
+
+impl Default for StoredSyncPolicy {
+    fn default() -> Self {
+        Self {
+            download_recent_days: None,
+            download_on_demand: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredMailboxPolicy {
+    name: String,
+    download_recent_days: Option<u64>,
+    download_on_demand: Option<bool>,
+    content_retention_days: Option<u64>,
+    storage_limit_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSmtp {
+    host: String,
+    port: u16,
+    security: String,
+    username: String,
+    auth_reference: String,
+    from: String,
+    tls_server_name: Option<String>,
+    allow_plaintext: bool,
+    max_attempts: u32,
+    retry_backoff_seconds: u64,
+}
+
+fn account_config_from_model(model: account::Model) -> Result<AccountConfig> {
+    let settings: StoredSettings = serde_json::from_str(&model.settings_json).unwrap_or_default();
+    let (sync_policy, local_move_policy, retention, mailbox_policies, smtp) =
+        settings.into_config();
+    let local_users: Vec<String> = serde_json::from_str(&model.local_users).unwrap_or_default();
+    Ok(AccountConfig {
+        uuid: model.uuid,
+        lifecycle: model.lifecycle.parse().unwrap_or(AccountLifecycle::Active),
+        name: model.local_name,
+        upstream: UpstreamConfig {
+            host: model.upstream_host,
+            port: u16::try_from(model.upstream_port).map_err(|_| {
+                Error::Database(format!("invalid upstream port {}", model.upstream_port))
+            })?,
+            security: parse_security(&model.tls_mode),
+            username: model.username,
+        },
+        auth_reference: model.auth_reference,
+        tls_server_name: model.tls_server_name,
+        allow_plaintext: model.allow_plaintext,
+        connection_limit: u16::try_from(model.connection_limit).map_err(|_| {
+            Error::Database(format!(
+                "invalid account connection limit {}",
+                model.connection_limit
+            ))
+        })?,
+        backoff: std::time::Duration::from_secs(u64::try_from(model.backoff_seconds).map_err(
+            |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
+        )?),
+        local_users,
+        cached_only_serving: model.cached_only_serving,
+        sync_policy,
+        local_move_policy,
+        retention,
+        mailbox_policies,
+        smtp,
+    })
 }
 
 fn account_from_model(model: account::Model) -> Result<Account> {
@@ -124,6 +443,14 @@ fn account_from_model(model: account::Model) -> Result<Account> {
             |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
         )?),
     })
+}
+
+fn parse_security(value: &str) -> SecurityMode {
+    match value {
+        "plaintext" => SecurityMode::Plaintext,
+        "starttls" => SecurityMode::StartTls,
+        _ => SecurityMode::Tls,
+    }
 }
 
 fn parse_tls_mode(value: &str) -> TlsMode {
@@ -220,6 +547,8 @@ mod tests {
 
         let stored = database.sync_accounts(&accounts).await.unwrap();
         assert_eq!(stored.len(), 2);
+        assert!(!stored[0].uuid.is_empty());
+        assert_eq!(stored[0].lifecycle, "active");
 
         let mut changed = accounts.clone();
         changed[0].upstream.host = "imap.new.example".to_string();
@@ -235,6 +564,7 @@ mod tests {
         assert_eq!(work.status, "unknown");
         assert_eq!(work.connection_limit, 1);
         assert_eq!(work.backoff_seconds, 30);
+        assert_eq!(work.uuid, stored[0].uuid);
         database.close().await.unwrap();
     }
 
@@ -259,6 +589,81 @@ mod tests {
             .unwrap();
         let loaded = database.find_account(account_id).await.unwrap();
         assert_eq!(loaded.status, AccountStatus::AuthenticationFailed);
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_and_purge_are_persisted() {
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let stored = database
+            .sync_accounts(&[account("work", "imap.work.example")])
+            .await
+            .unwrap();
+        database
+            .set_account_lifecycle("work", AccountLifecycle::CachedOnly)
+            .await
+            .unwrap();
+        let rows = database.list_account_models().await.unwrap();
+        assert_eq!(rows[0].lifecycle, "cached_only");
+        assert_eq!(rows[0].uuid, stored[0].uuid);
+
+        database.purge_account("work").await.unwrap();
+        assert!(database.list_account_models().await.unwrap().is_empty());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn account_configs_round_trip_policy_and_local_users() {
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let mut config = account("work", "imap.work.example");
+        config.local_users = vec!["alice".to_string()];
+        config.cached_only_serving = true;
+        config.sync_policy.download_recent_days = Some(14);
+        config.local_move_policy = LocalDestinationMovePolicy::CopyOnly;
+        config.retention.content_retention_days = Some(7);
+        config.mailbox_policies.push(MailboxPolicyConfig {
+            name: "INBOX".to_string(),
+            download_recent_days: Some(2),
+            download_on_demand: Some(false),
+            content_retention_days: Some(1),
+            storage_limit_bytes: Some(1024),
+        });
+        database.sync_accounts(&[config]).await.unwrap();
+
+        let loaded = database.account_config_by_name("work").await.unwrap();
+        assert_eq!(loaded.local_users, vec!["alice".to_string()]);
+        assert!(loaded.cached_only_serving);
+        assert_eq!(loaded.sync_policy.download_recent_days, Some(14));
+        assert_eq!(
+            loaded.local_move_policy,
+            LocalDestinationMovePolicy::CopyOnly
+        );
+        assert_eq!(loaded.retention.content_retention_days, Some(7));
+        assert_eq!(loaded.mailbox_policies.len(), 1);
+        assert_eq!(loaded.mailbox_policies[0].storage_limit_bytes, Some(1024));
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn import_reattaches_by_remote_tuple_and_preserves_uuid() {
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let stored = database
+            .sync_accounts(&[account("work", "imap.work.example")])
+            .await
+            .unwrap();
+        let original_uuid = stored[0].uuid.clone();
+
+        let mut imported = account("work-renamed", "imap.work.example");
+        imported.uuid.clear();
+        imported.upstream.username = "work@example.com".to_string();
+        let stored = database.import_accounts(&[imported]).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].uuid, original_uuid);
+        assert_eq!(stored[0].local_name, "work-renamed");
+        assert_eq!(database.list_account_models().await.unwrap().len(), 1);
         database.close().await.unwrap();
     }
 }

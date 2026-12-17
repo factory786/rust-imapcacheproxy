@@ -41,14 +41,14 @@ scheduling.
 
 | Capability | Status |
 |---|---|
-| Central configuration with validation | ✅ Implemented (CLI flags, TOML accounts file, account and mailbox policy validation, defaults) |
+| Central configuration with validation | ✅ Implemented (CLI flags, TOML global settings, database-authoritative accounts, account and mailbox policy validation, defaults) |
 | Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
 | Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
 | Protocol-independent mailbox backend interface | ✅ Implemented (listing, status, selection, search, fetch, flag changes, copy, move, expunge, and content publication) |
 | Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
 | Retention and eviction | ✅ Implemented (global, account, and per-mailbox age retention; global storage limit; metadata preserved) |
-| Multiple upstream accounts | 🟡 Partial (TOML config, persistence, account namespace, local-user authorization, failure-isolated synchronization; status transitions and connection limits pending) |
+| Multiple upstream accounts | ✅ Implemented (database-authoritative accounts, immutable UUID identity, lifecycle and cached-only retention, runtime control socket, versioned TOML import/export, local-user authorization, failure-isolated synchronization) |
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, incoming command literals including multiple literals, UID operations, partial FETCH, IDLE) |
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
@@ -62,8 +62,8 @@ scheduling.
 | Per-mailbox download and retention policies | ✅ Implemented (account defaults, mailbox overrides, inheritance, validation, health reporting) |
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, APPEND, DELETE, and RENAME (persistent queue, replay, retry, permanent failures, conflict handling, UID reconciliation for appended messages, and rename rollback) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
-| Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
-| Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, safe logging) |
+| Backup and restore | ✅ Documented (database, message storage, optional metadata-only account export, and post-restore health check) |
+| Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
@@ -77,10 +77,13 @@ operation surface, storage section and content-status access, and read-only
 upstream and synchronization boundaries. All are unit-tested; persistence and
 implementations remain future milestones.
 
-Multi-account support is implemented for configuration, persistence,
-account-scoped mailbox names, local-user authorization, and failure-isolated
-synchronization. Persisted per-account status transitions and connection-limit
-enforcement remain pending.
+Multi-account support is database-authoritative. Account identity is an
+immutable UUID, the local name is a mutable alias, and re-adding an account
+reattaches its cached data. The `account` command group manages lifecycle
+without restart through the local control socket. Removed accounts retain data
+as `cached_only`; `account purge` is the only destructive operation. Persisted
+per-account status transitions and connection-limit enforcement remain
+pending.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.
@@ -124,13 +127,18 @@ authentication requires a password supplied through the environment:
 ```sh
 export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
 export IMAPCACHEPROXY_LOCAL_USER='alice'   # optional; defaults to the first configured local user
-cargo run -- server run --accounts-file accounts.toml
+cargo run -- account add work \
+  --host imap.example.com \
+  --username alice@example.com \
+  --local-user alice \
+  --auth now
+cargo run -- server run
 ```
 
-The bare invocation and the existing flags remain accepted as a compatibility
-alias for `server run`. The listener binds to `127.0.0.1:1143` by default.
-Connect a client to that address with username `alice` and the configured local
-password.
+The listener binds to `127.0.0.1:1143` by default. Connect a client to that
+address with username `alice` and the configured local password. The account
+database is authoritative; a server with zero accounts starts and exposes its
+control socket.
 
 ### Command tree
 
@@ -138,13 +146,22 @@ password.
 imapcacheproxy
 ├── server
 │   ├── run
+│   ├── status
 │   ├── health
 │   └── check-config
 ├── config
 │   ├── show
 │   └── validate
 ├── account
-│   └── list
+│   ├── add
+│   ├── list
+│   ├── show
+│   ├── disable
+│   ├── enable
+│   ├── remove
+│   ├── purge
+│   ├── import
+│   └── export
 ├── policy
 │   ├── show
 │   ├── set
@@ -165,14 +182,16 @@ imapcacheproxy
 Examples:
 
 ```sh
-cargo run -- server check-config --accounts-file accounts.toml
-cargo run -- server health --accounts-file accounts.toml
-cargo run -- config show --accounts-file accounts.toml
-cargo run -- account list --accounts-file accounts.toml --json
-cargo run -- policy show --accounts-file accounts.toml --json
-cargo run -- sync status --accounts-file accounts.toml --json
-cargo run -- outbox list --accounts-file accounts.toml --json
-cargo run -- cache stats --accounts-file accounts.toml --json
+cargo run -- server check-config
+cargo run -- server status --json
+cargo run -- server health
+cargo run -- config show
+cargo run -- account list --json
+cargo run -- account show work --json
+cargo run -- policy show --json
+cargo run -- sync status --json
+cargo run -- outbox list --json
+cargo run -- cache stats --json
 ```
 
 `--health` remains a compatibility alias for `server health`. Read-only
@@ -193,18 +212,20 @@ runs Mutt, Alpine, and GNU Emacs Gnus against a temporary local server:
 cargo test --test real_clients -- --ignored --nocapture
 ```
 
-The `server run` flags below configure one upstream account. To configure
-multiple accounts, pass a TOML file with an `[[accounts]]` array via
-`--accounts-file`.
+Accounts are managed through the `account` command group. `account add` writes
+the account to the metadata database. `account import` accepts a versioned TOML
+file for Docker, Kubernetes, and recovery workflows. The import/export format
+contains metadata only and never includes passwords, tokens, wrapped keys, or
+ciphertext.
 
 ```sh
-cargo run -- \
-  --upstream-host imap.example.com \
-  --username user@example.com
-```
-
-```sh
-cargo run -- --accounts-file accounts.toml
+cargo run -- account add work \
+  --host imap.example.com \
+  --username alice@example.com \
+  --local-user alice \
+  --auth now
+cargo run -- account export --file accounts.toml
+cargo run -- account import --file accounts.toml --yes
 ```
 
 ### Configuration options
@@ -219,19 +240,8 @@ cargo run -- --accounts-file accounts.toml
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
-| `--config-file` | none | TOML file defining the complete application configuration |
-| `--accounts-file` | none | TOML file defining multiple upstream accounts |
-| `--account-name` | `default` | Local name for the single CLI-configured account |
-| `--upstream-host` | required without `--accounts-file` | Upstream IMAP host |
-| `--upstream-port` | `993` | Upstream IMAP port |
-| `--security` | `tls` | Upstream transport security: `tls`, `start-tls`, or `plaintext` |
-| `--username` | required without `--accounts-file` | Upstream IMAP username |
-| `--auth-reference` | `default-credentials` | Opaque credential reference for the single account |
-| `--tls-server-name` | none | TLS server name override for the single account |
-| `--allow-plaintext` | disabled | Permit plaintext upstream security |
-| `--connection-limit` | `1` | Maximum upstream connections for the single account |
-| `--backoff-seconds` | `30` | Backoff after upstream failures |
-| `--local-user` | all users | Local user allowed to access the single account; repeatable |
+| `--config-file` | none | TOML file defining global application settings |
+| `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
 | `--database-path` | `data/imapcacheproxy.db` | Path to the metadata database |
 | `--storage-path` | `data/messages` | Directory for stored message content |
 | `--content-retention-days` | disabled | Evict complete content older than this many days |
@@ -243,11 +253,12 @@ cargo run -- --accounts-file accounts.toml
 | `--rpc-token` | `IMAPCACHEPROXY_RPC_TOKEN` | Token for the internal RPC adapter |
 | `--rpc-max-frame-bytes` | `67108864` | Largest frame accepted by the internal RPC adapter |
 
-When the server runs from `--config-file` or `--accounts-file`, it checks the
-file every `reload_interval_seconds` (default 30) and reloads account and
-mailbox download/retention policies when the modification time changes. An
-invalid reload logs a warning and keeps the previous policy. Listener, database,
-storage, and credential settings require a restart.
+When the server runs from `--config-file`, it checks the file every
+`reload_interval_seconds` (default 30) and reloads global policy when the
+modification time changes. Account and mailbox policies live in the account
+database and are updated through the control socket. An invalid reload logs a
+warning and keeps the previous policy. Listener, database, storage, and
+credential settings require a restart.
 
 `--config-file` also accepts `local_tls_cert` and `local_tls_key` paths. Set
 both to enable implicit TLS on the local listener. The listener completes the
@@ -260,17 +271,19 @@ local_tls_cert = "certs/local-cert.pem"
 local_tls_key = "certs/local-key.pem"
 ```
 
-TOML is the selected configuration file format. `--config-file` accepts one
-file containing global settings and an `[[accounts]]` array. `--accounts-file`
-remains available when only account definitions are needed. See
+TOML is the selected configuration file format. `--config-file` accepts global
+settings. An `[[accounts]]` array in the file is imported once for backward
+compatibility; the account database is authoritative afterwards. See
 `REQUIREMENTS.md` §4.3.
 
 ### Multiple accounts
 
-Multiple upstream IMAP accounts are configured with a TOML `[[accounts]]`
-array:
+Use `account add` for one account, or `account import` for a versioned TOML
+file. The exported/imported format uses an `[[accounts]]` array:
 
 ```toml
+version = 1
+
 [[accounts]]
 name = "work"
 host = "imap.work.example"
@@ -328,9 +341,9 @@ account fields inherit from global defaults. `download_recent_days = 0` means
 all bodies; `content_retention_days = 0` disables age-based retention for that
 scope. `storage_limit_bytes` sets a per-mailbox complete-content limit; zero or
 omitted disables it. Eviction enforces both the mailbox limit and the global
-`--storage-limit-bytes`. `--health` reports each configured mailbox limit and
-its current complete-content usage. `--health` reports the effective policy when `--accounts-file` is
-provided. Local mailboxes use the `<account>/<remote-mailbox>` namespace.
+`--storage-limit-bytes`. `server health` reports each configured mailbox limit
+and its current complete-content usage. Local mailboxes use the
+`<account>/<remote-mailbox>` namespace.
 Configuration, persistence, namespace routing, local authentication, and
 failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
@@ -359,20 +372,16 @@ retention policy. `policy set` writes a mailbox override, `policy unset` removes
 it, and `policy validate` checks a file without writing:
 
 ```sh
-imapcacheproxy policy set --accounts-file accounts.toml \
-  --account work --mailbox INBOX --download-recent-days 7 \
-  --download-on-demand false --content-retention-days 90 \
-  --storage-limit-bytes 1073741824 --yes
-imapcacheproxy policy unset --accounts-file accounts.toml \
-  --account work --mailbox INBOX --yes
+imapcacheproxy policy set --account work --mailbox INBOX \
+  --download-recent-days 7 --download-on-demand false \
+  --content-retention-days 90 --storage-limit-bytes 1073741824 --yes
+imapcacheproxy policy unset --account work --mailbox INBOX --yes
 imapcacheproxy policy validate --config-file config.toml
 ```
 
-Edits preserve comments and formatting. The new file is parsed and validated
-before it atomically replaces the old file. An invalid edit leaves the original
-file unchanged. A lock file serializes concurrent editors; readers see either
-the old or the new complete file. The command never reads credentials or
-message content.
+`policy set` and `policy unset` update the account record in the database. The
+running server reloads the policy through the control socket. The command never
+reads credentials or message content.
 
 ### SMTP and Outbox
 
@@ -410,8 +419,7 @@ by default and must not be exposed to clients:
 
 ```sh
 export IMAPCACHEPROXY_SYNC_TOKEN='separate-control-plane-token'
-cargo run -- --accounts-file accounts.toml \
-  --sync-listen 127.0.0.1:1144
+cargo run -- server run --sync-listen 127.0.0.1:1144
 ```
 
 The listener rejects non-loopback addresses, requires its own token, and never
@@ -437,8 +445,7 @@ by default, requires its own token, and creates the socket with mode `0600`:
 
 ```sh
 export IMAPCACHEPROXY_RPC_TOKEN='separate-rpc-token'
-cargo run -- --accounts-file accounts.toml \
-  --rpc-socket /run/imapcacheproxy/rpc.sock
+cargo run -- server run --rpc-socket /run/imapcacheproxy/rpc.sock
 ```
 
 The first frame is a version-and-token handshake. Subsequent frames are
@@ -470,23 +477,24 @@ service owns ordering, durability, checkpoints, and replay state.
 
 ## Backup and restore
 
-The authoritative state is the metadata database (`--database-path`), the
-message content directory (`--storage-path`), and the account configuration
-file (`--accounts-file`) when one is used. Credentials referenced by
-`auth_reference` are environment variables and are not part of the backup.
+The authoritative state is the metadata database (`--database-path`) and the
+message content directory (`--storage-path`). Account definitions and policy
+overrides live in the database. `account export` produces a metadata-only TOML
+file for declarative redeployment. Credentials referenced by `auth_reference`
+are environment variables and are not part of the backup.
 
 1. Stop the service cleanly so SQLite checkpoints its WAL and queued operations
    are no longer being written. Do not copy a live SQLite database file alone.
-2. Copy the database, the entire message storage directory, and the account
-   configuration file to the backup location.
-3. Restore all three to the same paths, or pass the restored paths on the next
+2. Copy the database and the entire message storage directory to the backup
+   location. Optionally run `account export` and store the metadata-only file.
+3. Restore both to the same paths, or pass the restored paths on the next
    start. Preserve file permissions.
 4. Start the service normally. Startup runs migrations, storage recovery,
    search-index recovery, and retention eviction.
-5. Run `imapcacheproxy --health --database-path <db> --storage-path <messages>`
-   and check that missing and orphaned file counts are zero. Missing references
-   are cleared automatically; orphaned files are reported and can be removed
-   manually.
+5. Run `imapcacheproxy server health --database-path <db> --storage-path
+   <messages>` and check that missing and orphaned file counts are zero.
+   Missing references are cleared automatically; orphaned files are reported
+   and can be removed manually.
 
 SQLite backups created with the SQLite backup API or `VACUUM INTO` are also
 safe while the service is stopped. A restored database whose message files are
@@ -498,6 +506,9 @@ as unavailable until their content is downloaded again.
 - The local listener binds to loopback by default. Binding elsewhere requires
   the explicit `--allow-external-listener` flag.
 - Upstream TLS is the default transport security mode.
+- The control socket is Unix-domain only, uses mode `0600`, and checks the
+  connecting peer's user ID. It can change account lifecycle and authorization;
+  do not expose it through a network proxy. See `DESIGN.md` §10.3.
 - Upstream credentials are referenced opaquely and are never logged. Upstream
   password material is read from the environment through the credential
   provider.

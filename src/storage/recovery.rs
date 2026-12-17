@@ -156,6 +156,7 @@ mod tests {
         storage_reference: Option<&str>,
     ) -> message::Model {
         let account = account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set(format!("work-{uid}")),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),

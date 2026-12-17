@@ -85,6 +85,7 @@ mod tests {
 
     async fn insert_message(database: &Database) -> message::Model {
         let account = account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set("work".to_string()),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),

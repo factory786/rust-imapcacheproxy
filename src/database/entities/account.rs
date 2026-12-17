@@ -5,6 +5,7 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
+    pub uuid: String,
     pub local_name: String,
     pub upstream_host: String,
     pub upstream_port: i32,
@@ -16,6 +17,10 @@ pub struct Model {
     pub connection_limit: i32,
     pub backoff_seconds: i64,
     pub status: String,
+    pub lifecycle: String,
+    pub local_users: String,
+    pub cached_only_serving: bool,
+    pub settings_json: String,
     pub created_at: i64,
     pub updated_at: i64,
 }

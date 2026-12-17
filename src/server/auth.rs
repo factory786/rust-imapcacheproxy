@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 use crate::error::{Error, Result};
 use crate::mailbox::AccountId;
@@ -58,7 +59,7 @@ impl LocalAuthenticator for StaticAuthenticator {
 pub struct EnvPasswordAuthenticator {
     username: String,
     password: String,
-    accounts: Vec<AccountId>,
+    accounts: Arc<RwLock<Vec<AccountId>>>,
 }
 
 impl EnvPasswordAuthenticator {
@@ -79,11 +80,41 @@ impl EnvPasswordAuthenticator {
                 "IMAPCACHEPROXY_LOCAL_PASSWORD must not be empty".to_string(),
             ));
         }
+        Self::new(username, password, accounts)
+    }
+
+    /// Construct an authenticator without reading environment variables.
+    pub fn new(
+        username: impl Into<String>,
+        password: impl Into<String>,
+        accounts: Vec<AccountId>,
+    ) -> Result<Self> {
+        let username = username.into();
+        let password = password.into();
+        if username.trim().is_empty() {
+            return Err(Error::Config(
+                "local username must not be empty".to_string(),
+            ));
+        }
+        if password.is_empty() {
+            return Err(Error::Config(
+                "local password must not be empty".to_string(),
+            ));
+        }
         Ok(Self {
             username,
             password,
-            accounts,
+            accounts: Arc::new(RwLock::new(accounts)),
         })
+    }
+
+    /// Replace the account set without restarting the listener.
+    pub fn update_accounts(&self, accounts: Vec<AccountId>) {
+        let mut current = self
+            .accounts
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *current = accounts;
     }
 }
 
@@ -92,8 +123,12 @@ impl LocalAuthenticator for EnvPasswordAuthenticator {
         if username != self.username {
             return None;
         }
-        constant_time_eq(self.password.as_bytes(), password.as_bytes())
-            .then(|| self.accounts.clone())
+        constant_time_eq(self.password.as_bytes(), password.as_bytes()).then(|| {
+            self.accounts
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
     }
 }
 
