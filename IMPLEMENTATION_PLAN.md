@@ -1840,6 +1840,49 @@ performed before the correction; Milestone 14 evidence is preserved on
   implementation branch was created.
 - **Outcome:** Milestone 21 now has eight goals: G107–G114.
 
+### 2026-12-16 — Milestone 21 — M3 answers and execution authorization
+
+- **Operator request:** "use your recommendations" for the complete Milestone 21
+  question batch.
+- **Milestone and exit condition:** Milestone 21, Remaining Backlog Completion.
+  Every mapped goal is implemented, tested, and documented, G109 completes the
+  security review, and the full validation suite passes.
+- **Questions asked (with recommendations):**
+  1. Keep all eight goals? Recommendation: keep G107–G114.
+  2. Implement G114 first with the documented command tree? Recommendation: yes.
+  3. G107 APPEND reconciliation? Recommendation: store content, use UIDPLUS,
+     otherwise targeted sync and Message-ID/size/date reconciliation.
+  4. G108 offline DELETE/RENAME? Recommendation: yes, with pending state and
+     rollback or conflict recording.
+  5. G109 TLS design? Recommendation: rustls, certificate/key paths, TLS 1.2/1.3,
+     TLS required, no client certificates, loopback default, fail closed.
+  6. G110 reload trigger? Recommendation: SIGHUP plus `config reload`, no
+     filesystem watcher.
+  7. G111 CLI-only policy editing? Recommendation: yes, with an overlay file and
+     atomic validated writes.
+  8. G112 storage limit shape? Recommendation: `storage_limit_bytes`, zero or
+     omitted disables, enforce mailbox and global limits, report in health.
+  9. G113 move policy? Recommendation: `reject`, `copy_only`,
+     `move_after_copy`, default `reject`.
+  10. Additive migrations? Recommendation: yes, automatic migration and
+      documented recovery.
+  11. In-process test servers and generated certificates? Recommendation: yes.
+  12. Complete all eight goals? Recommendation: yes, then stop and report.
+- **Operator answers or explicit delegation:** "use your recommendations". All
+  twelve recommendations are accepted.
+- **Accepted decisions:** Execute G114, G107, G108, G109, G110, G111, G112, and
+  G113 in that order. G114 is the CLI foundation. G109 security-sensitive design
+  is approved as described. Existing bare invocation and `--health` remain
+  compatibility aliases. All schema changes are additive. No live upstream or
+  SMTP account is required for validation.
+- **Deferrals and partial-goal treatment:** No goal is deferred. A goal that
+  cannot be completed without changing this scope stops the run.
+- **Validation commands and limits:** Per goal and after each merge:
+  `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  Push each validated merge to `origin/agent/master`.
+- **Outcome:** Authorization granted for the full Milestone 21 run.
+
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 
 - **Operator request:** Start Bulk Milestone Stack Mode.
