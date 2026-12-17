@@ -1440,7 +1440,18 @@ A zero or omitted mailbox limit disables only that mailbox limit; the global
 limit still applies. Health output reports the configured limit and the current
 complete-content usage for each configured mailbox.
 
-## 11.1.3 Policy editing
+## 11.1.3 Local-destination move policy
+
+An account sets `local_move_policy`. `reject` is the default and preserves the
+previous refusal. `copy_only` copies the message to the local-only destination
+and keeps both the local source and upstream state. `move_after_copy` copies,
+removes the local source, and queues a `delete` operation for the upstream
+source. Replay marks the upstream messages `\Deleted` and expunges them. If
+that replay fails, the existing conflict path records the failure and the local
+copy is untouched. The policy is part of the effective account policy, so
+`policy show` and `--health` report it.
+
+## 11.1.4 Policy editing
 
 `policy set` and `policy unset` edit the TOML configuration file directly with
 `toml_edit`, preserving comments and formatting. The edit is written to a
@@ -1450,7 +1461,7 @@ file serializes editors. Readers do not take the lock; the atomic rename means
 they observe either the old or the new complete file. Invalid input, unknown
 accounts, and missing overrides fail without changing the file.
 
-## 11.1.4 Command-line interface architecture
+## 11.1.5 Command-line interface architecture
 
 The CLI is a thin operator adapter over the same services used by the server.
 It must not duplicate mailbox, policy, Outbox, or storage logic.

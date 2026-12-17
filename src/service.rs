@@ -926,12 +926,33 @@ impl MailboxService {
         destination: &ScopedMailbox,
         uids: &[u32],
         move_messages: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if source.mailbox.local_only && !destination.mailbox.local_only {
             return Err(Error::Unsupported(
                 "copy or move from a local-only mailbox to an upstream mailbox is not supported"
                     .to_string(),
             ));
+        }
+        let mut delete_local_source = move_messages;
+        let mut queue_upstream_delete = false;
+        if destination.mailbox.local_only && !source.mailbox.local_only && move_messages {
+            let policy = self
+                .policy_for(source.mailbox.account, &source.mailbox.remote_name)
+                .local_move_policy;
+            match policy {
+                crate::config::LocalDestinationMovePolicy::Reject => {
+                    return Err(Error::Unsupported(format!(
+                        "moving to a local-only mailbox is disabled by local_move_policy = {}",
+                        policy.as_str()
+                    )));
+                }
+                crate::config::LocalDestinationMovePolicy::CopyOnly => {
+                    delete_local_source = false;
+                }
+                crate::config::LocalDestinationMovePolicy::MoveAfterCopy => {
+                    queue_upstream_delete = true;
+                }
+            }
         }
         let mut copied_uids = Vec::new();
         for uid in uids {
@@ -974,7 +995,7 @@ impl MailboxService {
                 }
             }
             copied_uids.push(*uid);
-            if move_messages {
+            if delete_local_source {
                 let removed = self
                     .database
                     .delete_message_by_uid(&source.mailbox, source_uidvalidity, *uid)
@@ -1002,7 +1023,18 @@ impl MailboxService {
                 )
                 .await?;
         }
-        Ok(())
+        if queue_upstream_delete && !copied_uids.is_empty() {
+            self.database
+                .enqueue_mailbox_operation(
+                    source.mailbox.account,
+                    source.mailbox.id,
+                    None,
+                    "delete",
+                    &json!({ "uids": copied_uids }),
+                )
+                .await?;
+        }
+        Ok(delete_local_source)
     }
 
     pub async fn search_messages(
@@ -1707,6 +1739,134 @@ mod tests {
         for reader in readers {
             reader.join().unwrap();
         }
+        fixture.database.close().await.unwrap();
+    }
+    fn local_move_service(
+        fixture: &Fixture,
+        policy: crate::config::LocalDestinationMovePolicy,
+    ) -> MailboxService {
+        let account = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.test".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "alice".to_string(),
+            },
+            auth_reference: "WORK_PASSWORD".to_string(),
+            local_move_policy: policy,
+            ..AccountConfig::default()
+        };
+        let registry = crate::config::PolicyRegistry::from_account_configs(
+            &[account],
+            &[("work".to_string(), fixture.account)],
+            None,
+        )
+        .unwrap();
+        let store: Arc<dyn MessageStore> = fixture.store.clone();
+        MailboxService::new(Arc::clone(&fixture.database), store).with_policies(Arc::new(registry))
+    }
+
+    async fn local_destination(fixture: &Fixture) -> ScopedMailbox {
+        let mailbox = fixture
+            .database
+            .create_local_mailbox(fixture.account, "Archive")
+            .await
+            .unwrap();
+        ScopedMailbox {
+            local_name: "work/Archive".to_string(),
+            mailbox,
+        }
+    }
+
+    #[tokio::test]
+    async fn local_destination_move_rejects_by_default() {
+        let fixture = fixture().await;
+        let destination = local_destination(&fixture).await;
+        let error = fixture
+            .service
+            .transfer(&scoped(&fixture), 1, &destination, &[1], true)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unsupported(_)));
+        assert!(fixture
+            .service
+            .find_message_in_mailbox(&fixture.mailbox, 1, 1)
+            .await
+            .unwrap()
+            .is_some());
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn copy_only_keeps_the_local_source_and_upstream_untouched() {
+        let fixture = fixture().await;
+        let service = local_move_service(
+            &fixture,
+            crate::config::LocalDestinationMovePolicy::CopyOnly,
+        );
+        let destination = local_destination(&fixture).await;
+        let source_removed = service
+            .transfer(&scoped(&fixture), 1, &destination, &[1], true)
+            .await
+            .unwrap();
+        assert!(!source_removed);
+        assert!(service
+            .find_message_in_mailbox(&fixture.mailbox, 1, 1)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(service
+            .find_message_in_mailbox(
+                &destination.mailbox,
+                destination.mailbox.uidvalidity.unwrap(),
+                1,
+            )
+            .await
+            .unwrap()
+            .is_some());
+        assert!(service
+            .pending_mailbox_operations(fixture.account)
+            .await
+            .unwrap()
+            .is_empty());
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn move_after_copy_queues_an_upstream_delete() {
+        let fixture = fixture().await;
+        let service = local_move_service(
+            &fixture,
+            crate::config::LocalDestinationMovePolicy::MoveAfterCopy,
+        );
+        let destination = local_destination(&fixture).await;
+        let source_removed = service
+            .transfer(&scoped(&fixture), 1, &destination, &[1], true)
+            .await
+            .unwrap();
+        assert!(source_removed);
+        assert!(service
+            .find_message_in_mailbox(&fixture.mailbox, 1, 1)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(service
+            .find_message_in_mailbox(
+                &destination.mailbox,
+                destination.mailbox.uidvalidity.unwrap(),
+                1,
+            )
+            .await
+            .unwrap()
+            .is_some());
+        let operations = service
+            .pending_mailbox_operations(fixture.account)
+            .await
+            .unwrap();
+        assert!(operations
+            .iter()
+            .any(|operation| operation.operation_type == "delete"));
         fixture.database.close().await.unwrap();
     }
 }

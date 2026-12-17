@@ -1202,7 +1202,7 @@ impl Session {
                 return Ok(());
             }
         };
-        if let Err(error) = self
+        let source_removed = match self
             .backend
             .transfer(
                 &snapshot.scoped,
@@ -1213,21 +1213,17 @@ impl Session {
             )
             .await
         {
-            if matches!(error, Error::Unsupported(_)) {
-                write_line(
-                    writer,
-                    &format!(
-                        "{} NO [CANNOT] copy or move from a local-only mailbox to an upstream mailbox is not supported",
-                        command.tag
-                    ),
-                )
-                .await?;
+            Ok(source_removed) => source_removed,
+            Err(error @ Error::Unsupported(_)) => {
+                write_line(writer, &format!("{} NO [CANNOT] {error}", command.tag)).await?;
                 return Ok(());
             }
-            self.respond_error(&command.tag, error, writer).await?;
-            return Ok(());
-        }
-        if move_messages {
+            Err(error) => {
+                self.respond_error(&command.tag, error, writer).await?;
+                return Ok(());
+            }
+        };
+        if source_removed {
             for uid in &uids {
                 if let Some(index) = snapshot
                     .messages

@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::error::{Error, Result};
 use crate::mailbox::AccountId;
 
-use super::settings::AccountConfig;
+use super::settings::{AccountConfig, LocalDestinationMovePolicy};
 
 /// Default proactive body-download window.
 pub const DEFAULT_DOWNLOAD_WINDOW_DAYS: u64 = 90;
@@ -22,6 +22,8 @@ pub struct EffectiveMailboxPolicy {
     pub content_retention: Option<Duration>,
     /// Per-mailbox complete-content byte limit. `None` disables it.
     pub storage_limit_bytes: Option<u64>,
+    /// Policy for moving messages to a local-only mailbox.
+    pub local_move_policy: LocalDestinationMovePolicy,
 }
 
 impl Default for EffectiveMailboxPolicy {
@@ -33,6 +35,7 @@ impl Default for EffectiveMailboxPolicy {
             download_on_demand: true,
             content_retention: None,
             storage_limit_bytes: None,
+            local_move_policy: LocalDestinationMovePolicy::Reject,
         }
     }
 }
@@ -180,6 +183,7 @@ fn effective_account_policy(
         download_on_demand: account.sync_policy.download_on_demand,
         content_retention,
         storage_limit_bytes: None,
+        local_move_policy: account.local_move_policy,
     }
 }
 
@@ -204,6 +208,7 @@ fn effective_mailbox_policy(
             .unwrap_or(account.download_on_demand),
         content_retention,
         storage_limit_bytes: mailbox.storage_limit_bytes.filter(|limit| *limit > 0),
+        local_move_policy: account.local_move_policy,
     }
 }
 

@@ -247,6 +247,17 @@ async fn apply_operation(
                 .ok_or_else(|| Error::InvalidData("queued rename has no new name".to_string()))?;
             applier.rename_mailbox(old_name, new_name).await
         }
+        "delete" => {
+            let uids = parse_uids(&operation.data)?;
+            let deleted = Flags {
+                deleted: true,
+                ..Flags::default()
+            };
+            applier
+                .store_flags(&uids, FlagUpdateMode::Add, &deleted)
+                .await?;
+            applier.expunge(&uids).await
+        }
         "expunge" => applier.expunge(&parse_uids(&operation.data)?).await,
         "copy" => {
             let destination = parse_destination(&operation.data)?;
@@ -830,6 +841,49 @@ mod tests {
             service.find_mailbox(mailbox).await.unwrap().remote_name,
             "INBOX"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_upstream_delete_becomes_a_persistent_conflict() {
+        let (database, service, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(account, mailbox, None, "delete", &json!({"uids": [2]}))
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        applier.failures.lock().unwrap().push_back(Error::Conflict(
+            "upstream rejected the command: delete failed".to_string(),
+        ));
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert!(database
+            .pending_mailbox_operations(account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn upstream_delete_marks_and_expunges_messages() {
+        let (database, service, account, mailbox) = database().await;
+        database
+            .enqueue_mailbox_operation(account, mailbox, None, "delete", &json!({"uids": [2, 3]}))
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(applier.expunged, vec![vec![2, 3]]);
+        assert!(applier
+            .stored
+            .iter()
+            .any(|(uids, mode, flags)| uids == &vec![2, 3]
+                && *mode == FlagUpdateMode::Add
+                && flags.deleted));
     }
 
     #[tokio::test]
