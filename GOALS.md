@@ -3179,12 +3179,19 @@ real-client test.
 
 **Commit:** `b24be16`.
 
+Milestone 21 completion commits: G107 `b24be16`, G108 merged before G109,
+G109 merged before G110, G110 `5216f1e`, G111 `d3b7ed8`, G112 `88f3808`,
+G113 `6292203`, G114 already complete.
+
 ---
 
 # 15.2 Remaining backlog goals (Milestone 21)
 
 These goals were created from the remaining backlog and assigned to Milestone
-21 before implementation. Their status is `⬜ Not achieved`.
+21 before implementation. All Milestone 21 goals are now achieved. Validation
+after G113: 279 library tests, 4 codec tests, 18 integration tests, 3 RPC
+adapter tests, and 3 server TLS tests passed; 1 real-client test remains
+ignored by design.
 
 ### G107 — Implement queued upstream APPEND ✅
 
@@ -3479,6 +3486,8 @@ passed.
 **Known limitation:** The policy is account-wide. `copy_only` makes MOVE behave
 as COPY for this destination, so clients that expect the source to disappear
 must use `move_after_copy`.
+
+**Commit:** `6292203`.
 
 ### G114 — Implement structured CLI subcommands ✅
 

@@ -146,7 +146,10 @@ imapcacheproxy
 ├── account
 │   └── list
 ├── policy
-│   └── show
+│   ├── show
+│   ├── set
+│   ├── unset
+│   └── validate
 ├── sync
 │   └── status
 ├── outbox
