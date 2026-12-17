@@ -142,6 +142,10 @@ impl PolicyRegistry {
                 .any(|policy| policy.content_retention.is_some())
     }
 
+    pub fn global_policy(&self) -> EffectiveMailboxPolicy {
+        self.base_policy()
+    }
+
     fn base_policy(&self) -> EffectiveMailboxPolicy {
         EffectiveMailboxPolicy {
             content_retention: self.global_retention,

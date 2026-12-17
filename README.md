@@ -328,6 +328,27 @@ one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
 
+### Policy overrides
+
+`policy show` prints the effective global, account, and mailbox download and
+retention policy. `policy set` writes a mailbox override, `policy unset` removes
+it, and `policy validate` checks a file without writing:
+
+```sh
+imapcacheproxy policy set --accounts-file accounts.toml \
+  --account work --mailbox INBOX --download-recent-days 7 \
+  --download-on-demand false --content-retention-days 90 --yes
+imapcacheproxy policy unset --accounts-file accounts.toml \
+  --account work --mailbox INBOX --yes
+imapcacheproxy policy validate --config-file config.toml
+```
+
+Edits preserve comments and formatting. The new file is parsed and validated
+before it atomically replaces the old file. An invalid edit leaves the original
+file unchanged. A lock file serializes concurrent editors; readers see either
+the old or the new complete file. The command never reads credentials or
+message content.
+
 ### SMTP and Outbox
 
 An optional `[accounts.smtp]` block enables sending for that account. When it

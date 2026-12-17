@@ -190,6 +190,78 @@ pub struct PolicyShowArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+pub struct PolicyFileArgs {
+    /// TOML file defining the complete application configuration.
+    #[arg(long)]
+    pub config_file: Option<PathBuf>,
+    /// TOML file defining multiple upstream accounts.
+    #[arg(long)]
+    pub accounts_file: Option<PathBuf>,
+}
+
+impl PolicyFileArgs {
+    pub fn source(&self) -> Result<(PathBuf, bool)> {
+        match (&self.config_file, &self.accounts_file) {
+            (Some(path), None) => Ok((path.clone(), true)),
+            (None, Some(path)) => Ok((path.clone(), false)),
+            (None, None) => Err(anyhow::anyhow!(
+                "policy editing requires --config-file or --accounts-file"
+            )),
+            (Some(_), Some(_)) => Err(anyhow::anyhow!(
+                "use either --config-file or --accounts-file, not both"
+            )),
+        }
+    }
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PolicySetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Account name containing the mailbox.
+    #[arg(long)]
+    pub account: String,
+    /// Mailbox name to override.
+    #[arg(long)]
+    pub mailbox: String,
+    /// Proactive download window in days; 0 means all messages.
+    #[arg(long)]
+    pub download_recent_days: Option<u64>,
+    /// Whether a cache miss may fetch content from upstream.
+    #[arg(long)]
+    pub download_on_demand: Option<bool>,
+    /// Age-based content retention in days; 0 disables retention.
+    #[arg(long)]
+    pub content_retention_days: Option<u64>,
+    /// Confirm writing the configuration file.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PolicyUnsetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Account name containing the mailbox.
+    #[arg(long)]
+    pub account: String,
+    /// Mailbox name whose override is removed.
+    #[arg(long)]
+    pub mailbox: String,
+    /// Confirm writing the configuration file.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PolicyValidateArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
 pub struct SyncStatusArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
@@ -255,6 +327,12 @@ pub enum AccountCommand {
 pub enum PolicyCommand {
     /// Show effective account and mailbox policy.
     Show(PolicyShowArgs),
+    /// Set or create a mailbox policy override.
+    Set(PolicySetArgs),
+    /// Remove a mailbox policy override.
+    Unset(PolicyUnsetArgs),
+    /// Validate a configuration file without writing.
+    Validate(PolicyValidateArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -560,5 +638,60 @@ mod tests {
             }
             _ => panic!("unexpected command"),
         }
+    }
+    #[test]
+    fn parses_policy_set_and_unset() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "set",
+            "--accounts-file",
+            "accounts.toml",
+            "--account",
+            "work",
+            "--mailbox",
+            "INBOX",
+            "--download-recent-days",
+            "7",
+            "--download-on-demand",
+            "false",
+            "--content-retention-days",
+            "90",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Set(args),
+            }) => {
+                assert_eq!(args.account, "work");
+                assert_eq!(args.mailbox, "INBOX");
+                assert_eq!(args.download_recent_days, Some(7));
+                assert_eq!(args.download_on_demand, Some(false));
+                assert_eq!(args.content_retention_days, Some(90));
+                assert!(args.yes);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "unset",
+            "--config-file",
+            "config.toml",
+            "--account",
+            "work",
+            "--mailbox",
+            "INBOX",
+            "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Policy {
+                command: PolicyCommand::Unset(_)
+            })
+        ));
     }
 }

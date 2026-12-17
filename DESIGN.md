@@ -1430,7 +1430,17 @@ or validation failure logs a warning and leaves the previous registry in place.
 The reload covers account and mailbox download and retention policy only.
 Listener, storage, database, and credential settings require a restart.
 
-## 11.1.2 Command-line interface architecture
+## 11.1.2 Policy editing
+
+`policy set` and `policy unset` edit the TOML configuration file directly with
+`toml_edit`, preserving comments and formatting. The edit is written to a
+temporary file in the same directory, parsed with the same loader used at
+startup, and renamed over the original only after validation succeeds. A lock
+file serializes editors. Readers do not take the lock; the atomic rename means
+they observe either the old or the new complete file. Invalid input, unknown
+accounts, and missing overrides fail without changing the file.
+
+## 11.1.3 Command-line interface architecture
 
 The CLI is a thin operator adapter over the same services used by the server.
 It must not duplicate mailbox, policy, Outbox, or storage logic.
