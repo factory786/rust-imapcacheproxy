@@ -239,6 +239,17 @@ cargo run -- --accounts-file accounts.toml
 | `--rpc-token` | `IMAPCACHEPROXY_RPC_TOKEN` | Token for the internal RPC adapter |
 | `--rpc-max-frame-bytes` | `67108864` | Largest frame accepted by the internal RPC adapter |
 
+`--config-file` also accepts `local_tls_cert` and `local_tls_key` paths. Set
+both to enable implicit TLS on the local listener. The listener completes the
+TLS handshake before sending the IMAP greeting, and a plaintext client is
+rejected. Invalid or unreadable certificate material stops startup.
+
+```toml
+local_addr = "127.0.0.1:1143"
+local_tls_cert = "certs/local-cert.pem"
+local_tls_key = "certs/local-key.pem"
+```
+
 TOML is the selected configuration file format. `--config-file` accepts one
 file containing global settings and an `[[accounts]]` array. `--accounts-file`
 remains available when only account definitions are needed. See

@@ -17,6 +17,10 @@ struct ConfigFile {
     #[serde(default)]
     allow_external_listener: Option<bool>,
     #[serde(default)]
+    local_tls_cert: Option<PathBuf>,
+    #[serde(default)]
+    local_tls_key: Option<PathBuf>,
+    #[serde(default)]
     max_fetch_bytes: Option<u64>,
     #[serde(default)]
     max_concurrent_fetches: Option<usize>,
@@ -71,6 +75,8 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         allow_external_listener: file
             .allow_external_listener
             .unwrap_or(defaults.allow_external_listener),
+        local_tls_cert: file.local_tls_cert,
+        local_tls_key: file.local_tls_key,
         accounts,
         database_path: file.database_path.unwrap_or(defaults.database_path),
         storage_path: file.storage_path.unwrap_or(defaults.storage_path),
@@ -132,6 +138,8 @@ mod tests {
         let path = temp_file(
             r#"
 local_addr = "127.0.0.1:1144"
+local_tls_cert = "certs/local.pem"
+local_tls_key = "certs/local-key.pem"
 max_fetch_bytes = 1048576
 max_concurrent_fetches = 4
 polling_interval_seconds = 60
@@ -152,6 +160,14 @@ auth_reference = "work-credentials"
         let config = load_config_file(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(config.local_addr.to_string(), "127.0.0.1:1144");
+        assert_eq!(
+            config.local_tls_cert,
+            Some(PathBuf::from("certs/local.pem"))
+        );
+        assert_eq!(
+            config.local_tls_key,
+            Some(PathBuf::from("certs/local-key.pem"))
+        );
         assert_eq!(config.max_fetch_bytes, 1_048_576);
         assert_eq!(config.max_concurrent_fetches, 4);
         assert_eq!(config.polling_interval, Duration::from_secs(60));
@@ -190,5 +206,13 @@ auth_reference = "work-credentials"
             defaults.full_reconciliation_interval
         );
         assert_eq!(config.log_level, defaults.log_level);
+    }
+    #[test]
+    fn local_tls_requires_both_certificate_and_key() {
+        let config = Config {
+            local_tls_cert: Some(PathBuf::from("cert.pem")),
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
     }
 }

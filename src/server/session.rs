@@ -2,8 +2,13 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
+    ReadHalf, WriteHalf,
+};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::interval;
@@ -26,6 +31,55 @@ use super::response::{
 const CAPABILITIES: &str = "IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
+
+/// A local client connection before IMAP framing.
+pub enum ClientStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for ClientStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClientStream::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            ClientStream::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ClientStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            ClientStream::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            ClientStream::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClientStream::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            ClientStream::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            ClientStream::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            ClientStream::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+pub type ClientReader = BufReader<ReadHalf<ClientStream>>;
+pub type ClientWriter = BufWriter<WriteHalf<ClientStream>>;
 
 enum Action {
     Continue,
@@ -55,13 +109,13 @@ struct Session {
 
 /// Serve one client connection.
 pub async fn handle_connection(
-    stream: TcpStream,
+    stream: ClientStream,
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
     fetch_limiter: Arc<Semaphore>,
     max_fetch_bytes: u64,
 ) -> Result<()> {
-    let (read_half, write_half) = stream.into_split();
+    let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     let mut writer = BufWriter::new(write_half);
     write_line(
@@ -107,8 +161,8 @@ impl Session {
     async fn dispatch(
         &mut self,
         line: &str,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        reader: &mut ClientReader,
+        writer: &mut ClientWriter,
     ) -> Result<Action> {
         let literal = match parse_literal(line) {
             Ok(literal) => literal,
@@ -171,8 +225,8 @@ impl Session {
     async fn dispatch_parsed(
         &mut self,
         command: ParsedCommand,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        reader: &mut ClientReader,
+        writer: &mut ClientWriter,
     ) -> Result<Action> {
         let tag = command.tag.clone();
         match command.name.as_str() {
@@ -248,11 +302,7 @@ impl Session {
         Ok(Action::Continue)
     }
 
-    async fn login(
-        &mut self,
-        command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
-    ) -> Result<()> {
+    async fn login(&mut self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
         if command.args.len() != 2 {
             write_line(
                 writer,
@@ -285,7 +335,7 @@ impl Session {
         &self,
         tag: &str,
         error: Error,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
     ) -> Result<()> {
         let response = match error {
             Error::NotFound(message) => format!("{tag} NO [NONEXISTENT] {message}"),
@@ -307,11 +357,7 @@ impl Session {
             .unwrap_or(&[])
     }
 
-    async fn list(
-        &self,
-        command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
-    ) -> Result<()> {
+    async fn list(&self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
         if command.args.len() < 2 {
             write_line(
                 writer,
@@ -349,7 +395,7 @@ impl Session {
     async fn select(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         read_only: bool,
     ) -> Result<()> {
         let Some(name) = command.args.first() else {
@@ -395,7 +441,7 @@ impl Session {
         &mut self,
         command: &ParsedCommand,
         content: &[u8],
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
     ) -> Result<()> {
         let Some(name) = command.args.first() else {
             write_line(
@@ -461,7 +507,7 @@ impl Session {
     async fn create_mailbox(
         &self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
     ) -> Result<()> {
         let Some(name) = command.args.first() else {
             write_line(
@@ -483,7 +529,7 @@ impl Session {
     async fn delete_mailbox(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
     ) -> Result<()> {
         let Some(name) = command.args.first() else {
             write_line(
@@ -527,7 +573,7 @@ impl Session {
     async fn rename_mailbox(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
     ) -> Result<()> {
         if command.args.len() < 2 {
             write_line(
@@ -571,11 +617,7 @@ impl Session {
         Ok(())
     }
 
-    async fn status(
-        &self,
-        command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
-    ) -> Result<()> {
+    async fn status(&self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
         let Some(name) = command.args.first() else {
             write_line(
                 writer,
@@ -623,7 +665,7 @@ impl Session {
     async fn search(
         &self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         uid_mode: bool,
     ) -> Result<()> {
         let Some(snapshot) = self.selected.as_ref() else {
@@ -667,7 +709,7 @@ impl Session {
     async fn fetch(
         &self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         uid_mode: bool,
     ) -> Result<()> {
         let _permit =
@@ -882,7 +924,7 @@ impl Session {
 
     async fn stream_content(
         &self,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         message: &Message,
         item: &ContentItem,
     ) -> Result<()> {
@@ -984,7 +1026,7 @@ impl Session {
     async fn store_flags(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         uid_mode: bool,
     ) -> Result<()> {
         let Some(snapshot) = self.selected.clone() else {
@@ -1060,7 +1102,7 @@ impl Session {
     async fn expunge(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         uid_mode: bool,
     ) -> Result<()> {
         let Some(snapshot) = self.selected.clone() else {
@@ -1115,7 +1157,7 @@ impl Session {
     async fn copy_move(
         &mut self,
         command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        writer: &mut ClientWriter,
         uid_mode: bool,
         move_messages: bool,
     ) -> Result<()> {
@@ -1209,11 +1251,7 @@ impl Session {
         Ok(())
     }
 
-    async fn uid(
-        &mut self,
-        command: &ParsedCommand,
-        writer: &mut BufWriter<OwnedWriteHalf>,
-    ) -> Result<()> {
+    async fn uid(&mut self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
         let Some(subcommand) = command.args.first() else {
             write_line(
                 writer,
@@ -1251,8 +1289,8 @@ impl Session {
     async fn idle(
         &mut self,
         tag: &str,
-        reader: &mut BufReader<OwnedReadHalf>,
-        writer: &mut BufWriter<OwnedWriteHalf>,
+        reader: &mut ClientReader,
+        writer: &mut ClientWriter,
     ) -> Result<Action> {
         let Some(selected) = self.selected.as_ref() else {
             write_line(writer, &format!("{tag} BAD no mailbox selected")).await?;
@@ -1314,7 +1352,7 @@ fn skip_reader(reader: &mut dyn Read, mut bytes: u64) -> Result<()> {
 
 async fn copy_reader(
     reader: &mut (dyn Read + Send),
-    writer: &mut BufWriter<OwnedWriteHalf>,
+    writer: &mut ClientWriter,
     mut remaining: u64,
 ) -> Result<()> {
     let mut buffer = [0u8; 64 * 1024];
@@ -1334,11 +1372,7 @@ async fn copy_reader(
     Ok(())
 }
 
-async fn write_literal(
-    writer: &mut BufWriter<OwnedWriteHalf>,
-    label: &str,
-    bytes: &[u8],
-) -> Result<()> {
+async fn write_literal(writer: &mut ClientWriter, label: &str, bytes: &[u8]) -> Result<()> {
     writer
         .write_all(format!("{label} {{{}}}\r\n", bytes.len()).as_bytes())
         .await?;
@@ -1350,7 +1384,7 @@ fn push_text(response: &mut Vec<u8>, text: &str) {
     response.extend_from_slice(text.as_bytes());
 }
 
-async fn write_line(writer: &mut BufWriter<OwnedWriteHalf>, line: &str) -> Result<()> {
+async fn write_line(writer: &mut ClientWriter, line: &str) -> Result<()> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\r\n").await?;
     Ok(())
@@ -1406,8 +1440,8 @@ fn parse_literal_with_prefix(
 }
 
 async fn read_literal(
-    reader: &mut BufReader<OwnedReadHalf>,
-    writer: &mut BufWriter<OwnedWriteHalf>,
+    reader: &mut ClientReader,
+    writer: &mut ClientWriter,
     literal: &Literal,
     limit: u64,
     tag: &str,
@@ -1420,8 +1454,8 @@ async fn read_literal(
 }
 
 async fn read_literal_payload(
-    reader: &mut BufReader<OwnedReadHalf>,
-    writer: &mut BufWriter<OwnedWriteHalf>,
+    reader: &mut ClientReader,
+    writer: &mut ClientWriter,
     literal: &Literal,
     limit: u64,
     tag: &str,
@@ -1450,8 +1484,8 @@ async fn read_literal_payload(
 
 async fn read_literal_command(
     mut literal: Literal,
-    reader: &mut BufReader<OwnedReadHalf>,
-    writer: &mut BufWriter<OwnedWriteHalf>,
+    reader: &mut ClientReader,
+    writer: &mut ClientWriter,
     limit: u64,
     tag: &str,
 ) -> Result<Option<ParsedCommand>> {
@@ -1513,7 +1547,7 @@ async fn read_literal_command(
     }
 }
 
-async fn read_literal_remainder(reader: &mut BufReader<OwnedReadHalf>) -> Result<String> {
+async fn read_literal_remainder(reader: &mut ClientReader) -> Result<String> {
     let mut trailing = String::new();
     let count = reader.read_line(&mut trailing).await?;
     if count == 0 || !trailing.ends_with('\n') {
@@ -1537,7 +1571,7 @@ fn quote_literal(value: &str) -> String {
     quoted
 }
 
-async fn discard_literal(reader: &mut BufReader<OwnedReadHalf>, length: u64) -> Result<()> {
+async fn discard_literal(reader: &mut ClientReader, length: u64) -> Result<()> {
     let mut remaining = length;
     let mut buffer = [0u8; 8192];
     while remaining > 0 {
@@ -1549,7 +1583,7 @@ async fn discard_literal(reader: &mut BufReader<OwnedReadHalf>, length: u64) -> 
     consume_literal_terminator(reader).await
 }
 
-async fn consume_literal_terminator(reader: &mut BufReader<OwnedReadHalf>) -> Result<()> {
+async fn consume_literal_terminator(reader: &mut ClientReader) -> Result<()> {
     let mut trailing = String::new();
     reader.read_line(&mut trailing).await?;
     if !trailing.is_empty() && trailing != "\r\n" && trailing != "\n" {

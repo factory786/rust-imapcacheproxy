@@ -6,7 +6,10 @@ pub(crate) mod command;
 mod response;
 mod session;
 
+use std::fs::File;
+use std::io::BufReader;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -27,6 +30,10 @@ pub struct ServerConfig {
     pub max_fetch_bytes: u64,
     /// Maximum concurrent FETCH commands across client sessions.
     pub max_concurrent_fetches: usize,
+    /// PEM certificate chain for the local listener.
+    pub tls_cert: Option<PathBuf>,
+    /// PEM private key for the local listener.
+    pub tls_key: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -38,6 +45,8 @@ impl Default for ServerConfig {
             allow_external_listener: false,
             max_fetch_bytes: crate::config::DEFAULT_MAX_FETCH_BYTES,
             max_concurrent_fetches: crate::config::DEFAULT_MAX_CONCURRENT_FETCHES,
+            tls_cert: None,
+            tls_key: None,
         }
     }
 }
@@ -58,6 +67,11 @@ impl ServerConfig {
         if self.max_concurrent_fetches == 0 {
             return Err(Error::Config(
                 "max_concurrent_fetches must be greater than zero".to_string(),
+            ));
+        }
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(Error::Config(
+                "tls_cert and tls_key must be configured together".to_string(),
             ));
         }
         Ok(())
@@ -136,6 +150,12 @@ pub async fn bind(
     let local_addr = listener
         .local_addr()
         .map_err(|error| Error::Network(format!("listener address: {error}")))?;
+    let tls = match (&config.tls_cert, &config.tls_key) {
+        (Some(cert), Some(key)) => Some(tokio_rustls::TlsAcceptor::from(Arc::new(
+            load_server_tls(cert, key)?,
+        ))),
+        _ => None,
+    };
     let (shutdown, mut receiver) = watch::channel(false);
     let fetch_limiter = Arc::new(Semaphore::new(config.max_concurrent_fetches));
     let max_fetch_bytes = config.max_fetch_bytes;
@@ -153,7 +173,22 @@ pub async fn bind(
                         let backend = Arc::clone(&backend);
                         let auth = Arc::clone(&auth);
                         let fetch_limiter = Arc::clone(&fetch_limiter);
+                        let tls = tls.clone();
                         clients.spawn(async move {
+                            let stream = match tls {
+                                Some(acceptor) => match acceptor.accept(stream).await {
+                                    Ok(stream) => {
+                                        session::ClientStream::Tls(Box::new(stream))
+                                    }
+                                    Err(error) => {
+                                        log::warn!(
+                                            "local IMAP TLS handshake failed for {peer}: {error}"
+                                        );
+                                        return;
+                                    }
+                                },
+                                None => session::ClientStream::Plain(stream),
+                            };
                             if let Err(error) = session::handle_connection(
                                 stream,
                                 backend,
@@ -185,6 +220,36 @@ pub async fn bind(
     })
 }
 
+fn load_server_tls(cert: &std::path::Path, key: &std::path::Path) -> Result<rustls::ServerConfig> {
+    let cert_file = File::open(cert)
+        .map_err(|error| Error::Tls(format!("open TLS certificate {}: {error}", cert.display())))?;
+    let certificates = rustls_pemfile::certs(&mut BufReader::new(cert_file))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| Error::Tls(format!("read TLS certificate {}: {error}", cert.display())))?;
+    if certificates.is_empty() {
+        return Err(Error::Tls(format!(
+            "TLS certificate {} contains no certificates",
+            cert.display()
+        )));
+    }
+    let key_file = File::open(key)
+        .map_err(|error| Error::Tls(format!("open TLS private key {}: {error}", key.display())))?;
+    let private_key = rustls_pemfile::private_key(&mut BufReader::new(key_file))
+        .map_err(|error| Error::Tls(format!("read TLS private key {}: {error}", key.display())))?
+        .ok_or_else(|| {
+            Error::Tls(format!(
+                "TLS private key {} contains no private key",
+                key.display()
+            ))
+        })?;
+    rustls::ServerConfig::builder_with_provider(crate::upstream::tls::crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|error| Error::Tls(format!("configure TLS protocol versions: {error}")))?
+        .with_no_client_auth()
+        .with_single_cert(certificates, private_key)
+        .map_err(|error| Error::Tls(format!("configure local TLS certificate: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -192,7 +257,10 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
+    use tokio::io::{
+        AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
+        ReadHalf, WriteHalf,
+    };
     use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::net::TcpStream;
 
@@ -366,12 +434,12 @@ mod tests {
         }
     }
 
-    struct TestClient {
-        reader: BufReader<OwnedReadHalf>,
-        writer: BufWriter<OwnedWriteHalf>,
+    struct TestClient<R = OwnedReadHalf, W = OwnedWriteHalf> {
+        reader: BufReader<R>,
+        writer: BufWriter<W>,
     }
 
-    impl TestClient {
+    impl TestClient<OwnedReadHalf, OwnedWriteHalf> {
         async fn connect(addr: SocketAddr) -> Self {
             let stream = TcpStream::connect(addr).await.unwrap();
             let (read_half, write_half) = stream.into_split();
@@ -380,7 +448,13 @@ mod tests {
                 writer: BufWriter::new(write_half),
             }
         }
+    }
 
+    impl<R, W> TestClient<R, W>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
         async fn line(&mut self) -> String {
             let mut line = String::new();
             self.reader.read_line(&mut line).await.unwrap();
@@ -412,6 +486,42 @@ mod tests {
         }
     }
 
+    impl
+        TestClient<
+            ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>,
+            WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>,
+        >
+    {
+        async fn connect_tls(
+            addr: SocketAddr,
+            certificate: rustls::pki_types::CertificateDer<'static>,
+        ) -> Self {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(certificate).unwrap();
+            let config = rustls::ClientConfig::builder_with_provider(
+                crate::upstream::tls::crypto_provider(),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let stream = TcpStream::connect(addr).await.unwrap();
+            let stream = connector
+                .connect(
+                    rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                    stream,
+                )
+                .await
+                .unwrap();
+            let (read_half, write_half) = tokio::io::split(stream);
+            Self {
+                reader: BufReader::new(read_half),
+                writer: BufWriter::new(write_half),
+            }
+        }
+    }
+
     fn literal_length(line: &str) -> Option<usize> {
         let end = line.trim_end_matches(['\r', '\n']);
         let start = end.rfind('{')?;
@@ -433,6 +543,10 @@ mod tests {
     }
 
     async fn start_with_config(env: &TestEnv, config: ServerConfig) -> ServerHandle {
+        start_with_config_result(env, config).await.unwrap()
+    }
+
+    async fn start_with_config_result(env: &TestEnv, config: ServerConfig) -> Result<ServerHandle> {
         let mut auth = StaticAuthenticator::new();
         auth.add_user("alice", "secret", vec![env.account_id])
             .unwrap();
@@ -440,7 +554,7 @@ mod tests {
             Arc::clone(&env.database),
             Arc::clone(&env.store),
         ));
-        bind(config, backend, Arc::new(auth)).await.unwrap()
+        bind(config, backend, Arc::new(auth)).await
     }
 
     #[tokio::test]
@@ -872,5 +986,57 @@ mod tests {
         client.writer.flush().await.unwrap();
         let done = client.read_until("C3").await;
         assert!(done.contains("C3 OK"));
+    }
+    #[tokio::test]
+    async fn local_tls_accepts_a_tls_client() {
+        let env = setup().await;
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_path = env.dir.join("local-cert.pem");
+        let key_path = env.dir.join("local-key.pem");
+        std::fs::write(&cert_path, certified.cert.pem()).unwrap();
+        std::fs::write(&key_path, certified.signing_key.serialize_pem()).unwrap();
+        let server = start_with_config(
+            &env,
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                tls_cert: Some(cert_path),
+                tls_key: Some(key_path),
+                ..ServerConfig::default()
+            },
+        )
+        .await;
+        let mut client =
+            TestClient::connect_tls(server.local_addr, certified.cert.der().clone()).await;
+        assert!(client.line().await.starts_with("* OK"));
+        let login = client.command("T1", "T1 LOGIN \"alice\" \"secret\"").await;
+        assert!(login.contains("T1 OK"), "login response: {login}");
+
+        let mut plaintext = TestClient::connect(server.local_addr).await;
+        let greeting =
+            tokio::time::timeout(std::time::Duration::from_millis(200), plaintext.line()).await;
+        assert!(
+            greeting.is_err() || !greeting.unwrap().starts_with("* OK"),
+            "plaintext client received an IMAP greeting"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_local_tls_material_fails_startup() {
+        let env = setup().await;
+        let cert_path = env.dir.join("bad-cert.pem");
+        let key_path = env.dir.join("bad-key.pem");
+        std::fs::write(&cert_path, "not a certificate").unwrap();
+        std::fs::write(&key_path, "not a key").unwrap();
+        let result = start_with_config_result(
+            &env,
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                tls_cert: Some(cert_path),
+                tls_key: Some(key_path),
+                ..ServerConfig::default()
+            },
+        )
+        .await;
+        assert!(result.is_err());
     }
 }

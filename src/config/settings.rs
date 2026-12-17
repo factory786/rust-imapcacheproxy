@@ -360,6 +360,10 @@ pub struct Config {
     pub local_addr: SocketAddr,
     /// Required to bind the local listener to a non-loopback address.
     pub allow_external_listener: bool,
+    /// PEM certificate chain for the local IMAP listener.
+    pub local_tls_cert: Option<PathBuf>,
+    /// PEM private key for the local IMAP listener.
+    pub local_tls_key: Option<PathBuf>,
     pub accounts: Vec<AccountConfig>,
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
@@ -395,6 +399,8 @@ impl Default for Config {
                 .parse()
                 .expect("DEFAULT_LOCAL_ADDR is a valid socket address"),
             allow_external_listener: false,
+            local_tls_cert: None,
+            local_tls_key: None,
             accounts: Vec::new(),
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
@@ -427,6 +433,11 @@ impl Config {
             )));
         }
 
+        if self.local_tls_cert.is_some() != self.local_tls_key.is_some() {
+            return Err(Error::Config(
+                "local_tls_cert and local_tls_key must be configured together".to_string(),
+            ));
+        }
         if self.accounts.is_empty() {
             return Err(Error::Config(
                 "at least one upstream account must be configured".to_string(),
