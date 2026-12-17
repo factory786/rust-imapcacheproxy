@@ -707,10 +707,12 @@ The system must:
 
 The local endpoint should bind to loopback by default.
 
-The local IMAP transport is plaintext. Operators must not expose it to a
-network without a trusted TLS terminator or SSH tunnel. Local TLS is tracked by
-G109. SMTP must use TLS by default; plaintext SMTP is allowed only with explicit
-configuration for isolated test networks. Outbox content and envelope metadata
+The local IMAP transport is plaintext by default. Operators can enable implicit
+TLS by configuring both a PEM certificate chain and private key; the listener
+then completes TLS before sending the IMAP greeting and rejects plaintext
+clients. Operators must not expose a plaintext listener to a network without a
+trusted TLS terminator or SSH tunnel. SMTP must use TLS by default; plaintext
+SMTP is allowed only with explicit configuration for isolated test networks. Outbox content and envelope metadata
 are protected by filesystem and database permissions, not application-level
 encryption.
 

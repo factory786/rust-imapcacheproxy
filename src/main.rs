@@ -1050,6 +1050,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
             allow_external_listener: config.allow_external_listener,
             max_fetch_bytes: config.max_fetch_bytes,
             max_concurrent_fetches: config.max_concurrent_fetches,
+            tls_cert: config.local_tls_cert.clone(),
+            tls_key: config.local_tls_key.clone(),
         },
         backend,
         auth,

@@ -1339,8 +1339,8 @@ The SMTP and Outbox path adds related risks:
 Required handling:
 
 1. Keep the local listener on loopback. Do not use `--allow-external-listener`
-   unless a trusted TLS terminator or SSH tunnel protects the connection.
-   Local TLS is tracked by G109.
+   unless the listener has local TLS or a trusted TLS terminator or SSH tunnel
+   protects the connection. Local TLS is implemented by G109.
 2. Use `tls` or `starttls` for SMTP. Set `allow_plaintext = true` only for an
    isolated test network. Never send real credentials over plaintext SMTP.
 3. Keep credentials in environment variables through the credential provider.
@@ -1354,6 +1354,43 @@ Required handling:
 6. Accept the residual risk that a compromised service account or root can read
    cached mail and queued Outbox messages. The application does not defend
    against a compromised host.
+
+## 10.2 Local TLS security review (G109)
+
+**Existing model.** The local listener bound to loopback by default and spoke
+plain IMAP. Local authentication used a password from the environment, and the
+whole session, including the password and message bodies, was unencrypted.
+
+**Trust boundaries and data affected.** The boundary is between the local IMAP
+client and the proxy process. Data crossing it includes the local password,
+mailbox metadata, message content, and queued modifications.
+
+**Change.** An optional PEM certificate and private key enable implicit TLS on
+the local listener through the existing rustls and tokio-rustls stack. Both
+files must be configured together. TLS is established before the IMAP greeting,
+so a plaintext client never receives a greeting. Certificate and key parsing
+failures stop startup. No client certificate is requested; local authentication
+still uses the configured password over the encrypted channel. No on-disk
+format, credential store, or authentication model changes.
+
+**Attack surface and failure handling.** New inputs are the certificate and key
+paths and their contents. Files are opened at startup, parsed with
+`rustls-pemfile`, and validated by rustls before the listener accepts clients.
+A failed handshake is logged without certificate or key material and the
+connection is dropped. A missing or mismatched file is a startup error, not a
+silent fallback to plaintext. Operators remain responsible for key file
+permissions and certificate validity.
+
+**Alternatives considered.** A TLS terminator or SSH tunnel avoids new code but
+requires external operational components and is easy to misconfigure. STARTTLS
+on the local listener would add a downgrade window and protocol state changes.
+Implicit TLS is simpler, fails closed, and matches the existing upstream TLS
+model.
+
+**Decision.** Implement optional implicit TLS with rustls. Keep plaintext as the
+explicit default for loopback-only development. Do not claim that TLS protects a
+compromised host, a stolen private key, or a client that ignores certificate
+validation.
 
 ---
 

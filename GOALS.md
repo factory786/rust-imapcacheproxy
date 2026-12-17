@@ -3282,7 +3282,7 @@ passed.
 conflict. A rejected rename restores the old local name. Transient failures keep
 the queued operation for the next synchronization.
 
-### G109 — Implement local client TLS ⬜
+### G109 — Implement local client TLS ✅
 
 Add optional TLS for the local IMAP listener.
 
@@ -3296,6 +3296,35 @@ Add optional TLS for the local IMAP listener.
 - Loopback remains the default bind address.
 - Tests cover a successful TLS session, invalid certificate material, and no
   silent downgrade.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/config/settings.rs` and `src/config/file.rs` add `local_tls_cert` and
+  `local_tls_key` and require them together.
+- `src/server/mod.rs` loads the PEM chain and key with `rustls-pemfile`, builds
+  a rustls server configuration, and wraps accepted connections in
+  `tokio_rustls::TlsAcceptor`.
+- `src/server/session.rs` adds `ClientStream` for plain or TLS connections and
+  completes TLS before the IMAP greeting.
+- `DESIGN.md` §10.2 records the security review; `REQUIREMENTS.md` §11 and
+  `README.md` document the configuration.
+
+**Tests:**
+- `server::tests::local_tls_accepts_a_tls_client` verifies a successful TLS
+  login and that a plaintext client receives no greeting.
+- `server::tests::invalid_local_tls_material_fails_startup` verifies startup
+  failure.
+- `config::file::tests::local_tls_requires_both_certificate_and_key` verifies
+  paired configuration.
+- `config::file::tests::loads_global_settings_and_accounts_from_one_file`
+  verifies TLS path loading.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** Certificate rotation requires a restart. The listener
+does not request client certificates, and local authentication still uses the
+configured password.
 
 ### G110 — Implement policy hot reload ⬜
 

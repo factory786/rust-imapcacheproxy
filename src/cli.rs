@@ -380,6 +380,8 @@ impl ConfigArgs {
         Ok(Config {
             local_addr: "127.0.0.1:1143".parse()?,
             allow_external_listener: false,
+            local_tls_cert: None,
+            local_tls_key: None,
             accounts,
             database_path: self.database_path.clone(),
             storage_path: self.storage_path.clone(),
