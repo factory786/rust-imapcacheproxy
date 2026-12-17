@@ -714,6 +714,66 @@ configuration for isolated test networks. Outbox content and envelope metadata
 are protected by filesystem and database permissions, not application-level
 encryption.
 
+## 11.1 Command-line interface structure
+
+The executable must use a stable, noun-based command structure with nested
+subcommands where the operation belongs to a resource. A flat flag-only
+interface is not sufficient for the growing operator surface.
+
+The required top-level groups are:
+
+```text
+imapcacheproxy
+├── server
+│   ├── run
+│   ├── health
+│   └── check-config
+├── config
+│   ├── show
+│   └── validate
+├── account
+│   └── list
+├── policy
+│   └── show
+├── sync
+│   └── status
+├── outbox
+│   ├── list
+│   └── show
+├── cache
+│   └── stats
+└── internal
+    ├── sync
+    └── rpc
+```
+
+Further nested subcommands are required when a resource has more than one
+operation. In particular:
+
+- `policy` gains `set`, `unset`, and `validate` through G111.
+- `config` gains `reload` through G110.
+- `outbox` gains `retry` when retry control is implemented.
+- `cache` gains `verify` when storage verification is exposed.
+- `server` gains a TLS certificate check through G109 if it is useful to
+  operators.
+
+Command rules:
+
+1. `server run` starts the service. A bare invocation and the existing
+   top-level server flags remain accepted as compatibility aliases and behave
+   as `server run`.
+2. `--health` remains a compatibility alias for `server health`.
+3. Every command and subcommand supports `--help` and prints a nonzero exit
+   status for invalid commands or invalid argument combinations.
+4. Read-only commands support machine-readable `--json` output where a stable
+   schema is practical.
+5. Commands must not print credentials, authentication tokens, or full message
+   content.
+6. Commands that modify configuration must validate first and write atomically.
+7. Nested commands must be discoverable from the parent help output.
+8. Command names and output schemas must be documented before they are
+   advertised as available.
+
 ## 12. Reliability and Performance
 
 The system must:

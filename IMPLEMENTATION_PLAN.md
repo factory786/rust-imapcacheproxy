@@ -1382,6 +1382,7 @@ promoted the deferred QRESYNC work on 2026-12-16. See `GOALS.md` G102 and G36.
 - Implement a policy editing interface (G111).
 - Implement per-mailbox storage limits (G112).
 - Implement the local-destination move policy (G113).
+- Implement structured CLI subcommands (G114).
 
 **Exit condition:** Every remaining backlog goal is implemented, tested, and
 documented. Security-sensitive G109 completes the security review required by
@@ -1451,12 +1452,14 @@ for context and are not eligible for selection. The active registry is:
 | 18 | Durable event log or outbox | G101 | Complete |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
-| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113 | ⬜ Not started |
+| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | ⬜ Not started |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
 point for a bulk run. Milestones 10–20 are complete. Milestone 21 is assigned
 and not started; it is the next valid milestone. Every remaining backlog item
 listed in `GOALS.md` §15.2 has a stable goal ID and belongs to Milestone 21.
+G114 supplies the CLI command tree used by G110, G111, and the operator
+commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
 
@@ -1804,14 +1807,38 @@ performed before the correction; Milestone 14 evidence is preserved on
   editing interface), G112 (per-mailbox storage limits), and G113
   (local-destination move policy) are created and assigned only to Milestone
   21. G111 is specified as an operator interface; a web UI is not required.
-  G109 is security-sensitive.
-- **Deferrals and partial-goal treatment:** No goal is deferred. All seven goals
+  G109 is security-sensitive. G114 (structured CLI subcommands) was added by
+  operator request before implementation and assigned only to Milestone 21.
+- **Deferrals and partial-goal treatment:** No goal is deferred. All eight goals
   are `⬜ Not achieved`.
 - **Validation commands and limits:** Documentation-only goal and milestone
   creation. No implementation branch was created and no code validation was
   required beyond the post-merge suite.
 - **Outcome:** Milestone 21 is assigned and not started. It is the next valid
   milestone.
+
+### 2026-12-16 — Milestone 21 — CLI subcommand goal added
+
+- **Operator request:** Before starting Milestone 21, add a requirement and goal
+  to implement subcommands and further nested subcommands for `server`, policy
+  editing (G111), and other operator areas that need them.
+- **Milestone and exit condition:** Milestone 21. The exit condition is
+  unchanged and now includes G114.
+- **Questions asked (with recommendations):** None. This is a scope addition
+  requested before implementation.
+- **Operator answers or explicit delegation:** Add the requirement and goal
+  before starting the milestone.
+- **Accepted decisions:** G114 is created and assigned only to Milestone 21.
+  The required command groups are `server`, `config`, `account`, `policy`,
+  `sync`, `outbox`, `cache`, and `internal`. G111 uses `policy show`, `set`,
+  `unset`, and `validate`. Legacy bare invocation and `--health` remain
+  compatibility aliases. Further nested subcommands are added by the goal that
+  owns the operation.
+- **Deferrals and partial-goal treatment:** No goal is deferred. G114 is
+  `⬜ Not achieved`.
+- **Validation commands and limits:** Documentation-only scope addition. No
+  implementation branch was created.
+- **Outcome:** Milestone 21 now has eight goals: G107–G114.
 
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 

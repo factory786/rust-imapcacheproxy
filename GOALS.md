@@ -3248,14 +3248,17 @@ Reload account and mailbox policy changes without restarting the service.
 
 ### G111 — Implement a policy editing interface ⬜
 
-Provide an operator interface for inspecting and editing policy overrides.
+Provide an operator interface for inspecting and editing policy overrides
+through the structured `policy` subcommands.
 
 **Acceptance criteria:**
-- The interface lists effective global, account, and mailbox policy.
-- An operator can set or remove a mailbox override.
+- `policy show` lists effective global, account, and mailbox policy.
+- `policy set` sets a mailbox override.
+- `policy unset` removes a mailbox override.
+- `policy validate` validates the current configuration without writing.
 - Writes are validated and atomic; invalid input changes nothing.
 - Credentials and message content are never exposed.
-- The interface is local-only and documented.
+- The interface is local-only, CLI-based, and documented.
 - Tests cover set, unset, validation failure, and concurrent reads.
 
 ### G112 — Implement per-mailbox storage limits ⬜
@@ -3284,6 +3287,34 @@ mailbox affects the upstream source.
 - The policy is validated at startup and reported in `--health`.
 - Tests cover each policy and upstream failure.
 
+### G114 — Implement structured CLI subcommands ⬜
+
+Replace the flat operator interface with a noun-based command tree and nested
+subcommands, so server, policy, configuration, Outbox, cache, and internal
+operations have stable entry points.
+
+**Acceptance criteria:**
+- The command groups in `REQUIREMENTS.md` §11.1 exist:
+  `server`, `config`, `account`, `policy`, `sync`, `outbox`, `cache`, and
+  `internal`.
+- `server run`, `server health`, and `server check-config` work.
+- `config show` and `config validate` work.
+- `account list`, `policy show`, `sync status`, `outbox list`, `outbox show`,
+  and `cache stats` work.
+- `internal sync` and `internal rpc` start the existing internal listeners.
+- A bare invocation and the existing server flags behave as `server run`;
+  `--health` behaves as `server health`.
+- Every command and subcommand supports `--help`; invalid commands exit
+  nonzero.
+- Read-only commands support `--json` where a stable schema is practical.
+- No command prints credentials, tokens, or message content.
+- Command parsing, compatibility aliases, help, JSON output, and invalid input
+  are covered by tests.
+- `README.md` documents the command tree only after the commands exist.
+
+**Dependencies:** G111 extends the `policy` group; G110 extends `config`; G109
+may extend `server`.
+
 ---
 
 # 16. Completion criteria
@@ -3300,6 +3331,7 @@ The initial usable release is considered complete when the following goals are a
 - G65–G69: Local search and indexing.
 - G75–G92: Reliability, security, and testing.
 - G103–G106: IMAP client compatibility completion.
+- G114: Structured CLI subcommands.
 
 Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.

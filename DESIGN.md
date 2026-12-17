@@ -1379,6 +1379,23 @@ The SMTP submission interface and persistent Outbox are implemented.
 The worker does not share mailbox state ownership with the IMAP server. It
 loads content through the mailbox service and updates only Outbox status.
 
+## 11.1.1 Command-line interface architecture
+
+The CLI is a thin operator adapter over the same services used by the server.
+It must not duplicate mailbox, policy, Outbox, or storage logic.
+
+- `src/cli.rs` owns the command tree, parsing, help text, compatibility
+  aliases, and JSON rendering.
+- Command handlers call `MailboxService`, `Database`, `PolicyRegistry`, the
+  storage layer, or the existing internal listeners.
+- The server startup path remains available through `server run` and the legacy
+  bare invocation.
+- Destructive commands require explicit confirmation or an explicit `--yes`
+  flag.
+- Read-only commands never open a listener and never mutate state.
+- Command output must be safe for logs: no credentials, tokens, or message
+  bodies.
+
 ## 11.2 Multiple Accounts
 
 Multiple upstream IMAP accounts are a required capability.
