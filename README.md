@@ -56,11 +56,11 @@ scheduling.
 | M1-service ownership boundary | ✅ Implemented (`MailboxService` owns the metadata database and message store; front-facing server and S1 use the typed service) |
 | Internal synchronization adapters | ✅ Implemented (loopback-only, token-authenticated `X-IMAPCACHE-SYNC` listener and Unix-domain RPC socket with versioning, batch requests, streaming content, idempotency keys, timeouts, and shared contract execution) |
 | Durable event log | ✅ Implemented (per-mailbox ordered events, at-least-once reads, in-order acknowledgement, duplicate suppression, checkpoints, and replay) |
-| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, local-only CREATE/APPEND/DELETE/RENAME, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; upstream APPEND/DELETE/RENAME and local TLS pending) |
+| Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, CREATE/DELETE/RENAME, APPEND with queued upstream replay, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; upstream DELETE/RENAME and local TLS pending) |
 | Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
 | Per-mailbox download and retention policies | ✅ Implemented (account defaults, mailbox overrides, inheritance, validation, health reporting) |
-| Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, and EXPUNGE (persistent queue, replay, retry, permanent failures, and flag/copy/move conflict handling; upstream APPEND is not in scope) |
+| Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, and APPEND (persistent queue, replay, retry, permanent failures, flag/copy/move conflict handling, and UID reconciliation for appended messages) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, configuration, and post-restore health check) |
 | Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, safe logging) |

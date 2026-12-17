@@ -346,7 +346,7 @@ async fn append_stores_message_in_local_only_mailbox() {
 }
 
 #[tokio::test]
-async fn append_to_upstream_mailbox_returns_no_and_keeps_session_usable() {
+async fn append_to_upstream_mailbox_queues_an_operation() {
     let fixture = Fixture::new().await;
     let server = fixture.start_server().await;
     let mut client = TestClient::connect(server.local_addr).await;
@@ -355,16 +355,27 @@ async fn append_to_upstream_mailbox_returns_no_and_keeps_session_usable() {
     let login = client.command("K1", "K1 LOGIN alice secret").await;
     assert!(login.contains("K1 OK"), "login response: {login}");
 
-    let content = b"Subject: rejected\r\n\r\nbody\r\n";
+    let content = b"From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: queued\r\nMessage-ID: <queued@example.com>\r\n\r\nbody\r\n";
     let prefix = format!("K2 APPEND \"work/INBOX\" {{{}}}", content.len());
     let append = client.command_with_literal("K2", &prefix, content).await;
     assert!(
-        append.contains("K2 NO [CANNOT]"),
+        append.contains("K2 OK [APPENDUID"),
         "append response: {append}"
     );
 
-    let noop = client.command("K3", "K3 NOOP").await;
-    assert!(noop.contains("K3 OK"), "session response: {noop}");
+    let operations = fixture
+        .database
+        .pending_mailbox_operations(fixture.account_id)
+        .await
+        .unwrap();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0].operation_type, "append");
+
+    let select = client.command("K3", "K3 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 2 EXISTS"), "select response: {select}");
+
+    let noop = client.command("K4", "K4 NOOP").await;
+    assert!(noop.contains("K4 OK"), "session response: {noop}");
 }
 
 #[tokio::test]
