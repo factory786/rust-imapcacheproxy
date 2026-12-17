@@ -1315,6 +1315,46 @@ Credential storage and encryption details are implementation decisions.
 Milestone 4 uses environment variables keyed by `auth_reference`; secrets are
 not written to the account record, database, logs, or test fixtures.
 
+## 10.1 Security problem: plaintext local listener and SMTP/Outbox trust boundary
+
+The current implementation has one material residual security problem: the
+local IMAP listener is plaintext. A client sends its local password and the
+full message content without transport encryption. Loopback binding reduces
+exposure but does not remove it. Another local process, a local user, malware,
+a port forward, or a misconfigured reverse proxy can observe or relay the
+traffic. `--allow-external-listener` makes that exposure remote.
+
+The SMTP and Outbox path adds related risks:
+
+- `AUTH PLAIN` and `AUTH LOGIN` send reusable credentials. With
+  `allow_plaintext = true`, those credentials and the message cross the network
+  in clear text.
+- Outbox messages, envelope recipients, and submission errors are stored
+  unencrypted. Filesystem and database permissions are the only access control.
+  Backups, copies, and full-disk images inherit the same exposure.
+- The QRESYNC path writes a tagged command directly to the `async-imap`
+  underlying stream. If that connection were shared or had outstanding
+  commands, response ordering could desynchronize and mix protocol state.
+
+Required handling:
+
+1. Keep the local listener on loopback. Do not use `--allow-external-listener`
+   unless a trusted TLS terminator or SSH tunnel protects the connection.
+   Local TLS is tracked by G109.
+2. Use `tls` or `starttls` for SMTP. Set `allow_plaintext = true` only for an
+   isolated test network. Never send real credentials over plaintext SMTP.
+3. Keep credentials in environment variables through the credential provider.
+   Do not put passwords in the accounts file, database, logs, or Outbox rows.
+4. Restrict the database, message store, and backup permissions to the service
+   account. Use full-disk encryption where the threat model includes disk
+   theft. Apply retention and eviction to limit the data at rest.
+5. Run QRESYNC only on a dedicated short-lived connection, with one command at
+   a time and a tagged completion check. Treat unexpected responses as a
+   protocol error and fall back to UID/CONDSTORE synchronization.
+6. Accept the residual risk that a compromised service account or root can read
+   cached mail and queued Outbox messages. The application does not defend
+   against a compromised host.
+
 ---
 
 # 11. Future Extensions
