@@ -214,6 +214,7 @@ cargo run -- --accounts-file accounts.toml
 | `--max-concurrent-fetches` | `8` | Maximum concurrent FETCH commands across client sessions |
 | `--polling-interval-seconds` | `300` | Background synchronization poll interval |
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
+| `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
 | `--config-file` | none | TOML file defining the complete application configuration |
 | `--accounts-file` | none | TOML file defining multiple upstream accounts |
@@ -238,6 +239,12 @@ cargo run -- --accounts-file accounts.toml
 | `--rpc-socket` | disabled | Unix-domain socket for the internal RPC adapter |
 | `--rpc-token` | `IMAPCACHEPROXY_RPC_TOKEN` | Token for the internal RPC adapter |
 | `--rpc-max-frame-bytes` | `67108864` | Largest frame accepted by the internal RPC adapter |
+
+When the server runs from `--config-file` or `--accounts-file`, it checks the
+file every `reload_interval_seconds` (default 30) and reloads account and
+mailbox download/retention policies when the modification time changes. An
+invalid reload logs a warning and keeps the previous policy. Listener, database,
+storage, and credential settings require a restart.
 
 `--config-file` also accepts `local_tls_cert` and `local_tls_key` paths. Set
 both to enable implicit TLS on the local listener. The listener completes the
