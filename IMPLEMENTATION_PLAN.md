@@ -1403,11 +1403,16 @@ a local Unix-domain control socket applies account changes without restart.
 
 **Scope:**
 - Add immutable account UUID, lifecycle state, and persisted local access list.
+- Backfill UUIDs for existing rows; match by local name, then remote tuple.
 - Add `account add`, `list`, `show`, `disable`, `enable`, `remove`, `purge`,
   `import`, and `export`.
+- Use versioned TOML for metadata-only import/export.
 - Make removal retain data as `cached_only`; make purge explicit.
-- Hide and deprecate upstream account flags in top-level help.
-- Add the local control socket and runtime scheduler/authorization reload.
+- Remove top-level and `server` upstream account flags and `--accounts-file`.
+- Add the local control socket at the documented XDG/database fallback path.
+- Add `server status` liveness reporting and retain `server health` as a
+  one-shot report.
+- Add runtime scheduler/authorization reload.
 - Start successfully with zero accounts.
 
 **Dependencies:** G114 command tree; existing database and server lifecycle.
@@ -1576,9 +1581,14 @@ implementation.
   7. Should export include secrets? Recommendation: no; metadata only.
   8. Should cached message content be encrypted? Recommendation: out of scope.
 - **Operator answers or explicit delegation:** Follow all recommendations.
+  Remove top-level legacy account flags and `--accounts-file`. Use the
+  recommended `server status` liveness semantics. Backfill UUIDs and match by
+  local name, then remote tuple. Use versioned TOML for metadata-only
+  import/export. Use the recommended control socket path and policy migration.
   One local user for now; multi-user is required as the final goal and
   milestone. Unix-domain control socket is acceptable. Export metadata only.
-  Mail content encryption is out of scope.
+  Mail content encryption is out of scope. Per-account listeners are deferred
+  backlog and are not assigned to Milestones 22–25.
 - **Accepted decisions:** Database-authoritative accounts; import/export for
   Docker/Kubernetes; immutable account UUID; cached-only default denial and
   read-only access; separate vault passphrase; Argon2id plus AEAD envelope

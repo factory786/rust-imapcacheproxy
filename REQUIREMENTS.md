@@ -435,16 +435,24 @@ Requirements:
 6. Account identity is an immutable UUID. The local account name is a mutable
    alias. Re-adding the same account must reattach existing cached data instead
    of creating a duplicate.
-7. Account import is idempotent and may be used for Docker, Kubernetes, or
-   other declarative deployments.
-8. Account export includes metadata only. Passwords, tokens, private keys, and
+7. Existing account rows receive a UUID migration. Matching prefers the local
+   name and then falls back to `(upstream_host, upstream_port, username)`.
+8. Account import is idempotent and may be used for Docker, Kubernetes, or
+   other declarative deployments. The import/export format is versioned TOML
+   using the account metadata schema.
+9. Account export includes metadata only. Passwords, tokens, private keys, and
    wrapped encryption keys are never exported.
-9. Runtime account changes must be delivered to the running server through a
-   local control socket. A restart must not be required for account add,
-   disable, enable, remove, or purge.
-10. Account and mailbox policy overrides must be persisted with the account
-    record, not only in a configuration file.
-11. A server with zero active accounts must start, expose its control socket,
+10. Runtime account changes must be delivered to the running server through a
+    local Unix-domain control socket. A restart must not be required for
+    account add, disable, enable, remove, or purge.
+11. The control socket defaults to
+    `$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling back to the database
+    directory. It uses mode `0600`, same-user peer checks, and a configurable
+    override.
+12. Account and mailbox policy overrides must be persisted with the account
+    record, not only in a configuration file. Existing TOML overrides are
+    imported once during migration.
+13. A server with zero active accounts must start, expose its control socket,
     and report that no account is authenticated.
 
 ### 4.5 Cached-Only Account Access
@@ -789,6 +797,7 @@ The required top-level groups are:
 imapcacheproxy
 ├── server
 │   ├── run
+│   ├── status
 │   ├── health
 │   └── check-config
 ├── config
@@ -845,22 +854,27 @@ operation. In particular:
 Command rules:
 
 1. `server run` starts the service. A bare invocation remains a compatibility
-   alias for `server run`. Upstream account flags must be hidden from top-level
-   help and deprecated; account definitions belong to `account` management.
-2. `--health` remains a compatibility alias for `server health`.
-3. Every command and subcommand supports `--help` and prints a nonzero exit
+   alias for `server run`. Upstream account flags are removed from the top-level
+   and `server` commands; account definitions belong to `account` management.
+   The `--accounts-file` option is removed in favor of `account import`.
+2. `server status` reports whether a server is running by querying the local
+   control socket. It reports account and synchronization state when connected.
+   `server health` remains a one-shot database and configuration report that
+   works when the server is stopped.
+3. `--health` remains a compatibility alias for `server health`.
+4. Every command and subcommand supports `--help` and prints a nonzero exit
    status for invalid commands or invalid argument combinations.
-4. Read-only commands support machine-readable `--json` output where a stable
+5. Read-only commands support machine-readable `--json` output where a stable
    schema is practical.
-5. Commands must not print credentials, authentication tokens, or full message
+6. Commands must not print credentials, authentication tokens, or full message
    content.
-6. Commands that modify configuration must validate first and write atomically.
-7. Nested commands must be discoverable from the parent help output.
-8. Command names and output schemas must be documented before they are
+7. Commands that modify configuration must validate first and write atomically.
+8. Nested commands must be discoverable from the parent help output.
+9. Command names and output schemas must be documented before they are
    advertised as available.
-9. Account and authentication mutations against a running instance use the
-   local control socket.
-10. Secret values are never accepted in command-line arguments. Use a terminal
+10. Account and authentication mutations against a running instance use the
+    local control socket.
+11. Secret values are never accepted in command-line arguments. Use a terminal
     prompt, standard input, or a secret file.
 
 ## 11.2 Credential Vault and Authentication

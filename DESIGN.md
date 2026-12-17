@@ -835,9 +835,20 @@ account and authentication mutations and reconfigures the scheduler and local
 authorization without restart. The control socket is local-only and must not be
 exposed on a network interface.
 
-Account identity is the UUID. Re-adding an account matches the UUID first and
-falls back to `(upstream_host, upstream_port, username)` for import. A local name
-change does not orphan cached data.
+Account identity is the UUID. The migration backfills UUIDs for existing rows
+and matches by local name first, then by `(upstream_host, upstream_port,
+username)`. Re-adding an account matches the UUID first and falls back to the
+same remote tuple for import. A local name change does not orphan cached data.
+
+The import/export format is versioned TOML containing account metadata only.
+`--accounts-file` and the top-level upstream account flags are removed; the
+supported bulk input is `account import`.
+
+The control socket defaults to
+`$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling back to the database
+directory. It uses mode `0600`, same-user peer checks, and a configurable
+override. `server status` queries this socket for daemon liveness; `server
+health` remains a one-shot report that works while the server is stopped.
 
 Account removal retains data. `account purge` is the only operation that deletes
 an account's mailboxes, messages, content, and wrapped keys, and it requires
@@ -1580,7 +1591,7 @@ truth. Each account has its own:
 - Connection limits and backoff state.
 - Health and synchronization status.
 
-Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`. Account prefixes remain the default multi-account model. Per-account listeners are not required. Hostname-based routing is not supported because IMAP has no host header; only distinct listener addresses or TLS SNI could provide it.
+Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`. Account prefixes remain the default multi-account model. Per-account listeners are deferred backlog and are not assigned to Milestones 22–25. Hostname-based routing is not supported because IMAP has no host header; only distinct listener addresses or TLS SNI could provide it.
 
 Cached-only accounts remain visible in health and policy reports, marked as
 `cached_only`, but are not synchronized. Their content is subject to an explicit
