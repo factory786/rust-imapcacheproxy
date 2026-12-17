@@ -286,6 +286,10 @@ where
                 }
             }
             write_line(stream, &format!("{tag} OK IDLE completed")).await?;
+        } else if upper.starts_with("DELETE ") {
+            write_line(stream, &format!("{tag} OK DELETE completed")).await?;
+        } else if upper.starts_with("RENAME ") {
+            write_line(stream, &format!("{tag} OK RENAME completed")).await?;
         } else if upper.starts_with("APPEND ") {
             let literal = command
                 .rsplit_once('{')

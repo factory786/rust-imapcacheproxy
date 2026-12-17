@@ -153,8 +153,8 @@ impl Database {
         Ok(mailbox_from_model(model))
     }
 
-    /// Rename a local-only mailbox.
-    pub async fn rename_local_mailbox(&self, id: MailboxId, new_name: &str) -> Result<Mailbox> {
+    /// Rename a persisted mailbox.
+    pub async fn rename_mailbox(&self, id: MailboxId, new_name: &str) -> Result<Mailbox> {
         validate_mailbox_name(new_name)?;
         let id = i64::try_from(id.get())
             .map_err(|_| Error::InvalidData(format!("mailbox id {} does not fit", id.get())))?;
@@ -164,11 +164,6 @@ impl Database {
             .map_err(db_error)?
             .ok_or_else(|| Error::NotFound(format!("mailbox {id}")))?;
         let existing = mailbox_from_model(model.clone());
-        if !existing.local_only {
-            return Err(Error::Unsupported(
-                "only local-only mailboxes can be renamed".to_string(),
-            ));
-        }
         if existing.remote_name == new_name {
             return Ok(existing);
         }
@@ -228,11 +223,21 @@ impl Database {
         })?;
         let rows = mailbox::Entity::find()
             .filter(mailbox::Column::AccountId.eq(account_id))
+            .filter(mailbox::Column::SyncStatus.ne("pending_delete"))
             .order_by_asc(mailbox::Column::RemoteName)
             .all(self.connection())
             .await
             .map_err(db_error)?;
         Ok(rows.into_iter().map(mailbox_from_model).collect())
+    }
+
+    /// Update a mailbox synchronization status marker.
+    pub async fn set_mailbox_sync_status(&self, id: MailboxId, status: &str) -> Result<()> {
+        let mut active = self.mailbox_active_model(id).await?;
+        active.sync_status = Set(status.to_string());
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
     }
 
     /// Load one persisted mailbox.

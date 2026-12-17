@@ -3238,7 +3238,7 @@ tests, 3 sync adapter tests, and 1 ignored real-client test.
 reconciliation falls back to synchronization and the provisional local UID
 remains until a matching metadata record arrives.
 
-### G108 — Implement upstream DELETE and RENAME ⬜
+### G108 — Implement upstream DELETE and RENAME ✅
 
 Support mailbox deletion and renaming for upstream-backed mailboxes.
 
@@ -3252,6 +3252,35 @@ Support mailbox deletion and renaming for upstream-backed mailboxes.
   conflicts without corrupting local state.
 - Tests cover online and offline delete/rename, restart replay, and conflict
   handling.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/service.rs` queues `delete_mailbox` and `rename_mailbox` operations for
+  synchronized mailboxes and keeps local-only behavior unchanged.
+- `src/database/mailboxes.rs` hides mailboxes marked `pending_delete`, supports
+  renaming synchronized mailboxes, and exposes status updates.
+- `src/upstream/discovery.rs` skips the old name of a queued rename so
+  discovery does not recreate a duplicate mailbox.
+- `src/sync/operations.rs` replays both operation types, finalizes a delete only
+  after upstream success, and restores the old local name when a rename is
+  rejected.
+- `src/upstream/client.rs` adds upstream `delete_mailbox` and `rename_mailbox`.
+- `src/upstream/test_server.rs` handles DELETE and RENAME.
+
+**Tests:**
+- `sync::operations::tests::delete_mailbox_operation_replays_and_removes_local_mailbox`
+- `sync::operations::tests::rename_mailbox_operation_replays_upstream`
+- `sync::operations::tests::failed_upstream_rename_restores_the_local_name`
+- `upstream::client::tests::deletes_and_renames_mailboxes`
+- `tests/imap_integration.rs::delete_and_rename_local_only_mailboxes_preserve_messages`
+  (extended with upstream delete/rename queueing)
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** A failed delete becomes visible again and records a
+conflict. A rejected rename restores the old local name. Transient failures keep
+the queued operation for the next synchronization.
 
 ### G109 — Implement local client TLS ⬜
 

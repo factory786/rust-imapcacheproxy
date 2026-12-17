@@ -123,7 +123,7 @@ async fn authentication_failure_and_missing_mailbox_are_reported() {
 }
 
 #[tokio::test]
-async fn unsupported_mailbox_mutations_return_no_not_bad() {
+async fn malformed_append_returns_no_not_bad() {
     let fixture = Fixture::new().await;
     let server = fixture.start_server().await;
     let mut client = TestClient::connect(server.local_addr).await;
@@ -132,21 +132,11 @@ async fn unsupported_mailbox_mutations_return_no_not_bad() {
     let login = client.command("D1", "D1 LOGIN alice secret").await;
     assert!(login.contains("D1 OK"), "login response: {login}");
 
-    for (tag, command) in [
-        ("D2", "D2 DELETE \"work/INBOX\""),
-        ("D3", "D3 RENAME \"work/INBOX\" \"work/Other\""),
-        ("D4", "D4 APPEND \"work/INBOX\""),
-    ] {
-        let response = client.command(tag, command).await;
-        assert!(
-            response.contains(&format!("{tag} NO [CANNOT]")),
-            "{command} response: {response}"
-        );
-        assert!(
-            !response.contains(&format!("{tag} BAD")),
-            "{command}: {response}"
-        );
-    }
+    let response = client.command("D4", "D4 APPEND \"work/INBOX\"").await;
+    assert!(
+        response.contains("D4 NO [CANNOT]"),
+        "APPEND response: {response}"
+    );
 
     let subscribe = client.command("D6", "D6 SUBSCRIBE \"work/INBOX\"").await;
     assert!(
@@ -441,21 +431,40 @@ async fn delete_and_rename_local_only_mailboxes_preserve_messages() {
     let list = client.command("M9", "M9 LIST \"\" \"*\"").await;
     assert!(!list.contains("\"work/Archive\""), "list response: {list}");
 
-    let delete_upstream = client.command("M10", "M10 DELETE \"work/INBOX\"").await;
-    assert!(
-        delete_upstream.contains("M10 NO [CANNOT]"),
-        "upstream delete response: {delete_upstream}"
-    );
     let rename_upstream = client
-        .command("M11", "M11 RENAME \"work/INBOX\" \"work/Other\"")
+        .command("M10", "M10 RENAME \"work/INBOX\" \"work/Other\"")
         .await;
     assert!(
-        rename_upstream.contains("M11 NO [CANNOT]"),
+        rename_upstream.contains("M10 OK"),
         "upstream rename response: {rename_upstream}"
     );
-    let missing = client.command("M12", "M12 SELECT \"work/Archive\"").await;
+    let list = client.command("M11", "M11 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/Other\""), "list response: {list}");
+    assert!(!list.contains("\"work/INBOX\""), "list response: {list}");
+
+    let delete_upstream = client.command("M12", "M12 DELETE \"work/Other\"").await;
     assert!(
-        missing.contains("M12 NO [NONEXISTENT]"),
+        delete_upstream.contains("M12 OK"),
+        "upstream delete response: {delete_upstream}"
+    );
+    let list = client.command("M13", "M13 LIST \"\" \"*\"").await;
+    assert!(!list.contains("\"work/Other\""), "list response: {list}");
+
+    let operations = fixture
+        .database
+        .pending_mailbox_operations(fixture.account_id)
+        .await
+        .unwrap();
+    assert!(operations
+        .iter()
+        .any(|operation| operation.operation_type == "rename_mailbox"));
+    assert!(operations
+        .iter()
+        .any(|operation| operation.operation_type == "delete_mailbox"));
+
+    let missing = client.command("M14", "M14 SELECT \"work/Archive\"").await;
+    assert!(
+        missing.contains("M14 NO [NONEXISTENT]"),
         "select response: {missing}"
     );
 }

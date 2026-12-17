@@ -343,6 +343,13 @@ impl MailboxService {
             .await
     }
 
+    pub async fn pending_rename_sources(
+        &self,
+        account: AccountId,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.database.pending_rename_sources(account).await
+    }
+
     pub async fn pending_mailbox_operations(
         &self,
         account: AccountId,
@@ -445,33 +452,62 @@ impl MailboxService {
         Err(Error::NotFound(format!("mailbox {local_name}")))
     }
 
-    /// Delete a local-only mailbox and all of its stored content.
+    /// Delete a mailbox, queueing an upstream delete for synchronized mailboxes.
     pub async fn delete_local_mailbox(
         &self,
         account_ids: &[AccountId],
         local_name: &str,
     ) -> Result<ScopedMailbox> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
-        if !scoped.mailbox.local_only {
-            return Err(Error::Unsupported(format!(
-                "DELETE of upstream mailbox {} is not supported",
-                scoped.local_name
-            )));
+        if scoped.mailbox.local_only {
+            self.remove_mailbox_content(&scoped.mailbox).await?;
+            self.database.delete_mailbox(scoped.mailbox.id).await?;
+            return Ok(scoped);
         }
-        if let Some(uidvalidity) = scoped.mailbox.uidvalidity {
-            for message in self
+        self.database
+            .set_mailbox_sync_status(scoped.mailbox.id, "pending_delete")
+            .await?;
+        let data = json!({"name": scoped.mailbox.remote_name});
+        if let Err(error) = self
+            .database
+            .enqueue_mailbox_operation(
+                scoped.mailbox.account,
+                scoped.mailbox.id,
+                None,
+                "delete_mailbox",
+                &data,
+            )
+            .await
+        {
+            let _ = self
                 .database
-                .list_messages(&scoped.mailbox, uidvalidity)
-                .await?
-            {
-                self.remove_content(&message)?;
-            }
+                .set_mailbox_sync_status(scoped.mailbox.id, "idle")
+                .await;
+            return Err(error);
         }
-        self.database.delete_mailbox(scoped.mailbox.id).await?;
         Ok(scoped)
     }
 
-    /// Rename a local-only mailbox.
+    async fn remove_mailbox_content(&self, mailbox: &Mailbox) -> Result<()> {
+        if let Some(uidvalidity) = mailbox.uidvalidity {
+            for message in self.database.list_messages(mailbox, uidvalidity).await? {
+                self.remove_content(&message)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn finalize_mailbox_delete(&self, mailbox: MailboxId) -> Result<()> {
+        let mailbox = self.database.find_mailbox(mailbox).await?;
+        self.remove_mailbox_content(&mailbox).await?;
+        self.database.delete_mailbox(mailbox.id).await
+    }
+
+    pub async fn set_mailbox_sync_status(&self, id: MailboxId, status: &str) -> Result<()> {
+        self.database.set_mailbox_sync_status(id, status).await
+    }
+
+    /// Rename a mailbox, queueing an upstream rename for synchronized mailboxes.
     pub async fn rename_local_mailbox(
         &self,
         account_ids: &[AccountId],
@@ -479,12 +515,6 @@ impl MailboxService {
         new_name: &str,
     ) -> Result<ScopedMailbox> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
-        if !scoped.mailbox.local_only {
-            return Err(Error::Unsupported(format!(
-                "RENAME of upstream mailbox {} is not supported",
-                scoped.local_name
-            )));
-        }
         let account = self.database.find_account(scoped.mailbox.account).await?;
         let remote_name = match split_local_mailbox_name(new_name) {
             Ok((account_name, remote_name)) if account_name == account.name => {
@@ -504,14 +534,39 @@ impl MailboxService {
                 ));
             }
         };
+        let old_name = scoped.mailbox.remote_name.clone();
         let mailbox = self
             .database
-            .rename_local_mailbox(scoped.mailbox.id, &remote_name)
+            .rename_mailbox(scoped.mailbox.id, &remote_name)
             .await?;
+        if !scoped.mailbox.local_only && mailbox.remote_name != old_name {
+            let data = json!({"old_name": old_name, "new_name": mailbox.remote_name});
+            if let Err(error) = self
+                .database
+                .enqueue_mailbox_operation(
+                    mailbox.account,
+                    mailbox.id,
+                    None,
+                    "rename_mailbox",
+                    &data,
+                )
+                .await
+            {
+                let _ = self
+                    .database
+                    .rename_mailbox(mailbox.id, &scoped.mailbox.remote_name)
+                    .await;
+                return Err(error);
+            }
+        }
         Ok(ScopedMailbox {
             local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
             mailbox,
         })
+    }
+
+    pub async fn rename_mailbox_by_id(&self, id: MailboxId, name: &str) -> Result<()> {
+        self.database.rename_mailbox(id, name).await.map(|_| ())
     }
 
     /// Append a message to a local-only mailbox or queue it for an upstream mailbox.
