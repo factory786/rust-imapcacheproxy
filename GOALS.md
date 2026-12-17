@@ -52,7 +52,7 @@ _Last updated: 2026-12-15._
 
 | Area | Achieved | Partial | Not achieved | Deferred |
 |---|---:|---:|---:|---:|
-| 1. Foundation and architecture | 5 | 2 | 1 | 0 |
+| 1. Foundation and architecture | 8 | 0 | 0 | 0 |
 | 2. IMAP server integration | 6 | 0 | 0 | 0 |
 | 3. Core mailbox and data models | 7 | 0 | 0 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
@@ -68,7 +68,7 @@ _Last updated: 2026-12-15._
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
 | 15. Future extensions | 4 | 0 | 0 | 2 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
-| **Total** | **100** | **3** | **1** | **2** |
+| **Total** | **103** | **1** | **0** | **2** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -107,9 +107,11 @@ their published sources:
   MIT OR Apache-2.0, actively maintained, literal-aware, fuzz-tested.
 
 No embeddable server with a pluggable mailbox backend and a compatible license
-was found. The selected foundation is therefore `imap-codec` + `imap-types` +
-`imap-next`; the project owns the session layer and backend adapter. The full
-evaluation and decision are in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and D1.
+was found. The production front-facing layer is therefore project-owned in
+`src/server/`; `imap-codec` remains a development dependency for protocol smoke
+tests. The initial plan selected `imap-codec` + `imap-types` + `imap-next`, but
+the production implementation did not adopt their alpha API. The full evaluation
+and decision are in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and D1.
 
 `tests/imap_codec_smoke.rs` verifies the pinned crate on the project toolchain:
 command decode/encode round trip, UID FETCH decoding, binary-safe literal
@@ -147,9 +149,9 @@ routing, and a failure-isolated account scheduler were implemented; runtime
 synchronization and client authentication were pending.
 
 Subsequent milestones resolved these items. As of the 2026-12-15 audit,
-G13–G17, G3, G14–G19, G47, G54, G97, and the earlier partial goals in this
-summary are achieved; G2, G4, and G36 remain partial, and G5 remains not
-achieved.
+G13–G17, G2, G3, G4, G5, G14–G19, G47, G54, G97, and the earlier partial goals
+in this summary are achieved; G36 remains partial because QRESYNC is deferred
+under G102.
 
 ---
 
@@ -180,7 +182,7 @@ Maintain the project's documentation as the authoritative source of requirements
 - `WORKFLOW.md` now defines Interactive Mode (default) and Bulk Goal Stack
   Mode, including goal selection, merge/sync, and stop conditions.
 
-### G2 — Establish modular Rust application architecture 🟡
+### G2 — Establish modular Rust application architecture ✅
 
 Create a modular Rust application with clear subsystem responsibilities.
 
@@ -195,11 +197,23 @@ Create a modular Rust application with clear subsystem responsibilities.
 - Internal mailbox models do not depend on the selected IMAP server's internal types.
 - Modules have independently testable responsibilities.
 
-**Implementation evidence (2026-12-15):**
-- `src/lib.rs` exposes `config`, `error`, `mailbox`, `storage`, `sync`, and `upstream` modules.
-- `src/config/`, `src/error.rs`, `src/mailbox/`, `src/storage/`, `src/sync/`, and `src/upstream/` define their documented responsibilities.
-- `sync` and `upstream` currently contain interfaces only; `imap_server`, `search`, `operation`, and `auth` are not implemented yet.
-- Multi-account namespace and failure-isolation requirements are recorded in `DESIGN.md` §2.1.3 and decision D5; namespace routing is not implemented yet.
+**Implementation evidence (2026-12-15 audit):**
+- `src/lib.rs` exposes `config`, `database`, `error`, `internal`, `mailbox`,
+  `server`, `service`, `storage`, `sync`, and `upstream`.
+- Responsibilities are separated: protocol handling in `server`, mailbox
+  ownership in `service`, persistence in `database`, message bytes in
+  `storage`, remote connectivity in `upstream`, scheduling and remote-state
+  application in `sync`, search in `database::search`, and local
+  authentication in `server::auth`.
+- Dependency direction is acyclic: `server` and `sync` depend on
+  `service`; `service` depends on `database`, `storage`, and project-owned
+  mailbox models; `database` and `storage` do not depend on `server` or
+  `sync`.
+- `src/mailbox/model.rs` and `src/mailbox/api.rs` contain no IMAP protocol,
+  SeaORM, or filesystem types.
+- Modules have independent tests: mailbox model/API, database, storage,
+  upstream client/sync, service, and server integration tests.
+- Remaining: none.
 
 ### G3 — Separate client serving from upstream synchronization ✅
 
@@ -230,7 +244,7 @@ Implement client-facing IMAP handling independently of upstream synchronization.
   upstream connectivity.
 - Remaining: none.
 
-### G4 — Establish protocol-independent mailbox backend 🟡
+### G4 — Establish protocol-independent mailbox backend ✅
 
 Create a project-owned mailbox API.
 
@@ -245,23 +259,59 @@ Create a project-owned mailbox API.
 - The backend can be tested without starting the IMAP server.
 - The backend can be used by both the IMAP adapter and synchronization engine.
 
-**Implementation evidence (2026-12-15, Milestone 2):**
-- `MailboxBackend` in `src/mailbox/backend.rs` now covers listing, status, selection, search, metadata, fetch, content, flag updates, copy, move, delete, and expunge.
-- Project-owned request/response types: `MailboxSelection`, `SearchQuery`/`SearchFilter`/`SearchResult`, `UidRange`, `FetchRequest`/`FetchItem`/`FetchedMessage`/`FetchedContent`, `FlagUpdate`/`FlagUpdateMode`, `TransferRequest`, `DeleteRequest`, `ExpungeRequest`, and `MessageSection`.
-- Validation rejects empty, zero, or duplicate UIDs; blank search text; invalid MIME sections; and empty add/remove flag sets.
-- Tests: `uid_range_validates_and_contains`, `search_query_rejects_empty_filters_and_blank_text`, `fetch_request_rejects_empty_zero_and_duplicate_uids`, `flag_update_requires_flags_for_add_and_remove`, `transfer_and_delete_requests_reject_empty_uids`, `message_section_validates_mime_part_ids`.
-- No backend implementation exists yet; the trait is exercised only through type-level tests.
-- Commit: `00edc23` (merge of `feature/G4-backend-interface`).
+**Implementation evidence (2026-12-15 audit):**
+- `MailboxService` in `src/service.rs` is the project-owned,
+  protocol-independent mailbox backend. It provides mailbox listing and
+  resolution, snapshots, search, metadata and content retrieval, flags, copy,
+  move, delete, expunge, local append, and local mailbox management.
+- `LocalBackend` in `src/server/backend.rs` adapts `MailboxService` to the
+  client session layer; the synchronization engine uses the same service.
+- Project-owned request types live in `src/mailbox/api.rs`: `SearchQuery`,
+  `SearchFilter`, `SearchResult`, `UidRange`, `FlagUpdate`, and
+  `FlagUpdateMode`.
+- The earlier unimplemented `MailboxBackend` trait was removed because
+  `MailboxService` is the implemented boundary. It duplicated the service API
+  and could not represent its asynchronous operations.
+- Tests: `service_is_usable_without_an_imap_server`,
+  `service_owns_the_store_handle`,
+  `client_flag_update_queues_an_outbound_operation`, and
+  `synchronizes_accounts_independently_and_schedules_bodies`.
+- Remaining: none.
 
-### G5 — Maintain replaceable technology boundaries ⬜
+### G5 — Maintain replaceable technology boundaries ✅
 
-Ensure the selected IMAP server, database, storage engine, and search engine can be replaced without redesigning the entire application.
+Ensure the front-facing protocol layer, database, storage engine, and search engine can be replaced without redesigning the entire application.
 
 **Acceptance criteria:**
 - Protocol-specific dependencies are isolated.
 - Storage-specific dependencies are isolated.
 - Database-specific dependencies are isolated.
 - Internal interfaces use project-owned data models.
+
+**Implementation evidence (2026-12-15 audit):**
+- Protocol: the client-facing parser and response encoder live in `src/server/`.
+  No third-party IMAP server is a production dependency. `imap-codec` is a
+  development dependency used only by protocol smoke tests.
+- Upstream protocol: `async-imap` is confined to `src/upstream/`; the rest of
+  the application uses the `UpstreamSource` boundary and project-owned remote
+  models.
+- Database: SeaORM imports are confined to `src/database/`; `MailboxService`
+  exposes owned types such as `ScopedMailbox`, `MailboxSnapshot`, and
+  `Message` rather than database entities.
+- Storage: `MessageStore` is the storage interface. `FilesystemMessageStore`
+  is constructed only in `src/main.rs` and tests, then injected into
+  `MailboxService`.
+- Search: SQLite FTS5 is confined to `src/database/search.rs`; the server and
+  synchronization engine use the project-owned `SearchQuery`/`SearchResult`
+  API through `MailboxService`. Replacing the search implementation is
+  localized to the database search module.
+- Internal interfaces use `src/mailbox/model.rs` and `src/mailbox/api.rs`;
+  protocol, synchronization, and service code do not depend on SeaORM entities
+  or filesystem paths.
+- Tests/evidence: `service_is_usable_without_an_imap_server`,
+  `service_owns_the_store_handle`, server integration tests, and upstream
+  synchronization tests.
+- Remaining: none.
 
 ### G6 — Establish configuration-driven behaviour ✅
 
@@ -439,12 +489,12 @@ Identify a suitable existing Rust IMAP server to provide the front-facing protoc
 **Implementation evidence (2026-12-15):**
 - Candidate metadata and sources verified from crates.io and crate tarballs: `rusmes-imap` 0.0.1 (BUSL-1.1, no code), `elektromail` 0.1.1 (EUPL-1.2 test server), `lightmail` (does not exist), `stalwart` 0.16.0 (AGPL-3.0-only wrapper), `imap-codec` 2.0.0-alpha.10 and `imap-types` 2.0.0-alpha.8 (MIT OR Apache-2.0), `imap-next` 0.3.4 (MIT OR Apache-2.0), `imap-proto` 0.17.0 (MIT OR Apache-2.0 fallback).
 - Evaluation matrix, constraints, and rationale recorded in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and decision D1.
-- Selected foundation: `imap-codec` + `imap-types` + `imap-next`. No suitable embeddable server with a pluggable mailbox backend was found.
+- No suitable embeddable server with a pluggable mailbox backend was found. The production front-facing layer is project-owned in `src/server/`; `imap-codec` is retained only as a development dependency for protocol smoke tests.
 - Verification: `tests/imap_codec_smoke.rs` compiles and passes (4 tests) with the pinned crate.
 
 ### G8 — Prove custom mailbox backend integration ✅
 
-Build a minimal proof of concept using the selected server.
+Build a minimal proof of concept for the selected front-facing protocol layer.
 
 **Requirements:**
 - Start the server.
@@ -546,7 +596,7 @@ Expose the front-facing IMAP server using configurable bind address and port.
 
 ### G12 — Validate server protocol behaviour ✅
 
-Verify that the selected server and adapter preserve correct IMAP semantics.
+Verify that the front-facing server and adapter preserve correct IMAP semantics.
 
 **Requirements:**
 - Tagged and untagged responses.
@@ -3176,7 +3226,7 @@ The existing IMAP server evaluation and custom-backend proof of concept (G7 and 
 
 The ultimate goal of `imapcacheproxy` is to provide a persistent local IMAP mailbox that remains useful independently of upstream connectivity.
 
-An existing Rust IMAP server will provide the client-facing protocol interface.
+A project-owned IMAP session layer provides the client-facing protocol interface.
 
 Our own implementation will provide:
 

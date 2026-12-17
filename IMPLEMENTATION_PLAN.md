@@ -12,7 +12,7 @@ This document defines the implementation strategy for the IMAP caching proxy.
 
 It translates the requirements and architecture into an engineering plan covering:
 
-- Selection and integration of an existing Rust IMAP server.
+- Evaluation and implementation of the front-facing protocol layer.
 - Internal module boundaries.
 - Database and message storage implementation.
 - Upstream IMAP client implementation.
@@ -36,7 +36,7 @@ The following decisions are established.
 |---|---|
 | Programming language | Rust |
 | Application type | IMAP caching proxy |
-| Client-facing protocol | Existing Rust IMAP server implementation |
+| Client-facing protocol | Project-owned IMAP session layer in `src/server` |
 | Local mailbox | Implemented by this project |
 | Message storage | Persistent local storage |
 | Mailbox metadata | Persistent database |
@@ -60,7 +60,13 @@ Prefer the following approach:
 4. Keep our database, message storage, and synchronization engine independent of that server.
 5. Avoid adopting the selected server's storage model unless there is a compelling reason.
 
-The selected IMAP server must be replaceable without redesigning the local mailbox system.
+The front-facing protocol layer must be replaceable without redesigning the
+local mailbox system.
+
+**Evaluation outcome (2026-12-15):** no existing Rust IMAP server satisfied the
+critical criteria. The documented fallback applies: the project owns the
+front-facing session layer. It depends on `MailboxService`, so replacing the
+protocol layer does not change storage, synchronization, or the mailbox model.
 
 # 3. Existing Rust IMAP Server Evaluation
 
@@ -86,9 +92,9 @@ counts are crates.io totals and are only a rough maturity signal.
 | `elektromail` | 0.1.1 | EUPL-1.2 | 2,034 | Reject for embedding: a minimal IMAP/SMTP test server with its own in-memory/SQLite storage and no documented pluggable mailbox backend. Requires Rust 1.93. |
 | `lightmail` | — | — | — | Reject: no crate named `lightmail` exists on crates.io. |
 | `stalwart` | 0.16.0 | AGPL-3.0-only | 237 | Reject: a thin re-export of `stalwart-lite` with SQLite. AGPL-3.0 conflicts with the project's MIT OR Apache-2.0 license, and it is a full mail server rather than a small embeddable IMAP layer. |
-| `imap-codec` | 2.0.0-alpha.10 | MIT OR Apache-2.0 | 1,077,434 | Select as protocol codec: complete IMAP4rev1 parsing and serialization, streaming, literal-aware, fuzz-tested, ships a server example. |
-| `imap-types` | 2.0.0-alpha.8 | MIT OR Apache-2.0 | 1,078,328 | Select with `imap-codec`: misuse-resistant IMAP data types. |
-| `imap-next` | 0.3.4 | MIT OR Apache-2.0 | 126,229 | Select for the session-flow layer: sans-I/O handling of literals, AUTHENTICATE, and IDLE. |
+| `imap-codec` | 2.0.0-alpha.10 | MIT OR Apache-2.0 | 1,077,434 | Dev-only protocol smoke-test codec; not on the production path. |
+| `imap-types` | 2.0.0-alpha.8 | MIT OR Apache-2.0 | 1,078,328 | Transitive with `imap-codec`; not a production dependency. |
+| `imap-next` | 0.3.4 | MIT OR Apache-2.0 | 126,229 | Candidate session-flow layer; not a production dependency. |
 | `imap-proto` | 0.17.0 | MIT OR Apache-2.0 | 5,616,835 | Fallback codec: lower-level parser used by `async-imap`; less type-safe than `imap-codec`. |
 | `async-imap` | 0.12.0 | MIT OR Apache-2.0 | 2,828,594 | Select for the upstream client: Tokio-compatible async session API with UID FETCH/SEARCH, IDLE, literals, and TLS-capable streams. |
 
@@ -109,10 +115,10 @@ Verified source details:
 
 No named candidate satisfies the critical criteria of an embeddable IMAP server
 with a pluggable mailbox backend and a compatible license. The project therefore
-takes the documented alternative: build the front-facing session layer on
-`imap-codec` and `imap-types`, using `imap-next` for literal, AUTHENTICATE, and
-IDLE flows. This is not a from-scratch wire-protocol implementation; the codec
-owns parsing and serialization.
+owns the front-facing session layer in `src/server/`. `imap-codec` remains a
+development dependency for protocol smoke tests; its alpha API is not used in
+production. The session layer owns literal-aware parsing and response encoding
+and delegates mailbox operations to `MailboxService`.
 
 ## 3.3 Evaluation Criteria
 
@@ -165,37 +171,33 @@ Do not begin implementing the complete application around an unverified server A
 
 ## 3.5 Selection decision
 
-**Decision:** Use `imap-codec` 2.0.0-alpha.10, `imap-types` 2.0.0-alpha.8, and
-`imap-next` 0.3.4 as the front-facing protocol foundation.
+**Decision:** Use a project-owned IMAP session layer in `src/server/`.
+`imap-codec` 2.0.0-alpha.10 remains a development dependency for protocol smoke
+tests; `imap-types` and `imap-next` are not production dependencies.
 
 **Rationale:**
 
-- Dual MIT/Apache-2.0 license matches the project license.
-- Complete IMAP4rev1 grammar with streaming and literal-aware decoding.
-- Misuse-resistant types reduce protocol-construction errors.
-- `imap-next` isolates literal continuation, AUTHENTICATE, and IDLE state.
-- Fuzz-tested and actively maintained.
-- The project retains full control of mailbox, storage, and synchronization
-  architecture, as required by `DESIGN.md` §2.1.2.
+- No candidate provided an embeddable server with a pluggable mailbox backend
+  and a compatible license.
+- The project already owns the literal-aware command parser, response encoder,
+  session state, and `LocalBackend` adapter.
+- `MailboxService` isolates the protocol layer from storage and synchronization.
+- The codec remains verified on the toolchain, but its 2.0 alpha API is not on
+  the production path.
 
 **Constraints and risks:**
 
-- `imap-codec` and `imap-types` are currently 2.0 alpha releases. Versions are
-  pinned exactly and must be re-evaluated before a stable release.
-- `imap-next` 0.3.4 declares `imap-codec = "2.0.0-alpha.7"`; Cargo resolves the
-  compatible alpha release. This must be rechecked on upgrade.
-- Only `imap-codec` is currently pinned in `Cargo.toml`, as a dev-dependency,
-  to verify the toolchain. `imap-types` arrives transitively; `imap-next` is
-  added with the session layer.
-- The project must implement the IMAP session layer, command handlers, mailbox
-  adapter, capability management, and unsolicited-response delivery.
-- A protocol proof of concept (G8) is still required before the server is
-  considered validated.
+- The protocol layer is project-owned and must be maintained with protocol
+  tests, including literals, UID semantics, IDLE, and malformed input.
+- `imap-codec` is pinned exactly as a dev-dependency. Any future adoption must
+  re-evaluate its alpha API and `imap-next` compatibility.
+- A real-client compatibility suite remains part of the validation strategy.
 
 **Verification:** `tests/imap_codec_smoke.rs` decodes and re-encodes a
 CAPABILITY command, decodes UID FETCH, verifies binary-safe literal handling in
 a FETCH response, and confirms that incomplete input is rejected rather than
-truncated. It runs with the pinned crate on the project toolchain.
+truncated. The production server is exercised by `src/server/mod.rs` and
+`tests/imap_integration.rs`.
 
 # 4. Upstream IMAP Client
 
@@ -325,7 +327,7 @@ The interface must support:
 
 ## 5.2 IMAP Server Adapter
 
-The adapter translates the selected server's mailbox API into our internal mailbox API.
+`LocalBackend` translates protocol-session operations into `MailboxService` calls. It does not expose protocol types to the mailbox backend.
 
 It must:
 
@@ -1124,8 +1126,8 @@ under G97 across Milestones 3–9.
 
 ## Milestone 7 — Front-facing IMAP Server Integration
 
-- Integrate the selected server.
-- Implement backend adapter.
+- Implement the project-owned session layer.
+- Implement the backend adapter.
 - Implement authentication.
 - Expose account-scoped mailbox names to local clients.
 - Implement mailbox listing.
@@ -1139,10 +1141,10 @@ under G97 across Milestones 3–9.
 
 **Delivery note (2026-12-15):** Implemented in `src/server/` and wired into
 `src/main.rs`. TCP integration tests connect, authenticate, list, select,
-search, fetch cached content, use UID operations, and exercise IDLE. The
-listener requires `IMAPCACHEPROXY_LOCAL_PASSWORD` and binds to loopback by
-default. Remaining work: incoming command literals, local TLS, lazy server-side
-cache-miss retrieval, and offline modifications.
+search, fetch cached and lazily retrieved content, use UID operations, handle
+command literals, and exercise IDLE. The listener requires
+`IMAPCACHEPROXY_LOCAL_PASSWORD` and binds to loopback by default. Remaining
+work: local client TLS and upstream APPEND/DELETE/RENAME.
 
 ## Milestone 8 — Offline Read Operation
 
@@ -1886,13 +1888,13 @@ Date:
 |---|---|
 | Rust | Selected |
 | Tokio-based asynchronous architecture | Intended; not yet added to the dependency set |
-| Front-facing IMAP protocol foundation | Selected: `imap-codec` + `imap-types` + `imap-next` |
+| Front-facing IMAP protocol foundation | Selected: project-owned session layer; `imap-codec` is dev-only |
 | Upstream Rust IMAP client | Selected: `async-imap` 0.12.0 with `runtime-tokio` |
 | Database | Selected: SQLite via SeaORM 2.0.4; PostgreSQL/MySQL deferred |
 | ORM | Selected: SeaORM 2.0.4 |
 | Message storage | Selected: filesystem with atomic publication |
-| Search engine | Not selected |
-| Configuration format | Selected: TOML; loading not yet implemented |
+| Search engine | Selected: SQLite FTS5 inside `src/database/search.rs`, behind the service search API |
+| Configuration format | Selected: TOML; complete file loading implemented |
 | Multiple upstream accounts | Required; design accepted (D5) |
 | Credential storage | Environment variables keyed by `auth_reference`; secrets are not persisted |
 | SMTP implementation | Deferred |
@@ -1903,25 +1905,24 @@ Date:
 
 ```text
 Decision:          Front-facing IMAP protocol foundation
-Selected technology: imap-codec, imap-types, imap-next
-Version:           imap-codec 2.0.0-alpha.10, imap-types 2.0.0-alpha.8,
-                   imap-next 0.3.4
+Selected technology: project-owned session layer in src/server
+Version:           implementation in repository; imap-codec 2.0.0-alpha.10
+                   remains a dev-dependency for smoke tests
 Alternatives:      rusmes-imap 0.0.1, elektromail 0.1.1, stalwart 0.16.0,
-                   imap-proto 0.17.0, a from-scratch protocol implementation
+                   imap-proto 0.17.0, imap-codec + imap-types + imap-next
 Reason:            No embeddable Rust IMAP server with a pluggable mailbox
                    backend and a license compatible with MIT OR Apache-2.0 was
-                   found. imap-codec provides complete, fuzz-tested,
-                   literal-aware IMAP parsing/serialization under a compatible
-                   license, and imap-next isolates the literal, AUTHENTICATE,
-                   and IDLE flows.
-Constraints:       imap-codec and imap-types are 2.0 alpha releases and are
-                   pinned exactly. imap-next 0.3.4 declares imap-codec
-                   2.0.0-alpha.7 and must be rechecked on upgrade. Only
-                   imap-codec is currently in Cargo.toml (dev-dependency);
-                   imap-next is added with the session layer. The project owns
-                   the session layer, command handlers, and backend adapter.
-Known limitations: A full protocol proof of concept (G8) is still pending.
-Date:              2026-12-15
+                   found. The project therefore owns the literal-aware parser,
+                   response encoder, session state, and LocalBackend adapter.
+                   MailboxService keeps storage and synchronization independent
+                   of protocol types.
+Constraints:       The protocol layer must remain covered by literal, UID,
+                   IDLE, malformed-input, and real-client tests. Any future
+                   adoption of imap-codec or imap-next must re-evaluate their
+                   alpha APIs and compatibility.
+Known limitations: Local client TLS and upstream APPEND/DELETE/RENAME remain
+                   pending.
+Date:              2026-12-15; architecture note updated 2026-12-15.
 ```
 
 ### D2 — Message storage
@@ -2080,10 +2081,13 @@ Date:              2026-12-15
 
 # 19. Final Implementation Direction
 
-The implementation will reuse an existing Rust IMAP server for client-facing protocol handling, provided that it can be integrated with our own persistent mailbox backend.
+The implementation uses a project-owned IMAP session layer for client-facing
+protocol handling. Milestone 1 found no suitable embeddable Rust IMAP server
+with a pluggable mailbox backend and a compatible license.
 
-The project will own:
+The project owns:
 
+- The client-facing protocol layer.
 - Mailbox data models.
 - Persistent metadata.
 - Message storage.
@@ -2093,11 +2097,13 @@ The project will own:
 - Offline operation.
 - Pending operation management.
 
-The selected IMAP server will own protocol-level client handling to the extent supported by its architecture.
+The upstream IMAP client is responsible for remote communication.
 
-The upstream IMAP client will be responsible for remote communication.
+The implementation must preserve the separation between these components. In
+particular, the protocol layer must depend on `MailboxService` rather than on
+database entities, filesystem paths, or synchronization internals.
 
-The implementation must preserve the separation between these components.
-
-**The first substantial engineering task is not implementing FETCH interception or building a custom IMAP parser. It is evaluating and proving that an existing Rust IMAP server can serve our own local mailbox backend.**
+**The fundamental design decision remains to synchronize mail into a local
+mailbox and serve that mailbox through IMAP, rather than intercepting and
+caching individual upstream commands.**
 

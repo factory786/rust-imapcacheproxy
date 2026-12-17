@@ -18,7 +18,7 @@ A separate synchronization engine communicates with each configured remote IMAP 
 
 The architecture separates three major responsibilities:
 
-1. **Client-facing IMAP service:** Serves IMAP clients using an existing Rust IMAP server implementation.
+1. **Client-facing IMAP service:** Serves IMAP clients through the project-owned IMAP session layer.
 2. **Local mailbox system:** Maintains persistent mailbox metadata, message content, indexes, and pending operations.
 3. **Upstream synchronization:** Synchronizes the local mailbox with remote IMAP servers.
 
@@ -31,7 +31,7 @@ It is a local mailbox system with an IMAP server interface and an upstream synch
 ```mermaid
 flowchart TB
     C[IMAP Clients]
-    S[Existing Rust IMAP Server]
+    S[Project-owned IMAP Session Layer]
     A[Mailbox Backend API]
 
     DB[(Mailbox Database)]
@@ -110,9 +110,9 @@ non-synchronizing forms. Text command arguments are reconstructed after literal
 decoding; APPEND content remains raw bytes. Multiple literals per command are
 supported.
 
-Known limitations: local client TLS is not implemented, and cache misses are
-returned as NIL rather than triggering upstream lazy retrieval from the server
-session.
+Known limitations: local client TLS is not implemented. Cache misses for
+body content trigger authenticated upstream retrieval when online; when offline
+they are reported as unavailable rather than as a missing message.
 
 ### 2.1.1 Backend Integration
 
@@ -133,26 +133,29 @@ Conceptually, the server should request operations such as:
 - Delete messages.
 - Expunge messages.
 
-The actual interface depends on the selected Rust server implementation.
-
-The project will implement an adapter between the server's mailbox abstraction and the internal mailbox backend.
+The session layer calls `LocalBackend`, which delegates to `MailboxService`.
+`MailboxService` is the project-owned mailbox backend and the only component
+that owns the metadata database and message store.
 
 ```text
 IMAP Client
     |
     v
-Existing Rust IMAP Server
+Project-owned IMAP Session Layer (src/server)
     |
     v
-IMAP Backend Adapter
+LocalBackend adapter
     |
     v
-Local Mailbox API
+MailboxService (M1-service)
+    |
+    +--> Metadata database
+    +--> Message store
 ```
 
-The adapter must translate protocol-server-specific types into internal mailbox operations.
-
-The internal mailbox system must not depend on the types or APIs of the selected IMAP server.
+Protocol handlers translate commands into project-owned mailbox operations.
+The mailbox backend and synchronization engine do not depend on protocol
+types or on a third-party IMAP server.
 
 ### 2.1.2 Server Selection Constraint
 
@@ -1372,7 +1375,7 @@ Their logical interfaces should make this possible without requiring it initiall
 |---|---|
 | Overall architecture | Persistent synchronized local mailbox |
 | Client interface | Local IMAP server |
-| Front-facing protocol implementation | `imap-codec` + `imap-types` + `imap-next` (no suitable embeddable server found; see `IMPLEMENTATION_PLAN.md` §3.5) |
+| Front-facing protocol implementation | Project-owned session layer in `src/server`; no suitable embeddable server was found. `imap-codec` is dev-only for protocol smoke tests. |
 | Local storage | Persistent metadata database and message storage |
 | Synchronization | Independent background synchronization engine |
 | Caching | Metadata-first, recent-message body download, lazy older content |
@@ -1383,12 +1386,12 @@ Their logical interfaces should make this possible without requiring it initiall
 | Future sending | Persistent Outbox and SMTP support |
 | Process architecture | Logical modularity; process separation optional |
 
-## 12.2 Decisions Deferred to IMPLEMENTATION_PLAN.md
+## 12.2 Decisions Recorded in IMPLEMENTATION_PLAN.md
 
-The following are intentionally not decided here:
+The following are recorded in `IMPLEMENTATION_PLAN.md` rather than duplicated here:
 
-- Which Rust IMAP server implementation to use.
-- Whether to embed it as a library or fork it.
+- Front-facing protocol implementation details (resolved: project-owned
+  session layer; see `IMPLEMENTATION_PLAN.md` §3.5 and D1).
 - Database technology.
 - Message storage format and directory layout.
 - Search engine technology.
@@ -1424,15 +1427,19 @@ The architecture is considered adequately defined when:
 
 The project will be developed as a persistent local IMAP mailbox backed by an independent upstream synchronization engine.
 
-An existing Rust IMAP server will provide the client-facing protocol implementation.
+A project-owned IMAP session layer will provide the client-facing protocol
+implementation. No embeddable Rust IMAP server with a compatible license and a
+pluggable mailbox backend was found.
 
-The project's own mailbox backend will provide the local data model and operations, backed by persistent metadata storage and message storage.
+The project's own mailbox backend (`MailboxService`) will provide the local
+data model and operations, backed by persistent metadata storage and message
+storage.
 
 The synchronization engine will independently maintain consistency with the remote IMAP server.
 
 The system must serve cached content locally, retrieve missing content when online, and continue providing access to locally available mail when offline.
 
-The specific Rust server, database, storage technology, and implementation details remain subject to evaluation and documentation in `IMPLEMENTATION_PLAN.md`.
+Technology choices and their decision records are maintained in `IMPLEMENTATION_PLAN.md`.
 
 **The fundamental design decision is to synchronize mail into a local mailbox and serve that mailbox through IMAP, rather than intercepting and caching individual upstream IMAP commands.**
 
