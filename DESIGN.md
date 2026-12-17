@@ -403,11 +403,15 @@ The database stores the logical representation of each configured remote IMAP ac
 Each account should maintain:
 
 - Internal account identifier.
-- Stable local namespace name.
+- Immutable account UUID used for cache reattachment.
+- Stable local namespace name, treated as a mutable alias.
 - Upstream host and port.
 - Upstream username.
-- Authentication reference.
+- Authentication mechanism and non-secret authentication reference.
 - TLS configuration.
+- Lifecycle state: `pending_auth`, `active`, `cached_only`, or `disabled`.
+- Persisted local-user access list.
+- Whether cached-only serving is enabled for this account.
 - Account status.
 - Per-account synchronization policy overrides.
 - Last successful and last attempted synchronization times.
@@ -802,6 +806,42 @@ before replay. No automatic overwrite occurs.
 
 Copy and move operations use provisional local destination UIDs until the next
 upstream synchronization replaces them with server-assigned UIDs.
+
+## 2.9 Account Lifecycle and Control Plane
+
+The metadata database is authoritative for account definitions. A configuration
+or import file is a declarative input for Docker, Kubernetes, and disaster
+recovery; it is not required at runtime.
+
+Lifecycle transitions:
+
+```text
+add --auth later       -> pending_auth
+add --auth now + auth  -> active
+auth success           -> active
+disable                -> disabled
+enable                 -> active or pending_auth
+remove                 -> cached_only
+purge                  -> deleted
+```
+
+`cached_only` retains mailboxes, messages, metadata, and content. It never
+synchronizes and never contacts upstream. Serving it is disabled by default and
+requires both a global permission and a per-account opt-in. When serving is
+enabled, the account is read-only and uses its persisted local-user access list.
+
+The server starts with zero accounts. A local Unix-domain control socket accepts
+account and authentication mutations and reconfigures the scheduler and local
+authorization without restart. The control socket is local-only and must not be
+exposed on a network interface.
+
+Account identity is the UUID. Re-adding an account matches the UUID first and
+falls back to `(upstream_host, upstream_port, username)` for import. A local name
+change does not orphan cached data.
+
+Account removal retains data. `account purge` is the only operation that deletes
+an account's mailboxes, messages, content, and wrapped keys, and it requires
+explicit confirmation.
 
 ---
 
@@ -1394,6 +1434,49 @@ validation.
 
 ---
 
+## 10.3 Credential Vault
+
+Credential material is encrypted at rest with envelope encryption.
+
+```text
+vault passphrase
+  -> Argon2id
+  -> key-encryption key
+  -> unwraps per-account data-encryption key
+  -> AEAD decrypts the account secret
+```
+
+The vault passphrase is separate from the local IMAP login password. The
+initial implementation has one local vault user. Multiple local users are
+required by G120 and are the final milestone: each user receives a separate
+wrapped copy of the account key, and vault access is separate from mailbox
+access.
+
+Stored metadata includes the KDF salt and parameters, wrapped account keys,
+AEAD nonces, ciphertext, and key version. Plaintext passwords, tokens, private
+keys, the passphrase, the derived key-encryption key, and unwrapped account keys
+are never persisted. Established libraries only: Argon2id, an AEAD, `zeroize`,
+and `secrecy`.
+
+Server states:
+
+```text
+locked    no secrets available; cached data may be served
+unlocked  secrets available; synchronization and authentication may run
+```
+
+A locked server starts successfully and exposes the control socket. It does not
+synchronize or authenticate upstream. Unlock accepts a terminal prompt, file
+descriptor, or protected secret file. Docker and Kubernetes use mounted secret
+files. Secret values are not accepted in process arguments or environment
+variables by preference.
+
+Account export contains metadata only. Exporting wrapped keys or ciphertext is
+not part of the normal export path.
+
+Cached message content and account metadata are not encrypted by this vault.
+Encrypting message content is out of scope.
+
 # 11. Future Extensions
 
 The architecture should accommodate the following without major redesign.
@@ -1424,11 +1507,11 @@ complete new registry and swaps it under the write lock. Synchronization and
 client operations therefore see either the old or the new snapshot, never a
 partial one. In-flight work finishes with the snapshot it already read.
 
-When the server starts from a configuration or accounts file, a background task
-checks that file's modification time every `reload_interval_seconds`. A parse
-or validation failure logs a warning and leaves the previous registry in place.
-The reload covers account and mailbox download and retention policy only.
-Listener, storage, database, and credential settings require a restart.
+The G110 file-watch reload remains available for imported accounts. Once G115
+makes accounts database-authoritative, policy changes are delivered through the
+local control socket and the registry is replaced in the same way. A parse or
+validation failure leaves the previous registry in place. Listener, storage,
+database, and credential settings require a restart.
 
 ## 11.1.2 Per-mailbox storage limits
 
@@ -1453,13 +1536,17 @@ copy is untouched. The policy is part of the effective account policy, so
 
 ## 11.1.4 Policy editing
 
-`policy set` and `policy unset` edit the TOML configuration file directly with
-`toml_edit`, preserving comments and formatting. The edit is written to a
-temporary file in the same directory, parsed with the same loader used at
-startup, and renamed over the original only after validation succeeds. A lock
-file serializes editors. Readers do not take the lock; the atomic rename means
-they observe either the old or the new complete file. Invalid input, unknown
-accounts, and missing overrides fail without changing the file.
+`policy set` and `policy unset` currently edit the TOML configuration file
+directly with `toml_edit`, preserving comments and formatting. The edit is
+written to a temporary file in the same directory, parsed with the same loader
+used at startup, and renamed over the original only after validation succeeds.
+A lock file serializes editors. Readers do not take the lock; the atomic rename
+means they observe either the old or the new complete file. Invalid input,
+unknown accounts, and missing overrides fail without changing the file.
+
+After G115, policy overrides are stored with the account record in the metadata
+database. The same validation and atomicity rules apply, and changes are
+delivered to the running server through the control socket.
 
 ## 11.1.5 Command-line interface architecture
 
@@ -1482,15 +1569,22 @@ It must not duplicate mailbox, policy, Outbox, or storage logic.
 
 Multiple upstream IMAP accounts are a required capability.
 
-Each account is configured independently and has its own:
+Accounts are stored in the metadata database and managed through the `account`
+CLI. Import and export files are declarative inputs, not the runtime source of
+truth. Each account has its own:
 
-- Stable local namespace name.
+- Immutable UUID and mutable local namespace name.
+- Lifecycle state and persisted local-user access list.
 - Connection, authentication, and TLS settings.
 - Synchronization policy overrides.
 - Connection limits and backoff state.
 - Health and synchronization status.
 
-Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`.
+Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`. Account prefixes remain the default multi-account model. Per-account listeners are not required. Hostname-based routing is not supported because IMAP has no host header; only distinct listener addresses or TLS SNI could provide it.
+
+Cached-only accounts remain visible in health and policy reports, marked as
+`cached_only`, but are not synchronized. Their content is subject to an explicit
+retention policy, not an automatic exemption.
 
 The local authentication policy must map a client session to the accounts it may access. A failure or misconfiguration in one account must not expose another account's data or stop synchronization of other accounts.
 

@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — upstream synchronization, caching, front-facing IMAP server, M1-service boundary, large-message streaming, per-mailbox policies, internal synchronization adapters, and the durable event log implemented through G98, G78, G94, G99, G100, and G101
+**Status:** Active development — Milestone 21 complete; account management, cached-only access, credential vault, and authentication goals G115–G120 planned in Milestones 22–25
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -69,7 +69,8 @@ _Last updated: 2026-12-15._
 | 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
-| **Total** | **114** | **0** | **0** | **0** |
+| 15.3 Account management and credential vault | 0 | 0 | 6 | 0 |
+| **Total** | **114** | **0** | **6** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3545,6 +3546,149 @@ may extend `server`.
 
 ---
 
+# 15.3 Account management and credential vault
+
+These goals define the database-authoritative account model, cached-only access,
+runtime control plane, encrypted credential vault, dynamic authentication, and
+final multi-user vault support. They are planned after Milestone 21.
+
+### G115 — Make the account database authoritative and add account management CLI ⬜
+
+Replace runtime account configuration with database-owned account records and
+add lifecycle management through the `account` command group.
+
+**Acceptance criteria:**
+- The metadata database is authoritative for account identity, lifecycle, local
+  access, and non-secret authentication metadata.
+- Account identity uses an immutable UUID; the local name is a mutable alias.
+- Re-adding an account reattaches existing cached data instead of duplicating
+  it.
+- `account add`, `list`, `show`, `disable`, `enable`, `remove`, `purge`,
+  `import`, and `export` are implemented.
+- `account add` supports `--auth now` and `--auth later`.
+- `account remove` retains the cache as `cached_only`; `account purge` deletes
+  data only with explicit confirmation.
+- Account import is idempotent and supports Docker, Kubernetes, and recovery
+  workflows.
+- Account export contains metadata only and never exports secrets, wrapped
+  keys, or ciphertext.
+- Account and mailbox policy overrides are stored with the account record, not
+  only in a configuration file.
+- Upstream account flags are hidden from top-level help and deprecated.
+- Tests cover lifecycle transitions, UUID reattachment, idempotent import,
+  metadata-only export, and CLI parsing.
+
+### G116 — Add a runtime account control plane and zero-account startup ⬜
+
+Allow account lifecycle changes against a running server without restart, and
+allow the server to start with no accounts.
+
+**Acceptance criteria:**
+- A local Unix-domain control socket accepts account lifecycle commands.
+- The socket is local-only and rejects unauthorized peers.
+- The server starts with zero accounts, exposes the control socket, and reports
+  that no account is authenticated.
+- Adding, disabling, enabling, removing, and purging an account updates local
+  authorization and synchronization jobs without restart.
+- Control-socket failures are reported without leaving partial account state.
+- Tests cover zero-account startup, runtime add/remove, authorization reload,
+  scheduler reload, unauthorized access, and concurrent requests.
+
+### G117 — Implement cached-only account lifecycle and access ⬜
+
+Retain removed accounts and optionally serve their cached data under a strict
+read-only policy.
+
+**Acceptance criteria:**
+- Omission or removal transitions an account to `cached_only` without deleting
+  data.
+- Cached-only serving is disabled by default.
+- Enabling it requires a global permission and a per-account opt-in.
+- The account's local-user access list is persisted and survives removal.
+- Cached-only accounts allow LIST, LSUB, STATUS, SELECT, EXAMINE, SEARCH, and
+  FETCH only.
+- STORE, APPEND, COPY, MOVE, EXPUNGE, CREATE, DELETE, and RENAME are rejected.
+- Cached-only accounts never contact upstream.
+- Cache misses return not-cached or unavailable, never nonexistent.
+- Retention and storage limits remain explicit and visible.
+- Account, health, policy, and cache reports mark cached-only accounts and their
+  usage.
+- Tests cover default denial, opt-in serving, read-only enforcement, ACL
+  persistence, cache misses, retention, and purge.
+
+### G118 — Implement encrypted credential vault for one local user ⬜
+
+Encrypt upstream credentials at rest using envelope encryption and a separate
+vault passphrase.
+
+**Acceptance criteria:**
+- A random per-account data-encryption key is wrapped by a key-encryption key
+  derived from the vault passphrase with Argon2id.
+- Secrets are encrypted with an established AEAD and bound to account UUID,
+  secret type, and key version.
+- The vault passphrase is separate from the local IMAP login password.
+- The initial implementation supports one local vault user.
+- The server supports locked and unlocked states; a locked server starts, serves
+  cached data, and does not synchronize or authenticate upstream.
+- Unlock accepts a terminal prompt, file descriptor, or protected secret file.
+- Docker and Kubernetes can supply the passphrase through mounted secret files.
+- Secrets never appear in argv, logs, diagnostics, or plaintext database
+  columns.
+- Passphrase changes re-wrap account keys without re-encrypting secrets.
+- Password, OAuth refresh token, and client-certificate private-key storage are
+  supported.
+- Tests cover round trip, wrong passphrase, tampered ciphertext, locked startup,
+  passphrase rotation, secret-file unlock, and secret non-disclosure.
+
+### G119 — Add dynamic authentication CLI and secret providers ⬜
+
+Provide operator and container-friendly authentication without restarting the
+server.
+
+**Acceptance criteria:**
+- `auth list`, `start`, `unlock`, `lock`, `revoke`, and `import` are
+  implemented.
+- `auth list` supports all, pending, and completed filters and never prints
+  secrets.
+- `auth start` supports password, OAuth, and client certificate methods.
+- OAuth uses a device-code or browser flow and stores only the encrypted refresh
+  token.
+- Client-certificate private keys are stored encrypted or through an OS key
+  store; certificates may be stored as public metadata.
+- Kerberos uses the system credential cache and never copies tickets into the
+  vault.
+- `account add --auth now` starts authentication immediately; `--auth later`
+  leaves the account pending.
+- Secret-file providers support Docker and Kubernetes mounted secrets.
+- Authentication states include pending, authenticated, expired, failed, and
+  locked.
+- Authentication changes notify the running server through the control socket.
+- Secret values are never accepted in command-line arguments.
+- Tests cover each method, state transitions, secret-file import, runtime
+  notification, and secret non-disclosure.
+
+### G120 — Add multi-user vault key wrapping ⬜
+
+Support multiple local vault users with per-user wrapped account keys. This is
+the final goal and must be implemented last.
+
+**Acceptance criteria:**
+- Multiple local vault users can be added, listed, removed, and have their
+  passphrases changed.
+- Each account's data-encryption key is wrapped separately for each authorized
+  vault user.
+- Vault access is separate from mailbox access.
+- Removing a user removes only that user's key wraps.
+- Changing a user's passphrase re-wraps that user's keys.
+- Losing all wraps for an account makes its secrets unrecoverable and requires
+  re-authentication.
+- Account secrets are not exposed to a user who is not authorized for that
+  account.
+- Tests cover multi-user unlock, cross-user isolation, user removal, passphrase
+  rotation, and recovery failure.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:
@@ -3563,6 +3707,10 @@ The initial usable release is considered complete when the following goals are a
 
 Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.
+
+The account management, cached-only access, credential vault, and
+authentication goals G115–G120 are planned after the initial release in
+Milestones 22–25.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

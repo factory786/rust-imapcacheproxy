@@ -1393,6 +1393,87 @@ documented. Security-sensitive G109 completes the security review required by
 integration tests, 3 RPC adapter tests, and 3 server TLS tests passed; 1
 real-client test remains ignored by design.
 
+## Milestone 22 — Account Management and Runtime Control Plane
+
+**Goals:** G115, G116.
+
+**Exit condition:** Account definitions are database-authoritative, the
+`account` CLI manages their lifecycle, the server starts with zero accounts, and
+a local Unix-domain control socket applies account changes without restart.
+
+**Scope:**
+- Add immutable account UUID, lifecycle state, and persisted local access list.
+- Add `account add`, `list`, `show`, `disable`, `enable`, `remove`, `purge`,
+  `import`, and `export`.
+- Make removal retain data as `cached_only`; make purge explicit.
+- Hide and deprecate upstream account flags in top-level help.
+- Add the local control socket and runtime scheduler/authorization reload.
+- Start successfully with zero accounts.
+
+**Dependencies:** G114 command tree; existing database and server lifecycle.
+
+**Status:** ⬜ Not started.
+
+## Milestone 23 — Cached-Only Account Access
+
+**Goals:** G117.
+
+**Exit condition:** Removed accounts retain cached data and can be served
+read-only only when both global and per-account opt-ins are enabled.
+
+**Scope:**
+- Persist the local-user access list across removal.
+- Add global and per-account cached-only serving settings.
+- Enforce read-only IMAP operations and no upstream contact.
+- Return not-cached or unavailable on cache misses.
+- Keep cached-only data under explicit retention and visible in reports.
+- Implement permanent purge.
+
+**Dependencies:** G115, G116.
+
+**Status:** ⬜ Not started.
+
+## Milestone 24 — Credential Vault and Dynamic Authentication
+
+**Goals:** G118, G119.
+
+**Exit condition:** Upstream credentials are encrypted at rest for one local
+vault user, the server can start locked, and authentication can be completed or
+refreshed through the CLI or mounted secret files without restart.
+
+**Scope:**
+- Argon2id key derivation, per-account data-encryption keys, and AEAD envelope
+  encryption.
+- Separate vault passphrase, locked/unlocked server states, and secure unlock
+  inputs.
+- Password, OAuth refresh token, client certificate, and Kerberos credential
+  sources.
+- `auth list`, `start`, `unlock`, `lock`, `revoke`, and `import`.
+- Docker and Kubernetes mounted-secret support.
+- Control-socket notification of authentication changes.
+
+**Dependencies:** G115, G116; security review under `AGENTS.md` §8.
+
+**Status:** ⬜ Not started.
+
+## Milestone 25 — Multi-User Vault Access
+
+**Goals:** G120.
+
+**Exit condition:** Multiple local vault users can unlock only the account keys
+they are authorized for, with per-user key wrapping and passphrase rotation.
+
+**Scope:**
+- Multiple local vault users and per-user wrapped account keys.
+- Separate vault access from mailbox access.
+- User removal, passphrase change, and key re-wrapping.
+- Cross-user isolation and unrecoverable-secret behavior.
+
+**Dependencies:** G118, G119.
+
+**Status:** ⬜ Not started. This is the final milestone and must be implemented
+last.
+
 ## 16.1 Milestone registry, goal ownership, and mapping
 
 Milestones and goals have a strict one-to-many relationship:
@@ -1455,14 +1536,60 @@ for context and are not eligible for selection. The active registry is:
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
 | 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete |
+| 22 | Account management and runtime control plane | G115, G116 | ⬜ Not started |
+| 23 | Cached-only account access | G117 | ⬜ Not started |
+| 24 | Credential vault and dynamic authentication | G118, G119 | ⬜ Not started |
+| 25 | Multi-user vault access | G120 | ⬜ Not started |
 
-Milestones 10–21 are complete. There is no active or incomplete milestone.
-Every backlog item listed in `GOALS.md` §15.2 has a stable goal ID and belongs
-to Milestone 21.
+Milestones 10–21 are complete. Milestone 22 is the next valid milestone.
+Milestones 22–24 build the account, cached-only, and vault foundation. Milestone
+25 implements multi-user vault key wrapping and must be the final milestone.
+Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+
+### 2026-12-15 — Milestones 22–25 — Account management, cached-only access, and credential vault
+
+- **Operator request:** Replace runtime account configuration with a management
+  CLI, retain and optionally serve cached accounts, encrypt credentials with a
+  local vault passphrase, support dynamic authentication, and add multi-user
+  key wrapping last.
+- **Milestones and exit conditions:** Milestone 22 (G115, G116) makes the
+  database authoritative and adds the runtime control plane. Milestone 23
+  (G117) implements cached-only access. Milestone 24 (G118, G119) implements the
+  encrypted vault and authentication CLI. Milestone 25 (G120) implements
+  multi-user vault key wrapping as the final milestone.
+- **Questions asked (with recommendations):**
+  1. Should config remain the account source? Recommendation: no; use database
+     plus import/export.
+  2. Should secrets be encrypted with the local login password? Recommendation:
+     no; use a separate vault passphrase and envelope encryption.
+  3. Should multi-user key wrapping be supported? Recommendation: yes, last.
+  4. Should unattended startup require unlock? Recommendation: start locked,
+     serve cached data, unlock on demand.
+  5. Should account removal delete data? Recommendation: no; retain as
+     cached_only and require explicit purge.
+  6. Should runtime changes require restart? Recommendation: no; use a Unix
+     control socket.
+  7. Should export include secrets? Recommendation: no; metadata only.
+  8. Should cached message content be encrypted? Recommendation: out of scope.
+- **Operator answers or explicit delegation:** Follow all recommendations.
+  One local user for now; multi-user is required as the final goal and
+  milestone. Unix-domain control socket is acceptable. Export metadata only.
+  Mail content encryption is out of scope.
+- **Accepted decisions:** Database-authoritative accounts; import/export for
+  Docker/Kubernetes; immutable account UUID; cached-only default denial and
+  read-only access; separate vault passphrase; Argon2id plus AEAD envelope
+  encryption; locked/unlocked server states; secret files for containers;
+  dynamic `auth` CLI; metadata-only export; multi-user key wrapping in G120.
+- **Deferrals and partial-goal treatment:** No goal is deferred. G120 is
+  deliberately last. Cached message content encryption is out of scope.
+- **Validation commands and limits:** Documentation-only planning. No
+  implementation branch was created and no code validation was required.
+- **Outcome:** Milestones 22–25 are assigned. Milestone 22 is the next valid
+  milestone.
 
 ### 16.2 Milestone decision log
 
@@ -2238,6 +2365,40 @@ Constraints:       The normalized environment key is
 Known limitations: OS keyring integration is not implemented. The environment
                    must be protected by the service manager or container
                    runtime.
+Date:              2026-12-15
+```
+
+### D9 — Account ownership, cached-only access, and credential vault
+
+```text
+Decision:          Account and credential ownership
+Selected approach: Metadata database is authoritative for accounts; account
+                   lifecycle managed through the `account` CLI; metadata-only
+                   import/export; local Unix control socket for runtime changes;
+                   cached-only accounts are retained but denied by default and
+                   read-only when enabled; credentials encrypted with
+                   Argon2id-derived envelope keys and a separate vault
+                   passphrase; one local vault user initially, multi-user key
+                   wrapping in G120.
+Alternatives:      Keep accounts in TOML; serve removed accounts automatically;
+                   store plaintext secrets; encrypt secrets directly with the
+                   local login password; environment-only credentials.
+Reason:            Database ownership supports runtime account changes and
+                   stable cache reattachment. Metadata-only export avoids
+                   leaking secrets. Default denial prevents stale-account data
+                   exposure. Envelope encryption avoids re-encrypting secrets
+                   on passphrase change and limits each account key's exposure.
+                   A separate vault passphrase avoids coupling IMAP login to
+                   credential decryption.
+Constraints:       No custom cryptography. No secrets in argv, logs, or
+                   plaintext database columns. Unix-domain control socket only.
+                   Locked server must not synchronize or authenticate upstream.
+                   Cached message content and account metadata are not
+                   encrypted.
+Known limitations: Initial release supports one local vault user. Multi-user
+                   key wrapping is G120 and must be last. OAuth, Kerberos, and
+                   client-certificate support require provider implementations
+                   and verification against the upstream client API.
 Date:              2026-12-15
 ```
 

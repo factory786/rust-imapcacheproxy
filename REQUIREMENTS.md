@@ -381,7 +381,7 @@ The system must support multiple upstream IMAP accounts concurrently.
 
 Requirements:
 
-1. Each account has a stable local name that is unique within the configuration.
+1. Each account has a stable local name and an immutable account UUID. The local name is unique within the installation and may be changed without orphaning cached data.
 2. Each account has independent host, port, username, authentication reference, TLS settings, connection limits, and synchronization policy overrides.
 3. Account names must not contain the local mailbox hierarchy separator.
 4. Local clients must be able to distinguish mailboxes belonging to different accounts. The initial proposed namespace is `<account>/<remote-mailbox>`.
@@ -389,10 +389,12 @@ Requirements:
 6. Mailbox and message identity must remain scoped to the account.
 7. Synchronization, status, and failures must be tracked per account.
 8. A failure in one account must not stop other accounts or the local listener.
-9. Configuration validation must reject duplicate account names and incomplete account definitions.
+9. Account management must reject duplicate account names and incomplete account definitions.
 10. Per-mailbox download and retention policy overrides are supported (G94).
+11. The metadata database is the authoritative source of account definitions. A configuration file may import or export account metadata for declarative deployment, but it is not required at runtime.
+12. The server must start with zero accounts and accept account additions through the management interface.
 
-The configuration file should represent accounts as an array of tables. The following example is illustrative; the exact schema, including credential-reference syntax, is defined in `IMPLEMENTATION_PLAN.md`.
+The account import/export format may represent accounts as an array of tables. The following example is illustrative; the exact schema, including credential-reference syntax, is defined in `IMPLEMENTATION_PLAN.md`.
 
 ```toml
 [[accounts]]
@@ -411,6 +413,65 @@ username = "alice@personal.example"
 auth = "personal-credentials"
 tls = "implicit"
 ```
+
+### 4.4 Account Management and Lifecycle
+
+Account management must be available through the operator interface and must
+work against a running instance without a restart.
+
+Requirements:
+
+1. The metadata database is authoritative for account identity, lifecycle,
+   local access mapping, and non-secret authentication references.
+2. The operator interface supports adding, listing, showing, disabling,
+   enabling, removing, and purging accounts.
+3. Adding an account supports authenticating immediately or deferring
+   authentication.
+4. Removing an account retains its cache by default and marks it
+   `cached_only`. Purging is an explicit, confirmed operation that deletes the
+   account, its mailboxes, messages, content, and authentication material.
+5. Disabling an account retains its data but denies client access and
+   synchronization.
+6. Account identity is an immutable UUID. The local account name is a mutable
+   alias. Re-adding the same account must reattach existing cached data instead
+   of creating a duplicate.
+7. Account import is idempotent and may be used for Docker, Kubernetes, or
+   other declarative deployments.
+8. Account export includes metadata only. Passwords, tokens, private keys, and
+   wrapped encryption keys are never exported.
+9. Runtime account changes must be delivered to the running server through a
+   local control socket. A restart must not be required for account add,
+   disable, enable, remove, or purge.
+10. Account and mailbox policy overrides must be persisted with the account
+    record, not only in a configuration file.
+11. A server with zero active accounts must start, expose its control socket,
+    and report that no account is authenticated.
+
+### 4.5 Cached-Only Account Access
+
+An account that is removed from active management may retain cached data. It
+must not be served automatically.
+
+Requirements:
+
+1. Omission or removal from active management transitions the account to
+   `cached_only`; it does not delete data.
+2. Serving cached-only accounts is disabled by default.
+3. Enabling cached-only serving requires a global permission and a per-account
+   opt-in.
+4. A cached-only account is read-only. LIST, LSUB, STATUS, SELECT, EXAMINE,
+   SEARCH, and FETCH are allowed when serving is enabled. STORE, APPEND, COPY,
+   MOVE, EXPUNGE, CREATE, DELETE, and RENAME are rejected.
+5. A cached-only account must never contact upstream.
+6. A cache miss must be reported as not cached or temporarily unavailable, never
+   as a nonexistent mailbox or message.
+7. Local access must use the account's persisted local-user access list. The
+   list must survive removal from active management.
+8. Cached-only data remains subject to an explicit retention policy. It must not
+   be exempt from storage limits by default.
+9. Cached-only accounts and their storage usage must be visible in account,
+   health, policy, and cache reports.
+10. Purging a cached-only account must remove its data permanently.
 
 ## 5. Online, Offline and Degraded Operation
 
@@ -734,9 +795,27 @@ imapcacheproxy
 │   ├── show
 │   └── validate
 ├── account
-│   └── list
+│   ├── add
+│   ├── list
+│   ├── show
+│   ├── disable
+│   ├── enable
+│   ├── remove
+│   ├── purge
+│   ├── import
+│   └── export
+├── auth
+│   ├── list
+│   ├── start
+│   ├── unlock
+│   ├── lock
+│   ├── revoke
+│   └── import
 ├── policy
-│   └── show
+│   ├── show
+│   ├── set
+│   ├── unset
+│   └── validate
 ├── sync
 │   └── status
 ├── outbox
@@ -752,6 +831,10 @@ imapcacheproxy
 Further nested subcommands are required when a resource has more than one
 operation. In particular:
 
+- `account` manages the account lifecycle and import/export through G115 and
+  G117.
+- `auth` manages upstream authentication and vault unlock through G118 and
+  G119.
 - `policy` gains `set`, `unset`, and `validate` through G111.
 - `config` gains `reload` through G110.
 - `outbox` gains `retry` when retry control is implemented.
@@ -761,9 +844,9 @@ operation. In particular:
 
 Command rules:
 
-1. `server run` starts the service. A bare invocation and the existing
-   top-level server flags remain accepted as compatibility aliases and behave
-   as `server run`.
+1. `server run` starts the service. A bare invocation remains a compatibility
+   alias for `server run`. Upstream account flags must be hidden from top-level
+   help and deprecated; account definitions belong to `account` management.
 2. `--health` remains a compatibility alias for `server health`.
 3. Every command and subcommand supports `--help` and prints a nonzero exit
    status for invalid commands or invalid argument combinations.
@@ -775,6 +858,54 @@ Command rules:
 7. Nested commands must be discoverable from the parent help output.
 8. Command names and output schemas must be documented before they are
    advertised as available.
+9. Account and authentication mutations against a running instance use the
+   local control socket.
+10. Secret values are never accepted in command-line arguments. Use a terminal
+    prompt, standard input, or a secret file.
+
+## 11.2 Credential Vault and Authentication
+
+The system must support encrypted credential storage and dynamic
+authentication without exposing secrets.
+
+Requirements:
+
+1. Account records and configuration files contain only non-secret credential
+   references and authentication mechanism metadata.
+2. Secrets are encrypted at rest using established cryptographic libraries and
+   an envelope-encryption design. Custom cryptographic constructions are
+   prohibited.
+3. The vault passphrase is separate from the local IMAP login password.
+4. A random per-account data-encryption key protects that account's secrets.
+   The key is wrapped by a key-encryption key derived from the vault passphrase
+   with a memory-hard password-based key derivation function.
+5. The server supports a locked state and an unlocked state. A locked server
+   may serve cached data but must not synchronize or perform upstream
+   authentication.
+6. The operator can unlock with a passphrase supplied through a terminal, a
+   file descriptor, or a protected secret file. Secrets must not appear in
+   process arguments, logs, diagnostics, or plaintext database columns.
+7. Docker and Kubernetes deployments can supply the vault passphrase and
+   upstream secrets through mounted secret files. Environment-variable secret
+   values are a compatibility fallback only.
+8. The operator interface supports listing authentication state, starting
+   authentication for an account, importing a secret from a protected file,
+   unlocking and locking the vault, and revoking stored credentials.
+9. Authentication states include pending, authenticated, expired, failed, and
+   locked. State reports never include secret material.
+10. Supported authentication mechanisms are password, OAuth refresh token, and
+    client certificate with a protected private key. Kerberos support uses the
+    system credential cache and must not copy tickets into the vault.
+11. Password or passphrase changes re-wrap account keys rather than re-encrypt
+    every secret.
+12. Removing a local vault user removes that user's key wraps. Losing all key
+    wraps makes the affected secrets unrecoverable and requires
+    re-authentication.
+13. The initial implementation supports one local vault user. Multiple local
+    users with per-user key wrapping are required by G120 and must be the final
+    milestone.
+14. Encrypting cached message content is out of scope. The vault protects
+    credential material only.
 
 ## 12. Reliability and Performance
 
