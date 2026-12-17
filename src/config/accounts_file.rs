@@ -6,8 +6,9 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 use super::settings::{
-    AccountConfig, AccountRetentionConfig, MailboxPolicyConfig, SecurityMode, SyncPolicyConfig,
-    UpstreamConfig, DEFAULT_UPSTREAM_PORT,
+    AccountConfig, AccountRetentionConfig, MailboxPolicyConfig, SecurityMode, SmtpConfig,
+    SyncPolicyConfig, UpstreamConfig, DEFAULT_SMTP_MAX_ATTEMPTS, DEFAULT_SMTP_PORT,
+    DEFAULT_SMTP_RETRY_SECONDS, DEFAULT_UPSTREAM_PORT,
 };
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +42,8 @@ pub(super) struct AccountEntry {
     retention: RetentionEntry,
     #[serde(default)]
     mailboxes: Vec<MailboxPolicyEntry>,
+    #[serde(default)]
+    smtp: Option<SmtpEntry>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -55,6 +58,28 @@ struct RetentionEntry {
     content_retention_days: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SmtpEntry {
+    host: String,
+    #[serde(default = "default_smtp_port")]
+    port: u16,
+    #[serde(default = "default_smtp_security")]
+    security: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    auth_reference: String,
+    from: String,
+    #[serde(default)]
+    tls_server_name: Option<String>,
+    #[serde(default)]
+    allow_plaintext: bool,
+    #[serde(default = "default_smtp_max_attempts")]
+    max_attempts: u32,
+    #[serde(default = "default_smtp_retry_seconds")]
+    retry_backoff_seconds: u64,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct MailboxPolicyEntry {
     name: String,
@@ -65,6 +90,22 @@ struct MailboxPolicyEntry {
 
 fn default_port() -> u16 {
     DEFAULT_UPSTREAM_PORT
+}
+
+fn default_smtp_port() -> u16 {
+    DEFAULT_SMTP_PORT
+}
+
+fn default_smtp_security() -> String {
+    "starttls".to_string()
+}
+
+fn default_smtp_max_attempts() -> u32 {
+    DEFAULT_SMTP_MAX_ATTEMPTS
+}
+
+fn default_smtp_retry_seconds() -> u64 {
+    DEFAULT_SMTP_RETRY_SECONDS
 }
 
 fn default_security() -> String {
@@ -128,6 +169,23 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
                 content_retention_days: mailbox.content_retention_days,
             })
             .collect(),
+        smtp: entry
+            .smtp
+            .map(|smtp| {
+                Ok::<SmtpConfig, Error>(SmtpConfig {
+                    host: smtp.host,
+                    port: smtp.port,
+                    security: parse_security(&smtp.security)?,
+                    username: smtp.username,
+                    auth_reference: smtp.auth_reference,
+                    from: smtp.from,
+                    tls_server_name: smtp.tls_server_name,
+                    allow_plaintext: smtp.allow_plaintext,
+                    max_attempts: smtp.max_attempts,
+                    retry_backoff: Duration::from_secs(smtp.retry_backoff_seconds),
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -198,6 +256,37 @@ local_users = ["alice", "bob"]
         assert_eq!(accounts[0].sync_policy.download_recent_days, Some(30));
         assert_eq!(accounts[1].upstream.security, SecurityMode::StartTls);
         assert_eq!(accounts[1].local_users, vec!["alice", "bob"]);
+    }
+
+    #[test]
+    fn loads_smtp_submission_settings() {
+        let path = temp_file(
+            r#"
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+
+[accounts.smtp]
+host = "smtp.work.example"
+port = 587
+security = "starttls"
+username = "alice@work.example"
+from = "alice@work.example"
+max_attempts = 4
+retry_backoff_seconds = 15
+"#,
+        );
+        let accounts = load_accounts_file(&path).unwrap();
+        let smtp = accounts[0].smtp.as_ref().unwrap();
+        assert_eq!(smtp.host, "smtp.work.example");
+        assert_eq!(smtp.port, 587);
+        assert_eq!(smtp.security, SecurityMode::StartTls);
+        assert_eq!(smtp.max_attempts, 4);
+        assert_eq!(smtp.retry_backoff, Duration::from_secs(15));
+        assert!(accounts[0].validate().is_ok());
+        fs::remove_file(path).ok();
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::service::MailboxService;
 use super::credentials::CredentialProvider;
 use super::discovery::discover_and_persist_mailboxes;
 use super::limiter::ConnectionLimiter;
+use super::qresync::select_qresync;
 use super::tls::TlsConnectorFactory;
 use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 
@@ -126,6 +127,15 @@ pub struct AccountSyncOutcome {
     pub result: Result<AccountSyncReport>,
 }
 
+/// Connection data needed to open a short-lived QRESYNC selection.
+pub struct QresyncAccess<'a> {
+    pub config: &'a UpstreamConnectionConfig,
+    pub username: &'a str,
+    pub auth_reference: &'a crate::mailbox::AuthReference,
+    pub credentials: &'a dyn CredentialProvider,
+    pub tls: &'a TlsConnectorFactory,
+}
+
 /// Connect and synchronize every configured account concurrently.
 ///
 /// Each account owns its own connection and failure, so a slow or failing
@@ -178,7 +188,14 @@ pub async fn sync_configured_accounts_with_limiter(
             }
         };
         let context = AccountSyncContext::new(service);
-        let result = sync_account(&mut source, &context, account).await;
+        let access = QresyncAccess {
+            config: &config,
+            username: &account.username,
+            auth_reference: &account.auth,
+            credentials,
+            tls,
+        };
+        let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
         let _ = source.logout().await;
         AccountSyncOutcome {
             account: account.id,
@@ -227,6 +244,15 @@ pub async fn sync_account(
     context: &AccountSyncContext<'_>,
     account: &Account,
 ) -> Result<AccountSyncReport> {
+    sync_account_with_qresync(source, context, account, None).await
+}
+
+async fn sync_account_with_qresync(
+    source: &mut ImapUpstream,
+    context: &AccountSyncContext<'_>,
+    account: &Account,
+    qresync: Option<&QresyncAccess<'_>>,
+) -> Result<AccountSyncReport> {
     let capabilities = source.capabilities().await?;
     discover_and_persist_mailboxes(source, context.service, account.id).await?;
     let replay = crate::sync::replay_pending_operations(
@@ -257,7 +283,7 @@ pub async fn sync_account(
             .service
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
-        match sync_mailbox(source, context, account.id, mailbox, capabilities).await {
+        match sync_mailbox(source, context, account.id, mailbox, capabilities, qresync).await {
             Ok(result) => {
                 context
                     .service
@@ -305,6 +331,7 @@ async fn sync_mailbox(
     account: AccountId,
     mailbox: &crate::mailbox::Mailbox,
     capabilities: UpstreamCapabilities,
+    qresync: Option<&QresyncAccess<'_>>,
 ) -> Result<MailboxSyncResult> {
     let status = source.select_mailbox(&mailbox.remote_name).await?;
     let uidvalidity = status.uidvalidity.ok_or_else(|| {
@@ -320,6 +347,24 @@ async fn sync_mailbox(
             .max_message_uid(mailbox, uidvalidity)
             .await?;
     }
+
+    let vanished = match (capabilities.qresync, cursor.highest_modseq, qresync) {
+        (true, Some(modseq), Some(access)) => Some(
+            select_qresync(&super::QresyncRequest {
+                config: access.config,
+                username: access.username,
+                auth_reference: access.auth_reference,
+                credentials: access.credentials,
+                tls: access.tls,
+                mailbox: &mailbox.remote_name,
+                uidvalidity,
+                modseq,
+            })
+            .await?
+            .vanished,
+        ),
+        _ => None,
+    };
 
     let new_uids = source.search_uids_since(cursor.last_uid_checked).await?;
     let mut messages = 0;
@@ -346,7 +391,11 @@ async fn sync_mailbox(
         }
     }
 
-    let upstream_uids = source.search_all_uids().await?;
+    let upstream_uids = if vanished.is_some() {
+        Vec::new()
+    } else {
+        source.search_all_uids().await?
+    };
     let flag_updates = if capabilities.condstore {
         match cursor.highest_modseq {
             Some(modseq) => source.fetch_flags_changed_since(modseq).await?,
@@ -370,33 +419,55 @@ async fn sync_mailbox(
         }
     }
 
-    let upstream_set: BTreeSet<u32> = upstream_uids.iter().copied().collect();
-    let local_uids = context
-        .service
-        .list_message_uids(mailbox, uidvalidity)
-        .await?;
     let mut deleted = 0;
-    for uid in local_uids {
-        if upstream_set.contains(&uid) {
-            continue;
-        }
-        if context
-            .service
-            .find_message_in_mailbox(mailbox, uidvalidity, uid)
-            .await?
-            .is_some()
-            && context
+    if let Some(vanished) = vanished {
+        for uid in vanished {
+            if context
                 .service
-                .delete_message_by_uid(mailbox, uidvalidity, uid)
+                .find_message_in_mailbox(mailbox, uidvalidity, uid)
                 .await?
                 .is_some()
-        {
-            deleted += 1;
+                && context
+                    .service
+                    .delete_message_by_uid(mailbox, uidvalidity, uid)
+                    .await?
+                    .is_some()
+            {
+                deleted += 1;
+            }
+        }
+    } else {
+        let upstream_set: BTreeSet<u32> = upstream_uids.iter().copied().collect();
+        let local_uids = context
+            .service
+            .list_message_uids(mailbox, uidvalidity)
+            .await?;
+        for uid in local_uids {
+            if upstream_set.contains(&uid) {
+                continue;
+            }
+            if context
+                .service
+                .find_message_in_mailbox(mailbox, uidvalidity, uid)
+                .await?
+                .is_some()
+                && context
+                    .service
+                    .delete_message_by_uid(mailbox, uidvalidity, uid)
+                    .await?
+                    .is_some()
+            {
+                deleted += 1;
+            }
         }
     }
 
     let next_cursor = crate::database::MailboxSyncCursor {
-        last_uid_checked: upstream_uids.last().copied().or(cursor.last_uid_checked),
+        last_uid_checked: new_uids
+            .last()
+            .copied()
+            .or(upstream_uids.last().copied())
+            .or(cursor.last_uid_checked),
         highest_modseq: status.highest_modseq.or(cursor.highest_modseq),
     };
     context
@@ -822,6 +893,79 @@ mod tests {
                 .len(),
             2
         );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn qresync_vanished_uids_remove_local_messages() {
+        let first_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new(
+                "INBOX",
+                "\\HasNoChildren",
+                1,
+                103,
+                Some(7),
+            )],
+            uids: vec![101, 102],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, first_server.addr.port(), 993).await;
+        let first = sync_one(&service, &account, &first_server).await;
+        assert_eq!(first.messages, 2);
+
+        let second_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new(
+                "INBOX",
+                "\\HasNoChildren",
+                1,
+                103,
+                Some(8),
+            )],
+            uids: vec![101, 102],
+            vanished: vec![102],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let config = UpstreamConnectionConfig {
+            host: "localhost".to_string(),
+            port: second_server.addr.port(),
+            security: TlsMode::Implicit,
+            tls_server_name: Some("localhost".to_string()),
+            allow_plaintext: false,
+            connection_timeout: std::time::Duration::from_secs(5),
+        };
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![second_server.certificate.clone()])
+                .unwrap();
+        let credentials = StaticCredentialProvider::new("secret");
+        let mut source = connect(&second_server).await;
+        let context = AccountSyncContext::new(&service);
+        let access = QresyncAccess {
+            config: &config,
+            username: "user@example.com",
+            auth_reference: &account.auth,
+            credentials: &credentials,
+            tls: &tls,
+        };
+        let report = sync_account_with_qresync(&mut source, &context, &account, Some(&access))
+            .await
+            .unwrap();
+        assert_eq!(report.deleted, 1);
+        let mailbox = inbox(&database, &account).await;
+        assert!(database
+            .find_message_in_mailbox(&mailbox, 1, 102)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(database
+            .find_message_in_mailbox(&mailbox, 1, 101)
+            .await
+            .unwrap()
+            .is_some());
         database.close().await.unwrap();
     }
 

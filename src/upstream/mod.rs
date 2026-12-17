@@ -10,6 +10,7 @@ pub mod credentials;
 pub mod discovery;
 pub mod fetch;
 pub mod limiter;
+pub mod qresync;
 pub mod retry;
 pub mod scheduler;
 pub mod sync;
@@ -31,6 +32,7 @@ pub use fetch::{
     BodyDownloadReport, ContentFetchCoordinator, FetchReport, RetrievedContent,
 };
 pub use limiter::ConnectionLimiter;
+pub use qresync::{select_qresync, QresyncRequest, QresyncSelection};
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use sync::{

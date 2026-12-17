@@ -1222,7 +1222,7 @@ move use provisional local destination UIDs until the next upstream
 synchronization. APPEND is outside this milestone.
 
 
-## Milestone 11 — SMTP and Outbox (Deferred)
+## Milestone 11 — SMTP and Outbox
 
 - Implement local message submission.
 - Keep the Outbox account-scoped.
@@ -1233,8 +1233,8 @@ synchronization. APPEND is outside this milestone.
 
 **Exit condition:** Messages created offline can be submitted when connectivity returns.
 
-**Status: ⏸️ Deferred.** This is future work tracked by G93. It is not part of
-the current milestone stack. Do not start it unless the operator promotes it.
+**Status:** Complete. G93 is achieved. The operator promoted this milestone on
+2026-12-16. See `GOALS.md` G93 for evidence.
 
 ## Milestone 12 — Reliability, Recovery, and Service Ownership
 
@@ -1288,8 +1288,7 @@ passes reproducibly.
 
 **Status:** Complete. G86–G92 are achieved. The combined two-account
 acceptance scenario is automated, and degraded-connectivity coverage passes.
-Full QRESYNC/VANISHED remains deferred as backlog goal G102 and is not required
-by this milestone.
+QRESYNC/VANISHED was later completed by G102 in Milestone 20.
 
 ## Milestone 15 — Advanced Mailbox Policies
 
@@ -1360,6 +1359,20 @@ validation suite passes.
 **Status:** Complete. G103–G106 are achieved. The operator promoted this
 milestone on 2026-12-16. Upstream APPEND remains backlog.
 
+## Milestone 20 — QRESYNC/VANISHED Synchronization
+
+- Implement G102: parse and apply QRESYNC `VANISHED (EARLIER)` responses.
+- Reconcile expunged UIDs without a full UID scan.
+- Persist and validate the QRESYNC MODSEQ checkpoint.
+- Fall back to UID/CONDSTORE when QRESYNC is unavailable.
+
+**Exit condition:** QRESYNC-capable upstreams delete expunged messages from the
+local cache from `VANISHED` alone, non-QRESYNC upstreams still reconcile
+correctly, and the full validation suite passes.
+
+**Status:** Complete. G102 is achieved and G36 is complete. The operator
+promoted the deferred QRESYNC work on 2026-12-16. See `GOALS.md` G102 and G36.
+
 ## 16.1 Milestone registry, goal ownership, and mapping
 
 Milestones and goals have a strict one-to-many relationship:
@@ -1411,7 +1424,7 @@ for context and are not eligible for selection. The active registry is:
 | Milestone | Scope | Required goal IDs | Status |
 |---|---|---|---|
 | 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
-| 11 | SMTP and Outbox | G93 | **Deferred** |
+| 11 | SMTP and Outbox | G93 | Complete |
 | 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
 | 13 | Security | G81, G82, G83, G84, G85 | Complete |
 | 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
@@ -1420,12 +1433,13 @@ for context and are not eligible for selection. The active registry is:
 | 17 | Dedicated internal RPC or Unix socket | G100 | Complete |
 | 18 | Durable event log or outbox | G101 | Complete |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
+| 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
 
 The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10, 12, 13, 14, and 19 are complete.
-Milestones 15, 16, 17, and 18 are complete. Milestone 11 remains deferred by
-operator decision. G102 remains deferred backlog and is not assigned to a
-milestone.
+point for a bulk run. Milestones 10–20 are complete. No goal with a formal
+milestone assignment remains incomplete or deferred. Items listed as backlog in
+`GOALS.md` are still unassigned and cannot be selected until the operator
+assigns them to a milestone.
 
 ### 16.2 Milestone decision log
 
@@ -1721,6 +1735,37 @@ performed before the correction; Milestone 14 evidence is preserved on
   and 1 ignored real-client test. Implementation commits: `d5f91ef` (G103),
   `3f0037f` (G104), `59ba90c` (G105), `b24be16` (G106). The run stopped after
   Milestone 19 as accepted.
+
+### 2026-12-16 — Milestones 11 and 20 — SMTP/Outbox and QRESYNC promotion
+
+- **Operator request:** "OK complete these all", referring to G93 (SMTP and
+  persistent Outbox), G102 (full QRESYNC/VANISHED synchronization), and G36
+  (QRESYNC/CONDSTORE).
+- **Milestones and exit conditions:** Milestone 11 (G93) and Milestone 20
+  (G102). Milestone 11 exits when locally composed messages can be stored in a
+  persistent Outbox and submitted in the background with retries and status.
+  Milestone 20 exits when `VANISHED` removes expunged messages without a full
+  UID scan and fallback synchronization still works.
+- **Questions asked (with recommendations):** The operator had already promoted
+  both goals explicitly. No further scope questions were material. Security
+  recommendations applied: TLS by default, plaintext only with explicit
+  `allow_plaintext`, certificate and hostname verification, no secrets in logs,
+  and no SMTP mechanisms beyond PLAIN/LOGIN.
+- **Operator answers or explicit delegation:** "complete these all".
+- **Accepted decisions:** G93 and G102 are promoted and implemented. G36 is
+  completed by G102. The Outbox is account-scoped and local-only. QRESYNC uses
+  a short-lived raw `async-imap` client connection because the crate does not
+  expose QRESYNC on an authenticated `Session`.
+- **Deferrals and partial-goal treatment:** No formal goal remains deferred.
+  Backlog items without milestone assignment remain backlog: upstream queued
+  APPEND, local client TLS, policy hot reload, policy editing UI, per-mailbox
+  storage limits, and similar future work.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  No live upstream IMAP or SMTP account is required; TLS and protocol behavior
+  use in-process test servers.
+- **Outcome:** G93, G102, and G36 are achieved. Milestones 11 and 20 are
+  complete.
 
 ### 2026-12-16 — Milestone 14 — Registry reconciliation (documentation only)
 

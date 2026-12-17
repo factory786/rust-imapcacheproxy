@@ -14,9 +14,10 @@ use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
-use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, Mailbox};
+use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
+use imapcacheproxy::smtp::{start_outbox_worker, OutboxAccount};
 use imapcacheproxy::storage::{
     evict_content_with_policies, measure_storage, recover_storage, FilesystemMessageStore,
     MessageStore, RetentionPolicy,
@@ -510,6 +511,12 @@ async fn print_health(
             .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
     )
     .context("invalid mailbox policy configuration")?;
+    let mut outbox_counts = std::collections::BTreeMap::<String, usize>::new();
+    for stored in &stored_accounts {
+        for entry in database.list_outbox(stored.id).await? {
+            *outbox_counts.entry(entry.status).or_default() += 1;
+        }
+    }
     let accounts = report
         .accounts
         .iter()
@@ -566,6 +573,7 @@ async fn print_health(
             "missing_files": usage.missing_files,
             "orphaned_files": usage.orphaned_files,
         },
+        "outbox": outbox_counts,
     });
     println!("{output}");
     database.close().await.context("failed to close database")?;
@@ -719,6 +727,60 @@ async fn main() -> Result<()> {
         Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
     }
     let service = Arc::new(service);
+    match service.recover_interrupted_outbox().await {
+        Ok(0) => {}
+        Ok(count) => log::info!("outbox recovery: requeued {count} interrupted message(s)"),
+        Err(error) => log::warn!("outbox recovery failed: {error}"),
+    }
+    let outbox_worker = match TlsConnectorFactory::from_system(None) {
+        Ok(tls) => {
+            let mut outbox_accounts = Vec::new();
+            for configured in &config.accounts {
+                let Some(smtp) = configured.smtp.clone() else {
+                    continue;
+                };
+                let Some((_, account_id)) = account_ids
+                    .iter()
+                    .find(|(name, _)| name == &configured.name)
+                else {
+                    continue;
+                };
+                service
+                    .create_mailbox(&[*account_id], &format!("{}/Outbox", configured.name))
+                    .await
+                    .context("failed to create Outbox mailbox")?;
+                let auth_reference = if smtp.auth_reference.trim().is_empty() {
+                    AuthReference::new(configured.auth_reference.clone())?
+                } else {
+                    AuthReference::new(smtp.auth_reference.clone())?
+                };
+                outbox_accounts.push(OutboxAccount {
+                    account: *account_id,
+                    smtp,
+                    auth_reference,
+                });
+            }
+            if outbox_accounts.is_empty() {
+                None
+            } else {
+                log::info!(
+                    "outbox worker: {} account(s), polling every 30s",
+                    outbox_accounts.len()
+                );
+                Some(start_outbox_worker(
+                    Arc::clone(&service),
+                    outbox_accounts,
+                    Arc::new(EnvironmentCredentialProvider),
+                    tls,
+                    Duration::from_secs(30),
+                ))
+            }
+        }
+        Err(error) => {
+            log::warn!("outbox worker disabled: {error}");
+            None
+        }
+    };
     let internal_sync_server = if let Some(listen) = config.sync_listen {
         let token = config
             .sync_token
@@ -858,6 +920,9 @@ async fn main() -> Result<()> {
         result = internal_wait => result?,
     }
     if let Some(runtime) = sync_scheduler {
+        runtime.request_shutdown();
+    }
+    if let Some(runtime) = outbox_worker {
         runtime.request_shutdown();
     }
     database.close().await.context("failed to close database")?;

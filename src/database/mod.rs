@@ -15,6 +15,7 @@ pub mod migrations;
 mod operations;
 #[cfg(test)]
 mod operations_tests;
+mod outbox;
 mod recovery;
 mod search;
 mod sync_state;
@@ -30,6 +31,7 @@ use crate::error::{Error, Result};
 pub use events::SyncEvent;
 pub use health::{AccountHealth, HealthReport, HealthTotals};
 pub use operations::{MailboxOperation, PendingBodyDownload};
+pub use outbox::OutboxMessage;
 pub use sync_state::{MailboxSyncCheckpoint, MailboxSyncCursor};
 
 const SQLITE_MAX_CONNECTIONS: u32 = 5;

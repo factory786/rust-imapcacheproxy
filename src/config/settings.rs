@@ -8,6 +8,9 @@ use crate::error::{Error, Result};
 
 pub const DEFAULT_LOCAL_ADDR: &str = "127.0.0.1:1143";
 pub const DEFAULT_UPSTREAM_PORT: u16 = 993;
+pub const DEFAULT_SMTP_PORT: u16 = 587;
+pub const DEFAULT_SMTP_MAX_ATTEMPTS: u32 = 10;
+pub const DEFAULT_SMTP_RETRY_SECONDS: u64 = 60;
 pub const DEFAULT_DATABASE_PATH: &str = "data/imapcacheproxy.db";
 pub const DEFAULT_STORAGE_PATH: &str = "data/messages";
 pub const DEFAULT_MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
@@ -63,6 +66,81 @@ impl Default for UpstreamConfig {
     }
 }
 
+/// SMTP submission settings for one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub security: SecurityMode,
+    pub username: String,
+    /// Empty means use the account's IMAP credential reference.
+    pub auth_reference: String,
+    /// Envelope sender used when the message has no usable From header.
+    pub from: String,
+    pub tls_server_name: Option<String>,
+    pub allow_plaintext: bool,
+    pub max_attempts: u32,
+    pub retry_backoff: Duration,
+}
+
+impl Default for SmtpConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: DEFAULT_SMTP_PORT,
+            security: SecurityMode::StartTls,
+            username: String::new(),
+            auth_reference: String::new(),
+            from: String::new(),
+            tls_server_name: None,
+            allow_plaintext: false,
+            max_attempts: DEFAULT_SMTP_MAX_ATTEMPTS,
+            retry_backoff: Duration::from_secs(DEFAULT_SMTP_RETRY_SECONDS),
+        }
+    }
+}
+
+impl SmtpConfig {
+    pub fn validate(&self, account_name: &str) -> Result<()> {
+        if self.host.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP host must not be empty"
+            )));
+        }
+        if self.host.chars().any(char::is_whitespace) {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP host must not contain whitespace"
+            )));
+        }
+        if self.port == 0 {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP port must not be zero"
+            )));
+        }
+        if self.from.trim().is_empty() || !self.from.contains('@') {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP from must be a valid address"
+            )));
+        }
+        if self.security == SecurityMode::Plaintext && !self.allow_plaintext {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP uses plaintext without allow_plaintext"
+            )));
+        }
+        if self.max_attempts == 0 {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP max_attempts must be greater than zero"
+            )));
+        }
+        if self.retry_backoff.is_zero() {
+            return Err(Error::Config(format!(
+                "account {account_name} SMTP retry_backoff must be greater than zero"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Per-account synchronization policy overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncPolicyConfig {
@@ -113,6 +191,7 @@ pub struct AccountConfig {
     pub sync_policy: SyncPolicyConfig,
     pub retention: AccountRetentionConfig,
     pub mailbox_policies: Vec<MailboxPolicyConfig>,
+    pub smtp: Option<SmtpConfig>,
 }
 
 impl Default for AccountConfig {
@@ -129,6 +208,7 @@ impl Default for AccountConfig {
             sync_policy: SyncPolicyConfig::default(),
             retention: AccountRetentionConfig::default(),
             mailbox_policies: Vec::new(),
+            smtp: None,
         }
     }
 }
@@ -146,6 +226,9 @@ impl AccountConfig {
             ));
         }
         validate_upstream(&self.upstream)?;
+        if let Some(smtp) = &self.smtp {
+            smtp.validate(&self.name)?;
+        }
 
         if self.auth_reference.trim().is_empty() {
             return Err(Error::Config(

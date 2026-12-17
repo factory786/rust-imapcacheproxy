@@ -231,6 +231,15 @@ name = "Archive"
 download_recent_days = 365
 content_retention_days = 0
 
+[accounts.smtp]
+host = "smtp.work.example"
+port = 587
+security = "starttls"
+username = "alice@work.example"
+from = "alice@work.example"
+max_attempts = 10
+retry_backoff_seconds = 60
+
 [[accounts]]
 name = "personal"
 host = "imap.personal.example"
@@ -253,6 +262,35 @@ failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
+
+### SMTP and Outbox
+
+An optional `[accounts.smtp]` block enables sending for that account. When it
+is present, the service creates a local-only `<account>/Outbox` mailbox and
+starts a background submission worker. Append a complete message to that
+mailbox to queue it:
+
+```sh
+# Any IMAP client can APPEND; this is the protocol shape, not a shell command.
+# APPEND "work/Outbox" (\Seen) {size}
+# From: alice@work.example
+# To: bob@example.com
+# Subject: queued offline
+#
+# body
+```
+
+The worker submits through SMTP using TLS by default. `security` accepts
+`tls`, `starttls`, or `plaintext`; plaintext also requires
+`allow_plaintext = true`. `auth_reference` is optional and defaults to the
+account's IMAP credential reference. The same environment variable mechanism
+supplies the password.
+
+Queued messages remain in the Outbox while SMTP is unavailable. Retries use
+exponential backoff capped at one hour. After `max_attempts`, the message is
+marked `failed` with the last error. `--health` includes Outbox status counts.
+Submitted messages stay in the Outbox mailbox with status `submitted`; they are
+not moved to a Sent mailbox automatically.
 
 ### Internal synchronization listener
 
@@ -354,7 +392,15 @@ as unavailable until their content is downloaded again.
   provider.
 - Local client authentication uses `IMAPCACHEPROXY_LOCAL_PASSWORD` and maps the
   authenticated user to allowed accounts. The local listener is plaintext and
-  loopback-only by default; local TLS is not implemented yet.
+  loopback-only by default; local TLS is not implemented yet. Do not expose it
+  with `--allow-external-listener` without a trusted TLS terminator or SSH
+  tunnel. A local process or user can otherwise read the local password and
+  message content. See `DESIGN.md` §10.1 and G109.
+- SMTP uses TLS by default. `allow_plaintext = true` sends AUTH credentials and
+  mail in clear text and must be limited to isolated test networks.
+- Outbox messages and envelope metadata are stored unencrypted. Protect the
+  database, message store, and backups with service-account permissions and
+  full-disk encryption where disk theft is in scope.
 - The target design uses independent credentials and TLS settings per upstream
   account; local client access is authorized per account.
 - The internal synchronization listener is disabled by default, binds only to

@@ -59,6 +59,7 @@ pub struct TestServerOptions {
     pub internal_date: String,
     pub header: Vec<u8>,
     pub body: Vec<u8>,
+    pub vanished: Vec<u32>,
 }
 
 impl Default for TestServerOptions {
@@ -85,6 +86,7 @@ impl Default for TestServerOptions {
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
             header,
             body,
+            vanished: Vec::new(),
         }
     }
 }
@@ -234,6 +236,15 @@ where
             write_line(stream, &format!("{tag} OK LIST completed")).await?;
         } else if upper.starts_with("EXAMINE ") || upper.starts_with("SELECT ") {
             let mailbox = selected_mailbox(command, options);
+            if upper.contains("QRESYNC") && !options.vanished.is_empty() {
+                let uids = options
+                    .vanished
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                write_line(stream, &format!("* VANISHED (EARLIER) {uids}")).await?;
+            }
             write_line(stream, "* 1 EXISTS").await?;
             write_line(stream, "* 0 RECENT").await?;
             write_line(
