@@ -8,6 +8,8 @@ pub use file::load_config_file;
 pub use policy::{EffectiveMailboxPolicy, PolicyRegistry, DEFAULT_DOWNLOAD_WINDOW_DAYS};
 pub use settings::{
     AccountConfig, AccountRetentionConfig, Config, MailboxPolicyConfig, RetentionConfig,
-    SecurityMode, SyncPolicyConfig, SyncToken, UpstreamConfig, DEFAULT_MAX_CONCURRENT_FETCHES,
-    DEFAULT_MAX_FETCH_BYTES, DEFAULT_RPC_MAX_FRAME_BYTES, DEFAULT_SYNC_MAX_LITERAL_BYTES,
+    SecurityMode, SmtpConfig, SyncPolicyConfig, SyncToken, UpstreamConfig,
+    DEFAULT_MAX_CONCURRENT_FETCHES, DEFAULT_MAX_FETCH_BYTES, DEFAULT_RPC_MAX_FRAME_BYTES,
+    DEFAULT_SMTP_MAX_ATTEMPTS, DEFAULT_SMTP_PORT, DEFAULT_SMTP_RETRY_SECONDS,
+    DEFAULT_SYNC_MAX_LITERAL_BYTES,
 };

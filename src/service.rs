@@ -5,14 +5,14 @@ use serde_json::json;
 
 use crate::config::{EffectiveMailboxPolicy, PolicyRegistry};
 use crate::database::{
-    Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, PendingBodyDownload,
-    SyncEvent,
+    Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, OutboxMessage,
+    PendingBodyDownload, SyncEvent,
 };
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    local_mailbox_name, split_local_mailbox_name, Account, AccountId, AccountStatus, FlagUpdate,
-    FlagUpdateMode, Flags, Mailbox, MailboxId, Message, MessageId, MessageSection, SearchQuery,
-    SearchResult,
+    local_mailbox_name, split_local_mailbox_name, Account, AccountId, AccountStatus, Envelope,
+    FlagUpdate, FlagUpdateMode, Flags, Mailbox, MailboxId, Message, MessageId, MessageSection,
+    SearchQuery, SearchResult,
 };
 use crate::message_parse::parse_message_metadata;
 use crate::storage::{
@@ -531,6 +531,20 @@ impl MailboxService {
             )));
         }
         let parsed = parse_message_metadata(content);
+        let outbox = if scoped.mailbox.remote_name.eq_ignore_ascii_case("Outbox") {
+            let envelope = parsed.envelope.as_ref().ok_or_else(|| {
+                Error::InvalidData("Outbox message must contain valid headers".to_string())
+            })?;
+            let recipients = outbox_recipients(envelope);
+            if recipients.is_empty() {
+                return Err(Error::InvalidData(
+                    "Outbox message requires at least one To, Cc, or Bcc recipient".to_string(),
+                ));
+            }
+            Some((outbox_sender(envelope), recipients))
+        } else {
+            None
+        };
         let uid = self.database.allocate_local_uid(&scoped.mailbox).await?;
         let message = self
             .database
@@ -555,7 +569,52 @@ impl MailboxService {
                 .await;
             return Err(error);
         }
+        if let Some((from, recipients)) = outbox {
+            self.database
+                .enqueue_outbox(scoped.mailbox.account, message.id, &from, &recipients)
+                .await?;
+        }
         self.find_message_by_id(message.id).await
+    }
+
+    pub async fn next_due_outbox(
+        &self,
+        account: AccountId,
+        now: i64,
+    ) -> Result<Option<OutboxMessage>> {
+        self.database.next_due_outbox(account, now).await
+    }
+
+    pub async fn recover_interrupted_outbox(&self) -> Result<u64> {
+        self.database.recover_interrupted_outbox().await
+    }
+
+    pub async fn mark_outbox_submitting(&self, id: i64) -> Result<bool> {
+        self.database.mark_outbox_submitting(id).await
+    }
+
+    pub async fn mark_outbox_submitted(&self, id: i64) -> Result<()> {
+        self.database.mark_outbox_submitted(id).await
+    }
+
+    pub async fn mark_outbox_retry(
+        &self,
+        id: i64,
+        attempts: i32,
+        next_attempt_at: i64,
+        error: &str,
+    ) -> Result<()> {
+        self.database
+            .mark_outbox_retry(id, attempts, next_attempt_at, error)
+            .await
+    }
+
+    pub async fn mark_outbox_failed(&self, id: i64, attempts: i32, error: &str) -> Result<()> {
+        self.database.mark_outbox_failed(id, attempts, error).await
+    }
+
+    pub async fn list_outbox(&self, account: AccountId) -> Result<Vec<OutboxMessage>> {
+        self.database.list_outbox(account).await
     }
 
     /// Create a mailbox visible only to local clients.
@@ -1023,6 +1082,50 @@ fn flag_mode_name(mode: FlagUpdateMode) -> &'static str {
     }
 }
 
+fn outbox_sender(envelope: &Envelope) -> String {
+    envelope
+        .from
+        .iter()
+        .flat_map(|value| parse_addresses(value))
+        .next()
+        .unwrap_or_default()
+}
+
+fn outbox_recipients(envelope: &Envelope) -> Vec<String> {
+    let mut recipients = Vec::new();
+    for value in envelope
+        .to
+        .iter()
+        .chain(envelope.cc.iter())
+        .chain(envelope.bcc.iter())
+    {
+        for address in parse_addresses(value) {
+            if !recipients.iter().any(|existing| existing == &address) {
+                recipients.push(address);
+            }
+        }
+    }
+    recipients
+}
+
+fn parse_addresses(value: &str) -> Vec<String> {
+    let Ok(addresses) = mailparse::addrparse(value) else {
+        return Vec::new();
+    };
+    addresses
+        .iter()
+        .flat_map(|address| match address {
+            mailparse::MailAddr::Single(single) => vec![single.addr.clone()],
+            mailparse::MailAddr::Group(group) => group
+                .addrs
+                .iter()
+                .map(|single| single.addr.clone())
+                .collect(),
+        })
+        .filter(|address| address.contains('@'))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1137,6 +1240,62 @@ mod tests {
             mailbox: fixture.mailbox.clone(),
             local_name: "work/INBOX".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn appending_to_outbox_queues_a_submission() {
+        let fixture = fixture().await;
+        fixture
+            .service
+            .create_mailbox(&[fixture.account], "work/Outbox")
+            .await
+            .unwrap();
+        fixture
+            .service
+            .append_local_message(
+                &[fixture.account],
+                "work/Outbox",
+                Flags::default(),
+                None,
+                b"From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nCc: carol@example.com\r\nSubject: hi\r\n\r\nbody\r\n",
+            )
+            .await
+            .unwrap();
+        let entries = fixture.service.list_outbox(fixture.account).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "queued");
+        assert_eq!(entries[0].envelope_from, "alice@example.com");
+        assert_eq!(
+            entries[0].recipients,
+            vec!["bob@example.com", "carol@example.com"]
+        );
+    }
+
+    #[tokio::test]
+    async fn outbox_rejects_messages_without_recipients() {
+        let fixture = fixture().await;
+        fixture
+            .service
+            .create_mailbox(&[fixture.account], "work/Outbox")
+            .await
+            .unwrap();
+        let result = fixture
+            .service
+            .append_local_message(
+                &[fixture.account],
+                "work/Outbox",
+                Flags::default(),
+                None,
+                b"From: alice@example.com\r\nSubject: no recipient\r\n\r\nbody\r\n",
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(fixture
+            .service
+            .list_outbox(fixture.account)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

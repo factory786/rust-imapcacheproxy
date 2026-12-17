@@ -13,6 +13,7 @@ pub mod mailbox;
 mod message_parse;
 pub mod server;
 pub mod service;
+pub mod smtp;
 pub mod storage;
 pub mod sync;
 pub mod upstream;
