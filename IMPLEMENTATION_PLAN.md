@@ -1388,8 +1388,10 @@ promoted the deferred QRESYNC work on 2026-12-16. See `GOALS.md` G102 and G36.
 documented. Security-sensitive G109 completes the security review required by
 `AGENTS.md` §8 before implementation. The full validation suite passes.
 
-**Status:** ⬜ Not started. Assigned on 2026-12-16 by operator request. No
-implementation branch has been created.
+**Status:** Complete. All eight goals are achieved and merged into
+`agent/master`. Final validation: 279 library tests, 4 codec tests, 18
+integration tests, 3 RPC adapter tests, and 3 server TLS tests passed; 1
+real-client test remains ignored by design.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1452,12 +1454,11 @@ for context and are not eligible for selection. The active registry is:
 | 18 | Durable event log or outbox | G101 | Complete |
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
-| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | ⬜ Not started |
+| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete |
 
-The earliest incomplete, non-deferred milestone is the only valid starting
-point for a bulk run. Milestones 10–20 are complete. Milestone 21 is assigned
-and not started; it is the next valid milestone. Every remaining backlog item
-listed in `GOALS.md` §15.2 has a stable goal ID and belongs to Milestone 21.
+Milestones 10–21 are complete. There is no active or incomplete milestone.
+Every backlog item listed in `GOALS.md` §15.2 has a stable goal ID and belongs
+to Milestone 21.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before

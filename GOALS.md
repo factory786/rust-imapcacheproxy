@@ -57,7 +57,7 @@ _Last updated: 2026-12-15._
 | 3. Core mailbox and data models | 7 | 0 | 0 | 0 |
 | 4. Database and message storage | 9 | 0 | 0 | 0 |
 | 5. Upstream connectivity | 6 | 0 | 0 | 0 |
-| 6. Synchronization engine | 9 | 1 | 0 | 0 |
+| 6. Synchronization engine | 10 | 0 | 0 | 0 |
 | 7. Caching and download policy | 7 | 0 | 0 | 0 |
 | 8. Client-facing IMAP functionality | 8 | 0 | 0 | 0 |
 | 9. Offline operation | 7 | 0 | 0 | 0 |
@@ -66,9 +66,10 @@ _Last updated: 2026-12-15._
 | 12. Reliability and recovery | 6 | 0 | 0 | 0 |
 | 13. Security | 5 | 0 | 0 | 0 |
 | 14. Testing and validation | 7 | 0 | 0 | 0 |
-| 15. Future extensions | 4 | 0 | 0 | 2 |
+| 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
-| **Total** | **103** | **1** | **0** | **2** |
+| 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
+| **Total** | **114** | **0** | **0** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3211,7 +3212,7 @@ persistent operation queue.
 - Tests cover online append, offline queueing, reconnect replay, duplicate
   prevention, and a server without UIDPLUS.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/service.rs` accepts APPEND for upstream mailboxes, stores the message,
   marks it `pending_append`, and queues an `append` operation with flags and
   internal date.
@@ -3260,7 +3261,7 @@ Support mailbox deletion and renaming for upstream-backed mailboxes.
 - Tests cover online and offline delete/rename, restart replay, and conflict
   handling.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/service.rs` queues `delete_mailbox` and `rename_mailbox` operations for
   synchronized mailboxes and keeps local-only behavior unchanged.
 - `src/database/mailboxes.rs` hides mailboxes marked `pending_delete`, supports
@@ -3304,7 +3305,7 @@ Add optional TLS for the local IMAP listener.
 - Tests cover a successful TLS session, invalid certificate material, and no
   silent downgrade.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/config/settings.rs` and `src/config/file.rs` add `local_tls_cert` and
   `local_tls_key` and require them together.
 - `src/server/mod.rs` loads the PEM chain and key with `rustls-pemfile`, builds
@@ -3345,7 +3346,7 @@ Reload account and mailbox policy changes without restarting the service.
 - Reload does not interrupt active client sessions or synchronization.
 - Tests cover valid reload, invalid reload, and concurrent access.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/service.rs` stores policies behind `Arc<RwLock<PolicyRegistry>>` and
   exposes `replace_policies`, `policy_for`, and `policies_snapshot`.
 - `src/main.rs` checks the configured file modification time every
@@ -3383,7 +3384,7 @@ through the structured `policy` subcommands.
 - The interface is local-only, CLI-based, and documented.
 - Tests cover set, unset, validation failure, and concurrent reads.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/config/policy_edit.rs` edits TOML with `toml_edit`, validates a temporary
   file, and atomically renames it. A lock file serializes writers.
 - `src/cli.rs` adds `policy set`, `policy unset`, and `policy validate`.
@@ -3419,7 +3420,7 @@ Add storage limits scoped to one mailbox.
 - `--health` reports the effective limit and current usage.
 - Tests cover under-limit, over-limit, zero-limit, and global-limit interaction.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/config/settings.rs`, `src/config/accounts_file.rs`, and
   `src/config/policy.rs` add `storage_limit_bytes` to mailbox policy and the
   effective policy. Zero is normalized to disabled.
@@ -3457,7 +3458,7 @@ mailbox affects the upstream source.
 - The policy is validated at startup and reported in `--health`.
 - Tests cover each policy and upstream failure.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/config/settings.rs` adds `LocalDestinationMovePolicy` with `reject`,
   `copy_only`, and `move_after_copy`; parsing rejects unknown values.
 - `src/config/accounts_file.rs` reads `local_move_policy` and defaults to
@@ -3514,7 +3515,7 @@ operations have stable entry points.
   are covered by tests.
 - `README.md` documents the command tree only after the commands exist.
 
-**Implementation evidence (2026-12-17, Milestone 21):**
+**Implementation evidence (2026-12-15, Milestone 21):**
 - `src/cli.rs` defines the command tree, shared configuration arguments,
   compatibility aliases, and parsing tests.
 - `src/main.rs` dispatches each command to the existing database, storage,
