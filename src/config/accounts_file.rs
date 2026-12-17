@@ -13,11 +13,17 @@ use super::settings::{
 
 #[derive(Debug, Deserialize)]
 struct AccountsFile {
+    #[serde(default = "default_version")]
+    version: u32,
     accounts: Vec<AccountEntry>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(super) struct AccountEntry {
+    #[serde(default)]
+    uuid: String,
+    #[serde(default)]
+    lifecycle: Option<String>,
     name: String,
     host: String,
     #[serde(default = "default_port")]
@@ -36,6 +42,8 @@ pub(super) struct AccountEntry {
     backoff_seconds: u64,
     #[serde(default)]
     local_users: Vec<String>,
+    #[serde(default)]
+    cached_only_serving: bool,
     #[serde(default)]
     sync_policy: SyncPolicyEntry,
     #[serde(default)]
@@ -91,6 +99,10 @@ struct MailboxPolicyEntry {
     storage_limit_bytes: Option<u64>,
 }
 
+fn default_version() -> u32 {
+    1
+}
+
 fn default_port() -> u16 {
     DEFAULT_UPSTREAM_PORT
 }
@@ -131,6 +143,12 @@ pub fn load_accounts_file(path: &Path) -> Result<Vec<AccountConfig>> {
     let file: AccountsFile = toml::from_str(&contents).map_err(|error| {
         Error::Config(format!("parse accounts file {}: {error}", path.display()))
     })?;
+    if file.version != 1 {
+        return Err(Error::Config(format!(
+            "unsupported accounts file version {}; expected 1",
+            file.version
+        )));
+    }
     if file.accounts.is_empty() {
         return Err(Error::Config(
             "accounts file must define at least one account".to_string(),
@@ -142,6 +160,8 @@ pub fn load_accounts_file(path: &Path) -> Result<Vec<AccountConfig>> {
 
 pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
     Ok(AccountConfig {
+        uuid: entry.uuid,
+        lifecycle: entry.lifecycle.as_deref().unwrap_or("active").parse()?,
         name: entry.name,
         upstream: UpstreamConfig {
             host: entry.host,
@@ -155,6 +175,7 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
         connection_limit: entry.connection_limit,
         backoff: Duration::from_secs(entry.backoff_seconds),
         local_users: entry.local_users,
+        cached_only_serving: entry.cached_only_serving,
         sync_policy: SyncPolicyConfig {
             download_recent_days: entry.sync_policy.download_recent_days,
             download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
@@ -215,6 +236,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use crate::config::AccountLifecycle;
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -409,5 +431,39 @@ local_move_policy = "delete_everything"
         let error = load_accounts_file(&path).unwrap_err();
         fs::remove_file(path).unwrap();
         assert!(error.to_string().contains("invalid local_move_policy"));
+    }
+
+    #[test]
+    fn rejects_unsupported_file_versions_and_keeps_uuid() {
+        let path = temp_file(
+            r#"
+version = 2
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+"#,
+        );
+        let error = load_accounts_file(&path).unwrap_err().to_string();
+        assert!(error.contains("unsupported accounts file version 2"));
+        fs::remove_file(path).ok();
+
+        let path = temp_file(
+            r#"
+version = 1
+[[accounts]]
+uuid = "abc123"
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+lifecycle = "cached_only"
+"#,
+        );
+        let accounts = load_accounts_file(&path).unwrap();
+        assert_eq!(accounts[0].uuid, "abc123");
+        assert_eq!(accounts[0].lifecycle, AccountLifecycle::CachedOnly);
+        fs::remove_file(path).ok();
     }
 }

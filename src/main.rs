@@ -9,9 +9,10 @@ use imapcacheproxy::cli::{
     OutboxCommand, PolicyCommand, ServerCommand, SyncCommand,
 };
 use imapcacheproxy::config::{
-    load_accounts_file, load_config_file, set_mailbox_policy, unset_mailbox_policy,
-    validate_policy_file, Config, MailboxPolicyEdit, PolicyRegistry,
+    load_accounts_file, validate_policy_file, AccountConfig, AccountLifecycle, Config,
+    MailboxPolicyConfig, PolicyRegistry, SecurityMode, UpstreamConfig,
 };
+use imapcacheproxy::control::{self, AccountSpec, ControlRequest, ControlResponse, ControlRuntime};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
@@ -71,6 +72,7 @@ impl UpstreamContentSource for LazyContentSource {
 struct SyncSchedulerRuntime {
     handle: tokio::task::JoinHandle<()>,
     shutdown: tokio::sync::watch::Sender<bool>,
+    scheduler: Arc<SyncScheduler>,
 }
 
 impl SyncSchedulerRuntime {
@@ -120,7 +122,6 @@ async fn start_sync_scheduler(
     }
     if enabled == 0 {
         log::info!("no upstream credentials configured; running in cache-only mode");
-        return Ok(None);
     }
     let tls = match TlsConnectorFactory::from_system(None) {
         Ok(tls) => tls,
@@ -130,6 +131,7 @@ async fn start_sync_scheduler(
         }
     };
     let scheduler = Arc::new(scheduler);
+    let runtime_scheduler = Arc::clone(&scheduler);
     let limiter = Arc::new(ConnectionLimiter::new());
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(run_scheduler(
@@ -183,7 +185,11 @@ async fn start_sync_scheduler(
         Duration::from_secs(1),
     ));
     log::info!("synchronization scheduler started for {enabled} account(s)");
-    Ok(Some(SyncSchedulerRuntime { handle, shutdown }))
+    Ok(Some(SyncSchedulerRuntime {
+        handle,
+        shutdown,
+        scheduler: runtime_scheduler,
+    }))
 }
 
 fn spawn_policy_reload(
@@ -230,13 +236,8 @@ async fn reload_policies(
     service: &MailboxService,
     global_retention: Option<Duration>,
 ) -> Result<()> {
-    let accounts = if is_config {
-        let config = load_config_file(source)?;
-        config.validate()?;
-        config.accounts
-    } else {
-        load_accounts_file(source)?
-    };
+    let _ = (source, is_config);
+    let accounts = database.account_configs().await?;
     let stored = database.list_accounts().await?;
     let account_ids: Vec<(String, AccountId)> = stored
         .iter()
@@ -304,7 +305,6 @@ fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_
 async fn print_health(
     database_path: PathBuf,
     storage_path: PathBuf,
-    accounts_file: Option<PathBuf>,
     global_retention_days: Option<u64>,
 ) -> Result<()> {
     if let Some(parent) = database_path.parent() {
@@ -344,10 +344,10 @@ async fn print_health(
         .iter()
         .map(|account| (account.name.clone(), account.id))
         .collect();
-    let policy_configs = match accounts_file {
-        Some(path) => load_accounts_file(&path)?,
-        None => Vec::new(),
-    };
+    let policy_configs = database
+        .account_configs()
+        .await
+        .context("failed to load account policies")?;
     let policies = PolicyRegistry::from_account_configs(
         &policy_configs,
         &account_ids,
@@ -518,19 +518,100 @@ async fn open_readonly_database(path: &PathBuf) -> Result<Database> {
     Ok(database)
 }
 
+async fn open_writable_database(path: &PathBuf) -> Result<Database> {
+    let database =
+        Database::connect(&DatabaseConfig::sqlite(path).context("invalid database configuration")?)
+            .await
+            .context("failed to open metadata database")?;
+    database
+        .run_migrations()
+        .await
+        .context("failed to apply database migrations")?;
+    database
+        .health_check()
+        .await
+        .context("metadata database health check failed")?;
+    Ok(database)
+}
+
+async fn control_request(
+    config: &Config,
+    request: &ControlRequest,
+) -> Result<Option<ControlResponse>> {
+    let path = control::default_socket_path(config);
+    control::try_request(&path, request)
+        .await
+        .map_err(Into::into)
+}
+
+fn ensure_control_ok(response: &ControlResponse) -> Result<()> {
+    if response.ok {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "control request failed: {}",
+            response.error.as_deref().unwrap_or("unknown error")
+        )
+    }
+}
+
+async fn server_status(args: &imapcacheproxy::cli::ServerStatusArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let path = control::default_socket_path(&config);
+    match control::request(&path, &ControlRequest::Status).await {
+        Ok(response) => {
+            if !response.ok {
+                anyhow::bail!(
+                    "control request failed: {}",
+                    response.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+            let status = response
+                .status
+                .ok_or_else(|| anyhow::anyhow!("control response omitted status"))?;
+            if args.output.json {
+                println!("{}", serde_json::to_value(&status)?);
+            } else {
+                println!(
+                    "running: yes\npid: {}\nlocal_user: {}\naccounts: {}",
+                    status.pid,
+                    status.local_user,
+                    status.accounts.len()
+                );
+                for account in &status.accounts {
+                    println!(
+                        "  {}\t{}\t{}\t{}",
+                        account.name, account.lifecycle, account.status, account.uuid
+                    );
+                }
+            }
+        }
+        Err(_) => {
+            if args.output.json {
+                println!("{}", serde_json::json!({"running": false}));
+            } else {
+                println!("running: no");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()> {
     let database = open_readonly_database(&args.config.database_path).await?;
-    let accounts = database.list_accounts().await?;
+    let accounts = database.list_account_models().await?;
     if args.output.json {
         let values = accounts
             .iter()
             .map(|account| {
                 serde_json::json!({
-                    "name": account.name,
-                    "status": format!("{:?}", account.status),
+                    "name": account.local_name,
+                    "uuid": account.uuid,
+                    "lifecycle": account.lifecycle,
+                    "status": account.status,
                     "host": account.upstream_host,
                     "port": account.upstream_port,
-                    "security": format!("{:?}", account.tls.mode),
+                    "security": account.tls_mode,
                 })
             })
             .collect::<Vec<_>>();
@@ -538,8 +619,12 @@ async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()>
     } else {
         for account in &accounts {
             println!(
-                "{}\t{:?}\t{}:{}",
-                account.name, account.status, account.upstream_host, account.upstream_port
+                "{}\t{}\t{}\t{}:{}",
+                account.local_name,
+                account.lifecycle,
+                account.status,
+                account.upstream_host,
+                account.upstream_port
             );
         }
     }
@@ -547,45 +632,485 @@ async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()>
     Ok(())
 }
 
-fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
-    let (path, is_config) = args.file.source()?;
-    if !args.yes {
-        anyhow::bail!("policy set writes the configuration file; pass --yes to confirm");
+async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let lifecycle = match args.auth {
+        imapcacheproxy::cli::AuthModeArg::Now => AccountLifecycle::Active,
+        imapcacheproxy::cli::AuthModeArg::Later => AccountLifecycle::PendingAuth,
+    };
+    let spec = AccountSpec {
+        name: args.name.clone(),
+        host: args.host.clone(),
+        port: args.port,
+        security: SecurityMode::from(args.security).as_str().to_string(),
+        username: args.username.clone(),
+        auth_reference: args.auth_reference.clone(),
+        tls_server_name: args.tls_server_name.clone(),
+        allow_plaintext: args.allow_plaintext,
+        connection_limit: args.connection_limit,
+        backoff_seconds: args.backoff_seconds,
+        local_users: args.local_user.clone(),
+        lifecycle: lifecycle.as_str().to_string(),
+        cached_only_serving: false,
+    };
+    if let Some(response) =
+        control_request(&config, &ControlRequest::AddAccount { account: spec }).await?
+    {
+        ensure_control_ok(&response)?;
+        if let Some(status) = &response.status {
+            if args.output.json {
+                println!("{}", serde_json::to_value(status)?);
+            } else {
+                println!("account {} added via running server", args.name);
+            }
+        }
+        return Ok(());
     }
-    set_mailbox_policy(
-        &path,
-        is_config,
-        &args.account,
-        &args.mailbox,
-        MailboxPolicyEdit {
+    let database = open_writable_database(&config.database_path).await?;
+    let account = AccountConfig {
+        uuid: String::new(),
+        lifecycle,
+        name: args.name.clone(),
+        upstream: UpstreamConfig {
+            host: args.host.clone(),
+            port: args.port,
+            security: args.security.into(),
+            username: args.username.clone(),
+        },
+        auth_reference: args.auth_reference.clone(),
+        tls_server_name: args.tls_server_name.clone(),
+        allow_plaintext: args.allow_plaintext,
+        connection_limit: args.connection_limit,
+        backoff: Duration::from_secs(args.backoff_seconds),
+        local_users: args.local_user.clone(),
+        cached_only_serving: false,
+        sync_policy: Default::default(),
+        local_move_policy: Default::default(),
+        retention: Default::default(),
+        mailbox_policies: Vec::new(),
+        smtp: None,
+    };
+    let stored = database.sync_accounts(&[account]).await?;
+    let row = stored
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("account was not stored"))?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "name": row.local_name,
+                "uuid": row.uuid,
+                "lifecycle": row.lifecycle,
+            })
+        );
+    } else {
+        println!(
+            "account {} added ({}, {})",
+            row.local_name, row.uuid, row.lifecycle
+        );
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn account_show(args: &imapcacheproxy::cli::AccountNameArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let account = database.account_config_by_name(&args.name).await?;
+    let value = serde_json::json!({
+        "name": account.name,
+        "uuid": account.uuid,
+        "lifecycle": account.lifecycle.as_str(),
+        "host": account.upstream.host,
+        "port": account.upstream.port,
+        "security": account.upstream.security.as_str(),
+        "username": account.upstream.username,
+        "auth_reference": account.auth_reference,
+        "local_users": account.local_users,
+        "cached_only_serving": account.cached_only_serving,
+        "connection_limit": account.connection_limit,
+        "backoff_seconds": account.backoff.as_secs(),
+        "local_move_policy": account.local_move_policy.as_str(),
+        "mailboxes": account.mailbox_policies.len(),
+    });
+    if args.output.json {
+        println!("{value}");
+    } else {
+        println!("name: {}", account.name);
+        println!("uuid: {}", account.uuid);
+        println!("lifecycle: {}", account.lifecycle.as_str());
+        println!("host: {}:{}", account.upstream.host, account.upstream.port);
+        println!("username: {}", account.upstream.username);
+        println!("auth_reference: {}", account.auth_reference);
+        println!("local_users: {}", account.local_users.join(","));
+        println!("cached_only_serving: {}", account.cached_only_serving);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn account_set_lifecycle(
+    args: &imapcacheproxy::cli::AccountNameArgs,
+    lifecycle: AccountLifecycle,
+) -> Result<()> {
+    let config = args.config.load()?;
+    if let Some(response) = control_request(
+        &config,
+        &ControlRequest::SetLifecycle {
+            name: args.name.clone(),
+            lifecycle: lifecycle.as_str().to_string(),
+        },
+    )
+    .await?
+    {
+        ensure_control_ok(&response)?;
+        if args.output.json {
+            println!(
+                "{}",
+                serde_json::json!({"name": args.name, "lifecycle": lifecycle.as_str()})
+            );
+        } else {
+            println!("account {} is now {}", args.name, lifecycle.as_str());
+        }
+        return Ok(());
+    }
+    let database = open_writable_database(&config.database_path).await?;
+    database
+        .set_account_lifecycle(&args.name, lifecycle)
+        .await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"name": args.name, "lifecycle": lifecycle.as_str()})
+        );
+    } else {
+        println!("account {} is now {}", args.name, lifecycle.as_str());
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn account_purge(args: &imapcacheproxy::cli::AccountPurgeArgs) -> Result<()> {
+    if !args.yes {
+        anyhow::bail!("account purge deletes cached data; pass --yes to confirm");
+    }
+    let config = args.config.load()?;
+    if let Some(response) = control_request(
+        &config,
+        &ControlRequest::PurgeAccount {
+            name: args.name.clone(),
+        },
+    )
+    .await?
+    {
+        ensure_control_ok(&response)?;
+        println!("account {} purged", args.name);
+        return Ok(());
+    }
+    let database = open_writable_database(&config.database_path).await?;
+    database.purge_account(&args.name).await?;
+    let store = FilesystemMessageStore::open(&config.storage_path)
+        .context("failed to prepare message storage")?;
+    recover_storage(&store, &database)
+        .await
+        .context("failed to remove purged account content")?;
+    println!("account {} purged", args.name);
+    database.close().await?;
+    Ok(())
+}
+
+async fn account_import(args: &imapcacheproxy::cli::AccountImportArgs) -> Result<()> {
+    if !args.yes {
+        anyhow::bail!("account import writes account metadata; pass --yes to confirm");
+    }
+    let config = args.config.load()?;
+    let accounts = load_accounts_file(&args.file)?;
+    let database = open_writable_database(&config.database_path).await?;
+    let stored = database.import_accounts(&accounts).await?;
+    println!("imported {} account(s)", stored.len());
+    database.close().await?;
+    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
+        ensure_control_ok(&response)?;
+    }
+    Ok(())
+}
+
+async fn account_export(args: &imapcacheproxy::cli::AccountExportArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let accounts = database.account_configs().await?;
+    let text = accounts_to_toml(&accounts)?;
+    match &args.file {
+        Some(path) => std::fs::write(path, text)
+            .with_context(|| format!("write account export {}", path.display()))?,
+        None => print!("{text}"),
+    }
+    database.close().await?;
+    Ok(())
+}
+
+fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
+    let mut root = toml::map::Map::new();
+    root.insert("version".to_string(), toml::Value::Integer(1));
+    let mut entries = Vec::new();
+    for account in accounts {
+        let mut entry = toml::map::Map::new();
+        entry.insert(
+            "name".to_string(),
+            toml::Value::String(account.name.clone()),
+        );
+        if !account.uuid.is_empty() {
+            entry.insert(
+                "uuid".to_string(),
+                toml::Value::String(account.uuid.clone()),
+            );
+        }
+        entry.insert(
+            "lifecycle".to_string(),
+            toml::Value::String(account.lifecycle.as_str().to_string()),
+        );
+        entry.insert(
+            "host".to_string(),
+            toml::Value::String(account.upstream.host.clone()),
+        );
+        entry.insert(
+            "port".to_string(),
+            toml::Value::Integer(i64::from(account.upstream.port)),
+        );
+        entry.insert(
+            "security".to_string(),
+            toml::Value::String(account.upstream.security.as_str().to_string()),
+        );
+        entry.insert(
+            "username".to_string(),
+            toml::Value::String(account.upstream.username.clone()),
+        );
+        entry.insert(
+            "auth_reference".to_string(),
+            toml::Value::String(account.auth_reference.clone()),
+        );
+        if let Some(server_name) = &account.tls_server_name {
+            entry.insert(
+                "tls_server_name".to_string(),
+                toml::Value::String(server_name.clone()),
+            );
+        }
+        entry.insert(
+            "allow_plaintext".to_string(),
+            toml::Value::Boolean(account.allow_plaintext),
+        );
+        entry.insert(
+            "connection_limit".to_string(),
+            toml::Value::Integer(i64::from(account.connection_limit)),
+        );
+        entry.insert(
+            "backoff_seconds".to_string(),
+            toml::Value::Integer(account.backoff.as_secs() as i64),
+        );
+        entry.insert(
+            "local_users".to_string(),
+            toml::Value::Array(
+                account
+                    .local_users
+                    .iter()
+                    .map(|user| toml::Value::String(user.clone()))
+                    .collect(),
+            ),
+        );
+        entry.insert(
+            "cached_only_serving".to_string(),
+            toml::Value::Boolean(account.cached_only_serving),
+        );
+        let mut sync_policy = toml::map::Map::new();
+        if let Some(days) = account.sync_policy.download_recent_days {
+            sync_policy.insert(
+                "download_recent_days".to_string(),
+                toml::Value::Integer(days as i64),
+            );
+        }
+        sync_policy.insert(
+            "download_on_demand".to_string(),
+            toml::Value::Boolean(account.sync_policy.download_on_demand),
+        );
+        entry.insert("sync_policy".to_string(), toml::Value::Table(sync_policy));
+        entry.insert(
+            "local_move_policy".to_string(),
+            toml::Value::String(account.local_move_policy.as_str().to_string()),
+        );
+        let mut retention = toml::map::Map::new();
+        if let Some(days) = account.retention.content_retention_days {
+            retention.insert(
+                "content_retention_days".to_string(),
+                toml::Value::Integer(days as i64),
+            );
+        }
+        entry.insert("retention".to_string(), toml::Value::Table(retention));
+        let mailboxes = account
+            .mailbox_policies
+            .iter()
+            .map(|mailbox| {
+                let mut value = toml::map::Map::new();
+                value.insert(
+                    "name".to_string(),
+                    toml::Value::String(mailbox.name.clone()),
+                );
+                if let Some(days) = mailbox.download_recent_days {
+                    value.insert(
+                        "download_recent_days".to_string(),
+                        toml::Value::Integer(days as i64),
+                    );
+                }
+                if let Some(on_demand) = mailbox.download_on_demand {
+                    value.insert(
+                        "download_on_demand".to_string(),
+                        toml::Value::Boolean(on_demand),
+                    );
+                }
+                if let Some(days) = mailbox.content_retention_days {
+                    value.insert(
+                        "content_retention_days".to_string(),
+                        toml::Value::Integer(days as i64),
+                    );
+                }
+                if let Some(limit) = mailbox.storage_limit_bytes {
+                    value.insert(
+                        "storage_limit_bytes".to_string(),
+                        toml::Value::Integer(limit as i64),
+                    );
+                }
+                toml::Value::Table(value)
+            })
+            .collect();
+        entry.insert("mailboxes".to_string(), toml::Value::Array(mailboxes));
+        if let Some(smtp) = &account.smtp {
+            let mut value = toml::map::Map::new();
+            value.insert("host".to_string(), toml::Value::String(smtp.host.clone()));
+            value.insert(
+                "port".to_string(),
+                toml::Value::Integer(i64::from(smtp.port)),
+            );
+            value.insert(
+                "security".to_string(),
+                toml::Value::String(smtp.security.as_str().to_string()),
+            );
+            value.insert(
+                "username".to_string(),
+                toml::Value::String(smtp.username.clone()),
+            );
+            value.insert(
+                "auth_reference".to_string(),
+                toml::Value::String(smtp.auth_reference.clone()),
+            );
+            value.insert("from".to_string(), toml::Value::String(smtp.from.clone()));
+            if let Some(server_name) = &smtp.tls_server_name {
+                value.insert(
+                    "tls_server_name".to_string(),
+                    toml::Value::String(server_name.clone()),
+                );
+            }
+            value.insert(
+                "allow_plaintext".to_string(),
+                toml::Value::Boolean(smtp.allow_plaintext),
+            );
+            value.insert(
+                "max_attempts".to_string(),
+                toml::Value::Integer(i64::from(smtp.max_attempts)),
+            );
+            value.insert(
+                "retry_backoff_seconds".to_string(),
+                toml::Value::Integer(smtp.retry_backoff.as_secs() as i64),
+            );
+            entry.insert("smtp".to_string(), toml::Value::Table(value));
+        }
+        entries.push(toml::Value::Table(entry));
+    }
+    root.insert("accounts".to_string(), toml::Value::Array(entries));
+    toml::to_string(&toml::Value::Table(root)).context("serialize account export")
+}
+
+async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
+    if !args.yes {
+        anyhow::bail!("policy set updates the account record; pass --yes to confirm");
+    }
+    let config = args.config.load()?;
+    let database = open_writable_database(&config.database_path).await?;
+    let mut account = database.account_config_by_name(&args.account).await?;
+    let mailbox_name = normalized_mailbox_name(&args.mailbox);
+    if let Some(mailbox) = account
+        .mailbox_policies
+        .iter_mut()
+        .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
+    {
+        if let Some(days) = args.download_recent_days {
+            mailbox.download_recent_days = Some(days);
+        }
+        if let Some(on_demand) = args.download_on_demand {
+            mailbox.download_on_demand = Some(on_demand);
+        }
+        if let Some(days) = args.content_retention_days {
+            mailbox.content_retention_days = Some(days);
+        }
+        if let Some(limit) = args.storage_limit_bytes {
+            mailbox.storage_limit_bytes = Some(limit);
+        }
+    } else {
+        account.mailbox_policies.push(MailboxPolicyConfig {
+            name: args.mailbox.clone(),
             download_recent_days: args.download_recent_days,
             download_on_demand: args.download_on_demand,
             content_retention_days: args.content_retention_days,
             storage_limit_bytes: args.storage_limit_bytes,
-        },
-    )?;
+        });
+    }
+    database.sync_accounts(&[account]).await?;
     println!(
-        "policy for {} in account {} written to {}",
-        args.mailbox,
-        args.account,
-        path.display()
+        "policy for {} in account {} updated",
+        args.mailbox, args.account
     );
+    database.close().await?;
+    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
+        ensure_control_ok(&response)?;
+    }
     Ok(())
 }
 
-fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()> {
-    let (path, is_config) = args.file.source()?;
+async fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()> {
     if !args.yes {
-        anyhow::bail!("policy unset writes the configuration file; pass --yes to confirm");
+        anyhow::bail!("policy unset updates the account record; pass --yes to confirm");
     }
-    unset_mailbox_policy(&path, is_config, &args.account, &args.mailbox)?;
+    let config = args.config.load()?;
+    let database = open_writable_database(&config.database_path).await?;
+    let mut account = database.account_config_by_name(&args.account).await?;
+    let mailbox_name = normalized_mailbox_name(&args.mailbox);
+    let before = account.mailbox_policies.len();
+    account
+        .mailbox_policies
+        .retain(|mailbox| normalized_mailbox_name(&mailbox.name) != mailbox_name);
+    if account.mailbox_policies.len() == before {
+        anyhow::bail!(
+            "mailbox policy for {} in account {} was not found",
+            args.mailbox,
+            args.account
+        );
+    }
+    database.sync_accounts(&[account]).await?;
     println!(
-        "policy for {} in account {} removed from {}",
-        args.mailbox,
-        args.account,
-        path.display()
+        "policy for {} in account {} removed",
+        args.mailbox, args.account
     );
+    database.close().await?;
+    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
+        ensure_control_ok(&response)?;
+    }
     Ok(())
+}
+
+fn normalized_mailbox_name(name: &str) -> String {
+    if name.eq_ignore_ascii_case("INBOX") {
+        "INBOX".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 fn policy_validate(args: &imapcacheproxy::cli::PolicyValidateArgs) -> Result<()> {
@@ -610,8 +1135,9 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
         .iter()
         .map(|account| (account.name.clone(), account.id))
         .collect();
+    let policy_configs = database.account_configs().await?;
     let policies = PolicyRegistry::from_account_configs(
-        &config.accounts,
+        &policy_configs,
         &account_ids,
         config.retention.content_retention,
     )?;
@@ -811,7 +1337,6 @@ async fn main() -> Result<()> {
                 return print_health(
                     cli.legacy.config.database_path.clone(),
                     cli.legacy.config.storage_path.clone(),
-                    cli.legacy.config.accounts_file.clone(),
                     cli.legacy.config.content_retention_days,
                 )
                 .await;
@@ -821,12 +1346,12 @@ async fn main() -> Result<()> {
         }
         Some(Command::Server { command }) => match command {
             ServerCommand::Run(args) => run_server(args.load()?, RunMode::Full).await,
+            ServerCommand::Status(args) => server_status(&args).await,
             ServerCommand::Health(args) => {
                 init_logging(&args.config.log_level);
                 print_health(
                     args.config.database_path.clone(),
                     args.config.storage_path.clone(),
-                    args.config.accounts_file.clone(),
                     args.config.content_retention_days,
                 )
                 .await
@@ -838,12 +1363,26 @@ async fn main() -> Result<()> {
             ConfigCommand::Validate(args) => check_config(&args),
         },
         Some(Command::Account { command }) => match command {
+            AccountCommand::Add(args) => account_add(&args).await,
             AccountCommand::List(args) => account_list(&args).await,
+            AccountCommand::Show(args) => account_show(&args).await,
+            AccountCommand::Disable(args) => {
+                account_set_lifecycle(&args, AccountLifecycle::Disabled).await
+            }
+            AccountCommand::Enable(args) => {
+                account_set_lifecycle(&args, AccountLifecycle::Active).await
+            }
+            AccountCommand::Remove(args) => {
+                account_set_lifecycle(&args, AccountLifecycle::CachedOnly).await
+            }
+            AccountCommand::Purge(args) => account_purge(&args).await,
+            AccountCommand::Import(args) => account_import(&args).await,
+            AccountCommand::Export(args) => account_export(&args).await,
         },
         Some(Command::Policy { command }) => match command {
             PolicyCommand::Show(args) => policy_show(&args).await,
-            PolicyCommand::Set(args) => policy_set(&args),
-            PolicyCommand::Unset(args) => policy_unset(&args),
+            PolicyCommand::Set(args) => policy_set(&args).await,
+            PolicyCommand::Unset(args) => policy_unset(&args).await,
             PolicyCommand::Validate(args) => policy_validate(&args),
         },
         Some(Command::Sync { command }) => match command {
@@ -895,10 +1434,28 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .context("metadata database health check failed")?;
     imapcacheproxy::database::restrict_sqlite_file_permissions(&config.database_path)
         .context("failed to restrict metadata database permissions")?;
-    let accounts = database
-        .sync_accounts(&config.accounts)
+    let mut account_configs = database
+        .account_configs()
         .await
-        .context("failed to persist upstream accounts")?;
+        .context("failed to load account definitions")?;
+    if account_configs.is_empty() && !config.accounts.is_empty() {
+        log::warn!(
+            "importing {} account(s) from legacy configuration; use `account import` instead",
+            config.accounts.len()
+        );
+        database
+            .sync_accounts(&config.accounts)
+            .await
+            .context("failed to import legacy account definitions")?;
+        account_configs = database
+            .account_configs()
+            .await
+            .context("failed to load imported account definitions")?;
+    }
+    let accounts = database
+        .list_account_models()
+        .await
+        .context("failed to load stored accounts")?;
     let account_ids: Vec<(String, AccountId)> = accounts
         .iter()
         .map(|account| {
@@ -910,7 +1467,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .collect();
     let policies = Arc::new(RwLock::new(
         PolicyRegistry::from_account_configs(
-            &config.accounts,
+            &account_configs,
             &account_ids,
             config.retention.content_retention,
         )
@@ -1020,7 +1577,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         match TlsConnectorFactory::from_system(None) {
             Ok(tls) => {
                 let mut outbox_accounts = Vec::new();
-                for configured in &config.accounts {
+                for configured in &account_configs {
                     let Some(smtp) = configured.smtp.clone() else {
                         continue;
                     };
@@ -1171,17 +1728,23 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .ok()
         .filter(|user| !user.trim().is_empty())
         .or_else(|| {
-            config
-                .accounts
+            account_configs
                 .iter()
                 .flat_map(|account| account.local_users.iter())
                 .next()
                 .cloned()
         })
         .unwrap_or_else(|| "local".to_string());
-    let allowed_ids = config
-        .accounts_for_local_user(&local_user)
-        .into_iter()
+    let allowed_ids = account_configs
+        .iter()
+        .filter(|configured| {
+            matches!(configured.lifecycle, AccountLifecycle::Active)
+                && (configured.local_users.is_empty()
+                    || configured
+                        .local_users
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(&local_user)))
+        })
         .filter_map(|configured| {
             accounts
                 .iter()
@@ -1189,13 +1752,39 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 .map(|stored| AccountId::new(stored.id as u64))
         })
         .collect::<Vec<_>>();
-    if allowed_ids.is_empty() {
-        anyhow::bail!("local user {local_user} is not allowed to access any configured account");
-    }
     let auth = Arc::new(
         EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
             .context("local IMAP authentication configuration")?,
     );
+    let _control_task = if mode == RunMode::Full {
+        let control_runtime = Arc::new(ControlRuntime::new(
+            Arc::clone(&database),
+            Arc::clone(&store),
+            Arc::clone(&auth),
+            sync_scheduler
+                .as_ref()
+                .map(|runtime| Arc::clone(&runtime.scheduler)),
+            Arc::clone(&policies),
+            local_user.clone(),
+            config.retention.content_retention,
+        ));
+        let control_socket = control::default_socket_path(&config);
+        let listener = control::bind(&control_socket).with_context(|| {
+            format!(
+                "failed to start control socket {}",
+                control_socket.display()
+            )
+        })?;
+        let task = tokio::spawn(control::serve_listener(listener, control_runtime));
+        println!(
+            "imapcacheproxy: control socket ready at {}",
+            control_socket.display()
+        );
+        log::info!("control socket: {}", control_socket.display());
+        Some(task)
+    } else {
+        None
+    };
     let server = bind(
         ServerConfig {
             local_addr: config.local_addr,

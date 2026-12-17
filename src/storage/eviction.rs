@@ -246,6 +246,7 @@ mod tests {
         last_access_at: Option<i64>,
     ) -> message::Model {
         let account = account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set(format!("work-{uid}")),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),
@@ -366,6 +367,7 @@ mod tests {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let account = account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set("work".to_string()),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),
@@ -444,6 +446,7 @@ mod tests {
 
     async fn policy_test_account(database: &Database) -> account::Model {
         account::ActiveModel {
+            uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
             local_name: Set("work".to_string()),
             upstream_host: Set("imap.example.com".to_string()),
             upstream_port: Set(993),

@@ -39,6 +39,7 @@ async fn migrated(dir: &TestDir) -> Database {
 
 fn account_active(local_name: &str) -> account::ActiveModel {
     account::ActiveModel {
+        uuid: Set(uuid::Uuid::new_v4().simple().to_string()),
         local_name: Set(local_name.to_string()),
         upstream_host: Set("imap.example.com".to_string()),
         upstream_port: Set(993),

@@ -7,10 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::config::{
-    load_accounts_file, load_config_file, AccountConfig, Config, RetentionConfig, SecurityMode,
-    SyncPolicyConfig, SyncToken, UpstreamConfig,
-};
+use crate::config::{load_config_file, Config, RetentionConfig, SecurityMode, SyncToken};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SecurityModeArg {
@@ -32,57 +29,9 @@ impl From<SecurityModeArg> for SecurityMode {
 /// Configuration shared by server, health, and read-only commands.
 #[derive(Args, Debug, Clone)]
 pub struct ConfigArgs {
-    /// TOML file defining the complete application configuration.
+    /// TOML file defining server settings. Account definitions are managed by `account`.
     #[arg(long)]
     pub config_file: Option<PathBuf>,
-
-    /// TOML file defining multiple upstream accounts.
-    #[arg(long)]
-    pub accounts_file: Option<PathBuf>,
-
-    /// Stable local name for the single CLI-configured account.
-    #[arg(long, default_value = "default")]
-    pub account_name: String,
-
-    /// Upstream IMAP host.
-    #[arg(long)]
-    pub upstream_host: Option<String>,
-
-    /// Upstream IMAP port.
-    #[arg(long, default_value_t = 993)]
-    pub upstream_port: u16,
-
-    /// Upstream transport security.
-    #[arg(long, value_enum, default_value_t = SecurityModeArg::Tls)]
-    pub security: SecurityModeArg,
-
-    /// Upstream IMAP username.
-    #[arg(long)]
-    pub username: Option<String>,
-
-    /// Opaque credential reference for the single CLI-configured account.
-    #[arg(long, default_value = "default-credentials")]
-    pub auth_reference: String,
-
-    /// TLS server name override for the single CLI-configured account.
-    #[arg(long)]
-    pub tls_server_name: Option<String>,
-
-    /// Allow plaintext upstream security for the single CLI-configured account.
-    #[arg(long)]
-    pub allow_plaintext: bool,
-
-    /// Maximum upstream connections for the single CLI-configured account.
-    #[arg(long, default_value_t = 1)]
-    pub connection_limit: u16,
-
-    /// Backoff in seconds after upstream failures for the single CLI-configured account.
-    #[arg(long, default_value_t = 30)]
-    pub backoff_seconds: u64,
-
-    /// Local user allowed to access the single CLI-configured account.
-    #[arg(long = "local-user")]
-    pub local_user: Vec<String>,
 
     /// Path to the metadata database.
     #[arg(long, default_value = "data/imapcacheproxy.db")]
@@ -91,6 +40,11 @@ pub struct ConfigArgs {
     /// Directory for stored message content.
     #[arg(long, default_value = "data/messages")]
     pub storage_path: PathBuf,
+
+    /// Unix-domain control socket path. Defaults to the XDG runtime directory,
+    /// then to the database directory.
+    #[arg(long)]
+    pub control_socket: Option<PathBuf>,
 
     /// Evict complete message content older than this many days.
     #[arg(long)]
@@ -103,6 +57,41 @@ pub struct ConfigArgs {
     /// Default logging filter when RUST_LOG is not set.
     #[arg(long, default_value = "info")]
     pub log_level: String,
+}
+
+/// Database and server settings used by commands that do not need global retention flags.
+#[derive(Args, Debug, Clone)]
+pub struct PolicyDatabaseArgs {
+    /// TOML file defining server settings.
+    #[arg(long)]
+    pub config_file: Option<PathBuf>,
+    /// Path to the metadata database.
+    #[arg(long, default_value = "data/imapcacheproxy.db")]
+    pub database_path: PathBuf,
+    /// Directory for stored message content.
+    #[arg(long, default_value = "data/messages")]
+    pub storage_path: PathBuf,
+    /// Unix-domain control socket path.
+    #[arg(long)]
+    pub control_socket: Option<PathBuf>,
+    /// Default logging filter when RUST_LOG is not set.
+    #[arg(long, default_value = "info")]
+    pub log_level: String,
+}
+
+impl PolicyDatabaseArgs {
+    pub fn load(&self) -> Result<Config> {
+        ConfigArgs {
+            config_file: self.config_file.clone(),
+            database_path: self.database_path.clone(),
+            storage_path: self.storage_path.clone(),
+            control_socket: self.control_socket.clone(),
+            content_retention_days: None,
+            storage_limit_bytes: None,
+            log_level: self.log_level.clone(),
+        }
+        .load()
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -167,10 +156,109 @@ pub struct HealthArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+pub struct ServerStatusArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
 pub struct OutputArgs {
     /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuthModeArg {
+    Now,
+    Later,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountAddArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Stable local account name.
+    pub name: String,
+    /// Upstream IMAP host.
+    #[arg(long)]
+    pub host: String,
+    /// Upstream IMAP port.
+    #[arg(long, default_value_t = 993)]
+    pub port: u16,
+    /// Upstream transport security.
+    #[arg(long, value_enum, default_value_t = SecurityModeArg::Tls)]
+    pub security: SecurityModeArg,
+    /// Upstream IMAP username.
+    #[arg(long)]
+    pub username: String,
+    /// Opaque credential reference. Secrets are never stored here.
+    #[arg(long, default_value = "default-credentials")]
+    pub auth_reference: String,
+    /// TLS server name override.
+    #[arg(long)]
+    pub tls_server_name: Option<String>,
+    /// Allow plaintext upstream security.
+    #[arg(long)]
+    pub allow_plaintext: bool,
+    /// Maximum upstream connections.
+    #[arg(long, default_value_t = 1)]
+    pub connection_limit: u16,
+    /// Backoff in seconds after upstream failures.
+    #[arg(long, default_value_t = 30)]
+    pub backoff_seconds: u64,
+    /// Local user allowed to access this account.
+    #[arg(long = "local-user")]
+    pub local_user: Vec<String>,
+    /// Authenticate now or defer until `auth start`.
+    #[arg(long, value_enum, default_value_t = AuthModeArg::Later)]
+    pub auth: AuthModeArg,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountNameArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountPurgeArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
+    /// Confirm permanent deletion.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountImportArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// TOML file containing account metadata.
+    #[arg(long)]
+    pub file: PathBuf,
+    /// Confirm importing account metadata.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountExportArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Write TOML metadata to this file instead of stdout.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -194,30 +282,22 @@ pub struct PolicyFileArgs {
     /// TOML file defining the complete application configuration.
     #[arg(long)]
     pub config_file: Option<PathBuf>,
-    /// TOML file defining multiple upstream accounts.
-    #[arg(long)]
-    pub accounts_file: Option<PathBuf>,
 }
 
 impl PolicyFileArgs {
     pub fn source(&self) -> Result<(PathBuf, bool)> {
-        match (&self.config_file, &self.accounts_file) {
-            (Some(path), None) => Ok((path.clone(), true)),
-            (None, Some(path)) => Ok((path.clone(), false)),
-            (None, None) => Err(anyhow::anyhow!(
-                "policy editing requires --config-file or --accounts-file"
-            )),
-            (Some(_), Some(_)) => Err(anyhow::anyhow!(
-                "use either --config-file or --accounts-file, not both"
-            )),
-        }
+        let path = self
+            .config_file
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("policy editing requires --config-file"))?;
+        Ok((path, true))
     }
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct PolicySetArgs {
     #[command(flatten)]
-    pub file: PolicyFileArgs,
+    pub config: PolicyDatabaseArgs,
     /// Account name containing the mailbox.
     #[arg(long)]
     pub account: String,
@@ -231,12 +311,12 @@ pub struct PolicySetArgs {
     #[arg(long)]
     pub download_on_demand: Option<bool>,
     /// Age-based content retention in days; 0 disables retention.
-    #[arg(long)]
+    #[arg(long, id = "policy_content_retention_days")]
     pub content_retention_days: Option<u64>,
     /// Complete-content byte limit for the mailbox; 0 disables it.
-    #[arg(long)]
+    #[arg(long, id = "policy_storage_limit_bytes")]
     pub storage_limit_bytes: Option<u64>,
-    /// Confirm writing the configuration file.
+    /// Confirm updating the account record.
     #[arg(long)]
     pub yes: bool,
 }
@@ -244,14 +324,14 @@ pub struct PolicySetArgs {
 #[derive(Args, Debug, Clone)]
 pub struct PolicyUnsetArgs {
     #[command(flatten)]
-    pub file: PolicyFileArgs,
+    pub config: PolicyDatabaseArgs,
     /// Account name containing the mailbox.
     #[arg(long)]
     pub account: String,
     /// Mailbox name whose override is removed.
     #[arg(long)]
     pub mailbox: String,
-    /// Confirm writing the configuration file.
+    /// Confirm updating the account record.
     #[arg(long)]
     pub yes: bool,
 }
@@ -306,6 +386,8 @@ pub struct CacheStatsArgs {
 pub enum ServerCommand {
     /// Start the local IMAP service.
     Run(ServerArgs),
+    /// Report daemon liveness through the control socket.
+    Status(ServerStatusArgs),
     /// Print a health report and exit.
     Health(HealthArgs),
     /// Validate configuration without opening listeners.
@@ -322,8 +404,24 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum AccountCommand {
-    /// List configured accounts.
+    /// Add an account definition.
+    Add(AccountAddArgs),
+    /// List stored accounts.
     List(AccountListArgs),
+    /// Show one account.
+    Show(AccountNameArgs),
+    /// Disable an account without deleting its cache.
+    Disable(AccountNameArgs),
+    /// Enable a retained account.
+    Enable(AccountNameArgs),
+    /// Retain an account as cached-only.
+    Remove(AccountNameArgs),
+    /// Permanently delete an account and its cache.
+    Purge(AccountPurgeArgs),
+    /// Import account metadata from TOML.
+    Import(AccountImportArgs),
+    /// Export account metadata to TOML.
+    Export(AccountExportArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -430,42 +528,15 @@ pub struct Cli {
 
 impl ConfigArgs {
     pub fn into_config(&self) -> Result<Config> {
-        let accounts = if let Some(path) = &self.accounts_file {
-            load_accounts_file(path)?
-        } else {
-            let host = self.upstream_host.clone().ok_or_else(|| {
-                anyhow::anyhow!("--upstream-host is required when --accounts-file is not used")
-            })?;
-            let username = self.username.clone().ok_or_else(|| {
-                anyhow::anyhow!("--username is required when --accounts-file is not used")
-            })?;
-            vec![AccountConfig {
-                name: self.account_name.clone(),
-                upstream: UpstreamConfig {
-                    host,
-                    port: self.upstream_port,
-                    security: self.security.into(),
-                    username,
-                },
-                auth_reference: self.auth_reference.clone(),
-                tls_server_name: self.tls_server_name.clone(),
-                allow_plaintext: self.allow_plaintext,
-                connection_limit: self.connection_limit,
-                backoff: Duration::from_secs(self.backoff_seconds),
-                local_users: self.local_user.clone(),
-                sync_policy: SyncPolicyConfig::default(),
-                ..AccountConfig::default()
-            }]
-        };
-
         Ok(Config {
             local_addr: "127.0.0.1:1143".parse()?,
             allow_external_listener: false,
             local_tls_cert: None,
             local_tls_key: None,
-            accounts,
+            accounts: Vec::new(),
             database_path: self.database_path.clone(),
             storage_path: self.storage_path.clone(),
+            control_socket: self.control_socket.clone(),
             retention: RetentionConfig {
                 content_retention: self
                     .content_retention_days
@@ -477,7 +548,7 @@ impl ConfigArgs {
             max_concurrent_fetches: crate::config::DEFAULT_MAX_CONCURRENT_FETCHES,
             polling_interval: Duration::from_secs(300),
             full_reconciliation_interval: Duration::from_secs(86_400),
-            reload_source: self.accounts_file.clone(),
+            reload_source: None,
             reload_source_is_config: false,
             reload_interval: Duration::from_secs(30),
             log_level: self.log_level.clone(),
@@ -564,8 +635,8 @@ mod tests {
             "imapcacheproxy",
             "policy",
             "show",
-            "--accounts-file",
-            "accounts.toml",
+            "--config-file",
+            "config.toml",
             "--json",
         ])
         .unwrap();
@@ -575,8 +646,8 @@ mod tests {
             }) => {
                 assert!(args.output.json);
                 assert_eq!(
-                    args.config.accounts_file.unwrap(),
-                    PathBuf::from("accounts.toml")
+                    args.config.config_file.unwrap(),
+                    PathBuf::from("config.toml")
                 );
             }
             _ => panic!("unexpected command"),
@@ -618,29 +689,41 @@ mod tests {
     }
 
     #[test]
-    fn server_run_keeps_legacy_flags() {
+    fn server_run_accepts_server_flags() {
         let cli = Cli::try_parse_from([
             "imapcacheproxy",
             "server",
             "run",
-            "--upstream-host",
-            "imap.example.test",
-            "--username",
-            "alice",
+            "--database-path",
+            "data/test.db",
+            "--storage-path",
+            "data/test-messages",
         ])
         .unwrap();
         match cli.command {
             Some(Command::Server {
                 command: ServerCommand::Run(args),
             }) => {
+                assert_eq!(args.config.database_path, PathBuf::from("data/test.db"));
                 assert_eq!(
-                    args.config.upstream_host.as_deref(),
-                    Some("imap.example.test")
+                    args.config.storage_path,
+                    PathBuf::from("data/test-messages")
                 );
-                assert_eq!(args.config.username.as_deref(), Some("alice"));
             }
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn rejects_removed_upstream_account_flags() {
+        assert!(Cli::try_parse_from([
+            "imapcacheproxy",
+            "server",
+            "run",
+            "--upstream-host",
+            "imap.example.test",
+        ])
+        .is_err());
     }
     #[test]
     fn parses_policy_set_and_unset() {
@@ -648,8 +731,8 @@ mod tests {
             "imapcacheproxy",
             "policy",
             "set",
-            "--accounts-file",
-            "accounts.toml",
+            "--config-file",
+            "config.toml",
             "--account",
             "work",
             "--mailbox",
@@ -699,5 +782,118 @@ mod tests {
                 command: PolicyCommand::Unset(_)
             })
         ));
+    }
+
+    #[test]
+    fn parses_account_add_and_lifecycle_commands() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "account",
+            "add",
+            "work",
+            "--host",
+            "imap.example.test",
+            "--username",
+            "alice",
+            "--auth",
+            "now",
+            "--local-user",
+            "alice",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Account {
+                command: AccountCommand::Add(args),
+            }) => {
+                assert_eq!(args.name, "work");
+                assert_eq!(args.host, "imap.example.test");
+                assert_eq!(args.username, "alice");
+                assert!(matches!(args.auth, AuthModeArg::Now));
+                assert_eq!(args.local_user, vec!["alice".to_string()]);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from(["imapcacheproxy", "account", "disable", "work"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Account {
+                command: AccountCommand::Disable(_)
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_account_import_export_and_purge() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "account",
+            "import",
+            "--file",
+            "accounts.toml",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Account {
+                command: AccountCommand::Import(args),
+            }) => {
+                assert_eq!(args.file, PathBuf::from("accounts.toml"));
+                assert!(args.yes);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "account",
+            "export",
+            "--file",
+            "export.toml",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Account {
+                command: AccountCommand::Export(args),
+            }) => assert_eq!(args.file, Some(PathBuf::from("export.toml"))),
+            _ => panic!("unexpected command"),
+        }
+
+        let cli =
+            Cli::try_parse_from(["imapcacheproxy", "account", "purge", "work", "--yes"]).unwrap();
+        match cli.command {
+            Some(Command::Account {
+                command: AccountCommand::Purge(args),
+            }) => {
+                assert_eq!(args.name, "work");
+                assert!(args.yes);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn parses_server_status() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "server",
+            "status",
+            "--control-socket",
+            "control.sock",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Server {
+                command: ServerCommand::Status(args),
+            }) => {
+                assert_eq!(
+                    args.config.control_socket,
+                    Some(PathBuf::from("control.sock"))
+                );
+                assert!(args.output.json);
+            }
+            _ => panic!("unexpected command"),
+        }
     }
 }

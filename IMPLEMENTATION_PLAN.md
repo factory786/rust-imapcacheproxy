@@ -1417,7 +1417,26 @@ a local Unix-domain control socket applies account changes without restart.
 
 **Dependencies:** G114 command tree; existing database and server lifecycle.
 
-**Status:** ⬜ Not started.
+**Status:** ✅ Complete. Account records are database-authoritative, the
+`account` command group manages lifecycle and versioned metadata-only TOML, and
+the server starts with zero accounts. Full server mode exposes the Unix-domain
+control socket, and account mutations reload authorization, policies, and
+scheduler jobs without restart.
+
+**Implementation evidence:** `src/control.rs` provides the JSON control server,
+peer-UID check, `0600` socket mode, status response, and runtime reload.
+`src/database/migrations/m20261218_000009_add_account_lifecycle.rs` adds and
+backfills account lifecycle columns. `src/database/accounts.rs` implements
+database-authoritative matching and import reattachment. `src/cli.rs` and
+`src/main.rs` implement the account commands and `server status`.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 294 library tests; 1 control-plane integration test, 4 codec tests,
+18 IMAP integration tests, 3 RPC adapter tests, and 3 sync adapter tests; 1
+ignored real-client test.
+
+**Commit:** `07a629a`.
 
 ## Milestone 23 — Cached-Only Account Access
 
