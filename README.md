@@ -124,11 +124,57 @@ authentication requires a password supplied through the environment:
 ```sh
 export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
 export IMAPCACHEPROXY_LOCAL_USER='alice'   # optional; defaults to the first configured local user
-cargo run -- --accounts-file accounts.toml
+cargo run -- server run --accounts-file accounts.toml
 ```
 
-The listener binds to `127.0.0.1:1143` by default. Connect a client to that
-address with username `alice` and the configured local password.
+The bare invocation and the existing flags remain accepted as a compatibility
+alias for `server run`. The listener binds to `127.0.0.1:1143` by default.
+Connect a client to that address with username `alice` and the configured local
+password.
+
+### Command tree
+
+```text
+imapcacheproxy
+├── server
+│   ├── run
+│   ├── health
+│   └── check-config
+├── config
+│   ├── show
+│   └── validate
+├── account
+│   └── list
+├── policy
+│   └── show
+├── sync
+│   └── status
+├── outbox
+│   ├── list
+│   └── show
+├── cache
+│   └── stats
+└── internal
+    ├── sync
+    └── rpc
+```
+
+Examples:
+
+```sh
+cargo run -- server check-config --accounts-file accounts.toml
+cargo run -- server health --accounts-file accounts.toml
+cargo run -- config show --accounts-file accounts.toml
+cargo run -- account list --accounts-file accounts.toml --json
+cargo run -- policy show --accounts-file accounts.toml --json
+cargo run -- sync status --accounts-file accounts.toml --json
+cargo run -- outbox list --accounts-file accounts.toml --json
+cargo run -- cache stats --accounts-file accounts.toml --json
+```
+
+`--health` remains a compatibility alias for `server health`. Read-only
+commands do not open listeners. `internal sync` and `internal rpc` start the
+service with only the selected internal listener.
 
 The default suite includes protocol integration tests that start a local server
 with a temporary database and cached message:
@@ -144,8 +190,9 @@ runs Mutt, Alpine, and GNU Emacs Gnus against a temporary local server:
 cargo test --test real_clients -- --ignored --nocapture
 ```
 
-The CLI flags below configure one upstream account. To configure multiple
-accounts, pass a TOML file with an `[[accounts]]` array via `--accounts-file`.
+The `server run` flags below configure one upstream account. To configure
+multiple accounts, pass a TOML file with an `[[accounts]]` array via
+`--accounts-file`.
 
 ```sh
 cargo run -- \

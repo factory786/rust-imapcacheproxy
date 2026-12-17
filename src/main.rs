@@ -1,14 +1,14 @@
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
-use imapcacheproxy::config::{
-    load_accounts_file, load_config_file, AccountConfig, Config, PolicyRegistry, RetentionConfig,
-    SecurityMode, SyncPolicyConfig, SyncToken, UpstreamConfig,
+use clap::Parser;
+use imapcacheproxy::cli::{
+    AccountCommand, CacheCommand, Command, ConfigCommand, HealthArgs, InternalCommand,
+    OutboxCommand, PolicyCommand, ServerCommand, SyncCommand,
 };
+use imapcacheproxy::config::{load_accounts_file, Config, PolicyRegistry};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
@@ -29,227 +29,6 @@ use imapcacheproxy::upstream::{
     EnvironmentCredentialProvider, ImapUpstream, TlsConnectorFactory, UpstreamConnectionConfig,
     DEFAULT_CONNECTION_TIMEOUT,
 };
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum SecurityModeArg {
-    Tls,
-    StartTls,
-    Plaintext,
-}
-
-impl From<SecurityModeArg> for SecurityMode {
-    fn from(value: SecurityModeArg) -> Self {
-        match value {
-            SecurityModeArg::Tls => SecurityMode::Tls,
-            SecurityModeArg::StartTls => SecurityMode::StartTls,
-            SecurityModeArg::Plaintext => SecurityMode::Plaintext,
-        }
-    }
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    author,
-    version,
-    about = "Persistent, synchronization-based local IMAP mailbox cache"
-)]
-struct Cli {
-    /// Address for the local IMAP listener.
-    #[arg(long, default_value = "127.0.0.1:1143")]
-    local_addr: SocketAddr,
-
-    /// Allow binding the local listener to a non-loopback address.
-    #[arg(long)]
-    allow_external_listener: bool,
-
-    /// Largest FETCH section that may be buffered in memory.
-    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_MAX_FETCH_BYTES)]
-    max_fetch_bytes: u64,
-
-    /// Maximum concurrent FETCH commands across client sessions.
-    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_MAX_CONCURRENT_FETCHES)]
-    max_concurrent_fetches: usize,
-
-    /// Interval between background synchronization polls, in seconds.
-    #[arg(long, default_value_t = 300)]
-    polling_interval_seconds: u64,
-
-    /// Interval between full reconciliation passes, in seconds.
-    #[arg(long, default_value_t = 86_400)]
-    full_reconciliation_interval_seconds: u64,
-
-    /// Default logging filter when RUST_LOG is not set.
-    #[arg(long, default_value = "info")]
-    log_level: String,
-
-    /// TOML file defining the complete application configuration.
-    #[arg(long)]
-    config_file: Option<PathBuf>,
-
-    /// TOML file defining multiple upstream accounts.
-    #[arg(long)]
-    accounts_file: Option<PathBuf>,
-
-    /// Stable local name for the single CLI-configured account.
-    #[arg(long, default_value = "default")]
-    account_name: String,
-
-    /// Upstream IMAP host.
-    #[arg(long)]
-    upstream_host: Option<String>,
-
-    /// Upstream IMAP port.
-    #[arg(long, default_value_t = 993)]
-    upstream_port: u16,
-
-    /// Upstream transport security.
-    #[arg(long, value_enum, default_value_t = SecurityModeArg::Tls)]
-    security: SecurityModeArg,
-
-    /// Upstream IMAP username.
-    #[arg(long)]
-    username: Option<String>,
-
-    /// Opaque credential reference for the single CLI-configured account.
-    #[arg(long, default_value = "default-credentials")]
-    auth_reference: String,
-
-    /// TLS server name override for the single CLI-configured account.
-    #[arg(long)]
-    tls_server_name: Option<String>,
-
-    /// Allow plaintext upstream security for the single CLI-configured account.
-    #[arg(long)]
-    allow_plaintext: bool,
-
-    /// Maximum upstream connections for the single CLI-configured account.
-    #[arg(long, default_value_t = 1)]
-    connection_limit: u16,
-
-    /// Backoff in seconds after upstream failures for the single CLI-configured account.
-    #[arg(long, default_value_t = 30)]
-    backoff_seconds: u64,
-
-    /// Local user allowed to access the single CLI-configured account.
-    #[arg(long = "local-user")]
-    local_user: Vec<String>,
-
-    /// Path to the metadata database.
-    #[arg(long, default_value = "data/imapcacheproxy.db")]
-    database_path: PathBuf,
-
-    /// Directory for stored message content.
-    #[arg(long, default_value = "data/messages")]
-    storage_path: PathBuf,
-
-    /// Evict complete message content older than this many days.
-    #[arg(long)]
-    content_retention_days: Option<u64>,
-
-    /// Evict oldest complete content when storage exceeds this many bytes.
-    #[arg(long)]
-    storage_limit_bytes: Option<u64>,
-
-    /// Dedicated internal synchronization listener. Disabled by default.
-    #[arg(long)]
-    sync_listen: Option<SocketAddr>,
-
-    /// Token for the internal synchronization listener. Falls back to
-    /// IMAPCACHEPROXY_SYNC_TOKEN.
-    #[arg(long)]
-    sync_token: Option<String>,
-
-    /// Largest literal accepted by the internal synchronization listener.
-    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_SYNC_MAX_LITERAL_BYTES)]
-    sync_max_literal_bytes: u64,
-
-    /// Unix-domain socket for the internal RPC adapter. Disabled by default.
-    #[arg(long)]
-    rpc_socket: Option<PathBuf>,
-
-    /// Token for the internal RPC adapter. Falls back to IMAPCACHEPROXY_RPC_TOKEN.
-    #[arg(long)]
-    rpc_token: Option<String>,
-
-    /// Largest frame accepted by the internal RPC adapter.
-    #[arg(long, default_value_t = imapcacheproxy::config::DEFAULT_RPC_MAX_FRAME_BYTES)]
-    rpc_max_frame_bytes: u64,
-
-    /// Print a health report for the database and storage, then exit.
-    #[arg(long)]
-    health: bool,
-}
-
-impl Cli {
-    fn into_config(self) -> Result<Config> {
-        let accounts = if let Some(path) = &self.accounts_file {
-            load_accounts_file(path)?
-        } else {
-            let host = self.upstream_host.ok_or_else(|| {
-                anyhow::anyhow!("--upstream-host is required when --accounts-file is not used")
-            })?;
-            let username = self.username.ok_or_else(|| {
-                anyhow::anyhow!("--username is required when --accounts-file is not used")
-            })?;
-            vec![AccountConfig {
-                name: self.account_name,
-                upstream: UpstreamConfig {
-                    host,
-                    port: self.upstream_port,
-                    security: self.security.into(),
-                    username,
-                },
-                auth_reference: self.auth_reference,
-                tls_server_name: self.tls_server_name,
-                allow_plaintext: self.allow_plaintext,
-                connection_limit: self.connection_limit,
-                backoff: Duration::from_secs(self.backoff_seconds),
-                local_users: self.local_user,
-                sync_policy: SyncPolicyConfig::default(),
-                ..AccountConfig::default()
-            }]
-        };
-
-        let sync_token = self
-            .sync_token
-            .or_else(|| std::env::var("IMAPCACHEPROXY_SYNC_TOKEN").ok())
-            .map(SyncToken::new)
-            .transpose()?;
-        let rpc_token = self
-            .rpc_token
-            .or_else(|| std::env::var("IMAPCACHEPROXY_RPC_TOKEN").ok())
-            .map(SyncToken::new)
-            .transpose()?;
-
-        Ok(Config {
-            local_addr: self.local_addr,
-            allow_external_listener: self.allow_external_listener,
-            accounts,
-            database_path: self.database_path,
-            storage_path: self.storage_path,
-            retention: RetentionConfig {
-                content_retention: self
-                    .content_retention_days
-                    .filter(|days| *days > 0)
-                    .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
-                storage_limit_bytes: self.storage_limit_bytes,
-            },
-            max_fetch_bytes: self.max_fetch_bytes,
-            max_concurrent_fetches: self.max_concurrent_fetches,
-            polling_interval: Duration::from_secs(self.polling_interval_seconds),
-            full_reconciliation_interval: Duration::from_secs(
-                self.full_reconciliation_interval_seconds,
-            ),
-            log_level: self.log_level,
-            sync_listen: self.sync_listen,
-            sync_token,
-            sync_max_literal_bytes: self.sync_max_literal_bytes,
-            rpc_socket: self.rpc_socket,
-            rpc_token,
-            rpc_max_frame_bytes: self.rpc_max_frame_bytes,
-        })
-    }
-}
 
 struct LazyContentSource {
     tls: TlsConnectorFactory,
@@ -580,31 +359,382 @@ async fn print_health(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunMode {
+    Full,
+    InternalSync,
+    InternalRpc,
+}
+
+fn init_logging(level: &str) {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
+}
+
+fn config_json(config: &Config) -> serde_json::Value {
+    let accounts = config
+        .accounts
+        .iter()
+        .map(|account| {
+            let smtp = account.smtp.as_ref().map(|smtp| {
+                serde_json::json!({
+                    "host": smtp.host,
+                    "port": smtp.port,
+                    "security": smtp.security.as_str(),
+                    "username": smtp.username,
+                    "from": smtp.from,
+                    "max_attempts": smtp.max_attempts,
+                    "retry_backoff_seconds": smtp.retry_backoff.as_secs(),
+                })
+            });
+            serde_json::json!({
+                "name": account.name,
+                "host": account.upstream.host,
+                "port": account.upstream.port,
+                "security": account.upstream.security.as_str(),
+                "username": account.upstream.username,
+                "auth_reference": account.auth_reference,
+                "tls_server_name": account.tls_server_name,
+                "allow_plaintext": account.allow_plaintext,
+                "connection_limit": account.connection_limit,
+                "backoff_seconds": account.backoff.as_secs(),
+                "local_users": account.local_users,
+                "smtp": smtp,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "local_addr": config.local_addr.to_string(),
+        "allow_external_listener": config.allow_external_listener,
+        "database_path": config.database_path.display().to_string(),
+        "storage_path": config.storage_path.display().to_string(),
+        "accounts": accounts,
+        "retention": {
+            "content_retention_days": config.retention.content_retention.map(|value| value.as_secs() / 86_400),
+            "storage_limit_bytes": config.retention.storage_limit_bytes,
+        },
+        "max_fetch_bytes": config.max_fetch_bytes,
+        "max_concurrent_fetches": config.max_concurrent_fetches,
+        "polling_interval_seconds": config.polling_interval.as_secs(),
+        "full_reconciliation_interval_seconds": config.full_reconciliation_interval.as_secs(),
+        "sync_listen": config.sync_listen.map(|value| value.to_string()),
+        "rpc_socket": config.rpc_socket.as_ref().map(|value| value.display().to_string()),
+    })
+}
+
+fn check_config(args: &HealthArgs) -> Result<()> {
+    args.config.load()?;
+    println!("configuration valid");
+    Ok(())
+}
+
+fn show_config(args: &HealthArgs) -> Result<()> {
+    let config = args.config.load()?;
+    println!("{}", config_json(&config));
+    Ok(())
+}
+
+async fn open_readonly_database(path: &PathBuf) -> Result<Database> {
+    let database =
+        Database::connect(&DatabaseConfig::sqlite(path).context("invalid database configuration")?)
+            .await
+            .context("failed to open metadata database")?;
+    database
+        .health_check()
+        .await
+        .context("metadata database health check failed")?;
+    Ok(database)
+}
+
+async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()> {
+    let database = open_readonly_database(&args.config.database_path).await?;
+    let accounts = database.list_accounts().await?;
+    if args.output.json {
+        let values = accounts
+            .iter()
+            .map(|account| {
+                serde_json::json!({
+                    "name": account.name,
+                    "status": format!("{:?}", account.status),
+                    "host": account.upstream_host,
+                    "port": account.upstream_port,
+                    "security": format!("{:?}", account.tls.mode),
+                })
+            })
+            .collect::<Vec<_>>();
+        println!("{}", serde_json::Value::Array(values));
+    } else {
+        for account in &accounts {
+            println!(
+                "{}\t{:?}\t{}:{}",
+                account.name, account.status, account.upstream_host, account.upstream_port
+            );
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let accounts = database.list_accounts().await?;
+    let account_ids: Vec<(String, AccountId)> = accounts
+        .iter()
+        .map(|account| (account.name.clone(), account.id))
+        .collect();
+    let policies = PolicyRegistry::from_account_configs(
+        &config.accounts,
+        &account_ids,
+        config.retention.content_retention,
+    )?;
+    let values = accounts
+        .iter()
+        .map(|account| {
+            let policy = policies.account_policy(account.id);
+            let mailboxes = policies
+                .configured_mailboxes(account.id)
+                .into_iter()
+                .map(|(name, policy)| {
+                    serde_json::json!({
+                        "name": name,
+                        "policy": policy_json(policy),
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "account": account.name,
+                "policy": policy_json(policy),
+                "mailboxes": mailboxes,
+            })
+        })
+        .collect::<Vec<_>>();
+    if args.output.json {
+        println!("{}", serde_json::Value::Array(values));
+    } else {
+        for value in &values {
+            println!("account {}", value["account"].as_str().unwrap_or_default());
+            println!("  policy {}", value["policy"]);
+            if let Some(mailboxes) = value["mailboxes"].as_array() {
+                for mailbox in mailboxes {
+                    println!(
+                        "  mailbox {} {}",
+                        mailbox["name"].as_str().unwrap_or_default(),
+                        mailbox["policy"]
+                    );
+                }
+            }
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let report = database.health_report().await?;
+    if args.output.json {
+        let accounts = report
+            .accounts
+            .iter()
+            .map(|account| {
+                serde_json::json!({
+                    "name": account.name,
+                    "status": format!("{:?}", account.status),
+                    "last_successful_sync": account.last_successful_sync,
+                    "last_attempted_sync": account.last_attempted_sync,
+                    "last_error": account.last_error,
+                    "pending_downloads": account.pending_downloads,
+                    "pending_operations": account.pending_operations,
+                })
+            })
+            .collect::<Vec<_>>();
+        println!("{}", serde_json::Value::Array(accounts));
+    } else {
+        for account in &report.accounts {
+            println!(
+                "{}\t{:?}\tlast_success={:?}\tpending_downloads={}\tpending_operations={}",
+                account.name,
+                account.status,
+                account.last_successful_sync,
+                account.pending_downloads,
+                account.pending_operations
+            );
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn outbox_list(args: &imapcacheproxy::cli::OutboxListArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let accounts = database.list_accounts().await?;
+    let mut values = Vec::new();
+    for account in &accounts {
+        if args
+            .account
+            .as_ref()
+            .is_some_and(|name| name != &account.name)
+        {
+            continue;
+        }
+        for entry in database.list_outbox(account.id).await? {
+            values.push(serde_json::json!({
+                "account": account.name,
+                "id": entry.id,
+                "message_id": entry.message.get(),
+                "envelope_from": entry.envelope_from,
+                "recipients": entry.recipients.join(","),
+                "status": entry.status,
+                "attempts": entry.attempts,
+                "next_attempt_at": entry.next_attempt_at,
+                "last_error": entry.last_error,
+            }));
+        }
+    }
+    if args.output.json {
+        println!("{}", serde_json::Value::Array(values));
+    } else {
+        for value in &values {
+            println!(
+                "{}\t{}\t{}\t{}",
+                value["account"].as_str().unwrap_or_default(),
+                value["id"],
+                value["status"].as_str().unwrap_or_default(),
+                value["recipients"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn outbox_show(args: &imapcacheproxy::cli::OutboxShowArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let accounts = database.list_accounts().await?;
+    for account in &accounts {
+        for entry in database.list_outbox(account.id).await? {
+            if entry.id != args.id {
+                continue;
+            }
+            let value = serde_json::json!({
+                "account": account.name,
+                "id": entry.id,
+                "message_id": entry.message.get(),
+                "envelope_from": entry.envelope_from,
+                "recipients": entry.recipients.join(","),
+                "status": entry.status,
+                "attempts": entry.attempts,
+                "next_attempt_at": entry.next_attempt_at,
+                "last_error": entry.last_error,
+            });
+            println!("{value}");
+            database.close().await?;
+            return Ok(());
+        }
+    }
+    database.close().await?;
+    anyhow::bail!("outbox message {} not found", args.id)
+}
+
+async fn cache_stats(args: &imapcacheproxy::cli::CacheStatsArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let store = FilesystemMessageStore::open(&config.storage_path)
+        .context("failed to prepare message storage")?;
+    let usage = measure_storage(&store, &database, &database).await?;
+    let value = serde_json::json!({
+        "total_bytes": usage.total_bytes,
+        "complete_messages": usage.complete_messages,
+        "partial_messages": usage.partial_messages,
+        "unavailable_messages": usage.unavailable_messages,
+        "missing_files": usage.missing_files,
+        "orphaned_files": usage.orphaned_files,
+        "growth_bytes": usage.growth_bytes,
+    });
+    if args.output.json {
+        println!("{value}");
+    } else {
+        println!("total_bytes={}", usage.total_bytes);
+        println!("complete_messages={}", usage.complete_messages);
+        println!("partial_messages={}", usage.partial_messages);
+        println!("unavailable_messages={}", usage.unavailable_messages);
+        println!("missing_files={}", usage.missing_files);
+        println!("orphaned_files={}", usage.orphaned_files);
+    }
+    database.close().await?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    if cli.health {
-        env_logger::Builder::from_env(
-            env_logger::Env::default().default_filter_or(cli.log_level.clone()),
-        )
-        .init();
-        return print_health(
-            cli.database_path.clone(),
-            cli.storage_path.clone(),
-            cli.accounts_file.clone(),
-            cli.content_retention_days,
-        )
-        .await;
+    let cli = imapcacheproxy::cli::Cli::parse();
+    match cli.command {
+        None => {
+            if cli.health {
+                init_logging(&cli.legacy.config.log_level);
+                return print_health(
+                    cli.legacy.config.database_path.clone(),
+                    cli.legacy.config.storage_path.clone(),
+                    cli.legacy.config.accounts_file.clone(),
+                    cli.legacy.config.content_retention_days,
+                )
+                .await;
+            }
+            let config = cli.legacy.load()?;
+            run_server(config, RunMode::Full).await
+        }
+        Some(Command::Server { command }) => match command {
+            ServerCommand::Run(args) => run_server(args.load()?, RunMode::Full).await,
+            ServerCommand::Health(args) => {
+                init_logging(&args.config.log_level);
+                print_health(
+                    args.config.database_path.clone(),
+                    args.config.storage_path.clone(),
+                    args.config.accounts_file.clone(),
+                    args.config.content_retention_days,
+                )
+                .await
+            }
+            ServerCommand::CheckConfig(args) => check_config(&args),
+        },
+        Some(Command::Config { command }) => match command {
+            ConfigCommand::Show(args) => show_config(&args),
+            ConfigCommand::Validate(args) => check_config(&args),
+        },
+        Some(Command::Account { command }) => match command {
+            AccountCommand::List(args) => account_list(&args).await,
+        },
+        Some(Command::Policy { command }) => match command {
+            PolicyCommand::Show(args) => policy_show(&args).await,
+        },
+        Some(Command::Sync { command }) => match command {
+            SyncCommand::Status(args) => sync_status(&args).await,
+        },
+        Some(Command::Outbox { command }) => match command {
+            OutboxCommand::List(args) => outbox_list(&args).await,
+            OutboxCommand::Show(args) => outbox_show(&args).await,
+        },
+        Some(Command::Cache { command }) => match command {
+            CacheCommand::Stats(args) => cache_stats(&args).await,
+        },
+        Some(Command::Internal { command }) => match command {
+            InternalCommand::Sync(args) => run_server(args.load()?, RunMode::InternalSync).await,
+            InternalCommand::Rpc(args) => run_server(args.load()?, RunMode::InternalRpc).await,
+        },
     }
-    let config = match cli.config_file.clone() {
-        Some(path) => load_config_file(&path).context("invalid configuration")?,
-        None => cli.into_config().context("invalid configuration")?,
-    };
-    config.validate().context("invalid configuration")?;
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or(config.log_level.clone()),
-    )
-    .init();
+}
+
+async fn run_server(config: Config, mode: RunMode) -> Result<()> {
+    init_logging(&config.log_level);
+    if mode == RunMode::InternalSync && config.sync_listen.is_none() {
+        anyhow::bail!("internal sync requires --sync-listen");
+    }
+    if mode == RunMode::InternalRpc && config.rpc_socket.is_none() {
+        anyhow::bail!("internal rpc requires --rpc-socket");
+    }
 
     if let Some(parent) = config.database_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -732,56 +862,65 @@ async fn main() -> Result<()> {
         Ok(count) => log::info!("outbox recovery: requeued {count} interrupted message(s)"),
         Err(error) => log::warn!("outbox recovery failed: {error}"),
     }
-    let outbox_worker = match TlsConnectorFactory::from_system(None) {
-        Ok(tls) => {
-            let mut outbox_accounts = Vec::new();
-            for configured in &config.accounts {
-                let Some(smtp) = configured.smtp.clone() else {
-                    continue;
-                };
-                let Some((_, account_id)) = account_ids
-                    .iter()
-                    .find(|(name, _)| name == &configured.name)
-                else {
-                    continue;
-                };
-                service
-                    .create_mailbox(&[*account_id], &format!("{}/Outbox", configured.name))
-                    .await
-                    .context("failed to create Outbox mailbox")?;
-                let auth_reference = if smtp.auth_reference.trim().is_empty() {
-                    AuthReference::new(configured.auth_reference.clone())?
+    let outbox_worker = if mode != RunMode::Full {
+        None
+    } else {
+        match TlsConnectorFactory::from_system(None) {
+            Ok(tls) => {
+                let mut outbox_accounts = Vec::new();
+                for configured in &config.accounts {
+                    let Some(smtp) = configured.smtp.clone() else {
+                        continue;
+                    };
+                    let Some((_, account_id)) = account_ids
+                        .iter()
+                        .find(|(name, _)| name == &configured.name)
+                    else {
+                        continue;
+                    };
+                    service
+                        .create_mailbox(&[*account_id], &format!("{}/Outbox", configured.name))
+                        .await
+                        .context("failed to create Outbox mailbox")?;
+                    let auth_reference = if smtp.auth_reference.trim().is_empty() {
+                        AuthReference::new(configured.auth_reference.clone())?
+                    } else {
+                        AuthReference::new(smtp.auth_reference.clone())?
+                    };
+                    outbox_accounts.push(OutboxAccount {
+                        account: *account_id,
+                        smtp,
+                        auth_reference,
+                    });
+                }
+                if outbox_accounts.is_empty() {
+                    None
                 } else {
-                    AuthReference::new(smtp.auth_reference.clone())?
-                };
-                outbox_accounts.push(OutboxAccount {
-                    account: *account_id,
-                    smtp,
-                    auth_reference,
-                });
+                    log::info!(
+                        "outbox worker: {} account(s), polling every 30s",
+                        outbox_accounts.len()
+                    );
+                    Some(start_outbox_worker(
+                        Arc::clone(&service),
+                        outbox_accounts,
+                        Arc::new(EnvironmentCredentialProvider),
+                        tls,
+                        Duration::from_secs(30),
+                    ))
+                }
             }
-            if outbox_accounts.is_empty() {
+            Err(error) => {
+                log::warn!("outbox worker disabled: {error}");
                 None
-            } else {
-                log::info!(
-                    "outbox worker: {} account(s), polling every 30s",
-                    outbox_accounts.len()
-                );
-                Some(start_outbox_worker(
-                    Arc::clone(&service),
-                    outbox_accounts,
-                    Arc::new(EnvironmentCredentialProvider),
-                    tls,
-                    Duration::from_secs(30),
-                ))
             }
-        }
-        Err(error) => {
-            log::warn!("outbox worker disabled: {error}");
-            None
         }
     };
-    let internal_sync_server = if let Some(listen) = config.sync_listen {
+    let sync_listen = match mode {
+        RunMode::Full => config.sync_listen,
+        RunMode::InternalSync => config.sync_listen,
+        RunMode::InternalRpc => None,
+    };
+    let internal_sync_server = if let Some(listen) = sync_listen {
         let token = config
             .sync_token
             .clone()
@@ -809,7 +948,13 @@ async fn main() -> Result<()> {
         log::info!("internal synchronization listener: {}", server.local_addr);
     }
     #[cfg(unix)]
-    let internal_rpc_server = if let Some(socket_path) = config.rpc_socket.clone() {
+    let rpc_socket = match mode {
+        RunMode::Full => config.rpc_socket.clone(),
+        RunMode::InternalSync => None,
+        RunMode::InternalRpc => config.rpc_socket.clone(),
+    };
+    #[cfg(unix)]
+    let internal_rpc_server = if let Some(socket_path) = rpc_socket {
         let token = config
             .rpc_token
             .clone()
@@ -840,6 +985,28 @@ async fn main() -> Result<()> {
     #[cfg(not(unix))]
     if config.rpc_socket.is_some() {
         anyhow::bail!("internal RPC adapter is only supported on Unix");
+    }
+    if mode != RunMode::Full {
+        match mode {
+            RunMode::InternalSync => {
+                let server = internal_sync_server
+                    .ok_or_else(|| anyhow::anyhow!("internal sync listener did not start"))?;
+                server.wait().await?;
+            }
+            RunMode::InternalRpc => {
+                #[cfg(unix)]
+                {
+                    let server = internal_rpc_server
+                        .ok_or_else(|| anyhow::anyhow!("internal RPC listener did not start"))?;
+                    server.wait().await?;
+                }
+                #[cfg(not(unix))]
+                anyhow::bail!("internal RPC adapter is only supported on Unix");
+            }
+            RunMode::Full => {}
+        }
+        database.close().await.context("failed to close database")?;
+        return Ok(());
     }
     let backend = Arc::clone(&service);
     let sync_scheduler = start_sync_scheduler(

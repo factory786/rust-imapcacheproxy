@@ -3287,7 +3287,7 @@ mailbox affects the upstream source.
 - The policy is validated at startup and reported in `--health`.
 - Tests cover each policy and upstream failure.
 
-### G114 — Implement structured CLI subcommands ⬜
+### G114 — Implement structured CLI subcommands ✅
 
 Replace the flat operator interface with a noun-based command tree and nested
 subcommands, so server, policy, configuration, Outbox, cache, and internal
@@ -3311,6 +3311,31 @@ operations have stable entry points.
 - Command parsing, compatibility aliases, help, JSON output, and invalid input
   are covered by tests.
 - `README.md` documents the command tree only after the commands exist.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/cli.rs` defines the command tree, shared configuration arguments,
+  compatibility aliases, and parsing tests.
+- `src/main.rs` dispatches each command to the existing database, storage,
+  policy, and service APIs. Read-only commands do not run migrations.
+- `server run`, `server health`, `server check-config`, `config show`,
+  `config validate`, `account list`, `policy show`, `sync status`,
+  `outbox list`, `outbox show`, `cache stats`, `internal sync`, and
+  `internal rpc` are implemented.
+- Bare invocation and `--health` remain compatibility aliases.
+- `README.md` documents the command tree and examples.
+
+**Tests:**
+- `cli::tests::parses_server_health`
+- `cli::tests::parses_nested_policy_show_with_json`
+- `cli::tests::legacy_health_alias_parses`
+- `cli::tests::parses_outbox_list_for_one_account`
+- `cli::tests::rejects_unknown_subcommand`
+- `cli::tests::server_run_keeps_legacy_flags`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 252 library tests, 4 codec tests, 18 integration tests, 3 RPC adapter
+tests, 3 sync adapter tests, and 1 ignored real-client test.
 
 **Dependencies:** G111 extends the `policy` group; G110 extends `config`; G109
 may extend `server`.
