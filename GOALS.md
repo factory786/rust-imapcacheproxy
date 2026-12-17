@@ -3561,6 +3561,8 @@ add lifecycle management through the `account` command group.
 - The metadata database is authoritative for account identity, lifecycle, local
   access, and non-secret authentication metadata.
 - Account identity uses an immutable UUID; the local name is a mutable alias.
+- Existing account rows receive UUIDs. Matching prefers the local name and then
+  falls back to `(upstream_host, upstream_port, username)`.
 - Re-adding an account reattaches existing cached data instead of duplicating
   it.
 - `account add`, `list`, `show`, `disable`, `enable`, `remove`, `purge`,
@@ -3568,15 +3570,16 @@ add lifecycle management through the `account` command group.
 - `account add` supports `--auth now` and `--auth later`.
 - `account remove` retains the cache as `cached_only`; `account purge` deletes
   data only with explicit confirmation.
-- Account import is idempotent and supports Docker, Kubernetes, and recovery
-  workflows.
-- Account export contains metadata only and never exports secrets, wrapped
-  keys, or ciphertext.
+- Account import/export uses versioned TOML metadata only and is idempotent for
+  Docker, Kubernetes, and recovery workflows.
+- Account export never includes secrets, wrapped keys, or ciphertext.
 - Account and mailbox policy overrides are stored with the account record, not
-  only in a configuration file.
-- Upstream account flags are hidden from top-level help and deprecated.
-- Tests cover lifecycle transitions, UUID reattachment, idempotent import,
-  metadata-only export, and CLI parsing.
+  only in a configuration file. Existing TOML overrides are imported once.
+- Top-level and `server` upstream account flags are removed, along with
+  `--accounts-file`. `account import` is the bulk input.
+- Tests cover lifecycle transitions, UUID migration and reattachment,
+  idempotent TOML import, metadata-only export, policy migration, and CLI
+  parsing.
 
 ### G116 — Add a runtime account control plane and zero-account startup ⬜
 
@@ -3585,7 +3588,11 @@ allow the server to start with no accounts.
 
 **Acceptance criteria:**
 - A local Unix-domain control socket accepts account lifecycle commands.
-- The socket is local-only and rejects unauthorized peers.
+- The socket defaults to `$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling
+  back to the database directory, with mode `0600`, same-user peer checks, and a
+  configurable override.
+- `server status` queries the socket for daemon liveness and account state.
+  `server health` remains a one-shot report that works while stopped.
 - The server starts with zero accounts, exposes the control socket, and reports
   that no account is authenticated.
 - Adding, disabling, enabling, removing, and purging an account updates local
