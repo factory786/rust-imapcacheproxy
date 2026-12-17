@@ -392,7 +392,15 @@ as unavailable until their content is downloaded again.
   provider.
 - Local client authentication uses `IMAPCACHEPROXY_LOCAL_PASSWORD` and maps the
   authenticated user to allowed accounts. The local listener is plaintext and
-  loopback-only by default; local TLS is not implemented yet.
+  loopback-only by default; local TLS is not implemented yet. Do not expose it
+  with `--allow-external-listener` without a trusted TLS terminator or SSH
+  tunnel. A local process or user can otherwise read the local password and
+  message content. See `DESIGN.md` §10.1 and G109.
+- SMTP uses TLS by default. `allow_plaintext = true` sends AUTH credentials and
+  mail in clear text and must be limited to isolated test networks.
+- Outbox messages and envelope metadata are stored unencrypted. Protect the
+  database, message store, and backups with service-account permissions and
+  full-disk encryption where disk theft is in scope.
 - The target design uses independent credentials and TLS settings per upstream
   account; local client access is authorized per account.
 - The internal synchronization listener is disabled by default, binds only to
