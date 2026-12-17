@@ -3621,7 +3621,7 @@ passed.
 startup and imported once for backward compatibility. They are not the
 authoritative runtime source.
 
-**Commit:** pending.
+**Commit:** `07a629a`.
 
 ### G116 — Add a runtime account control plane and zero-account startup ✅
 
@@ -3679,7 +3679,7 @@ passed.
 peer UID checks, not a separate token. The service account and root remain
 trusted.
 
-**Commit:** pending.
+**Commit:** `07a629a`.
 
 ### G117 — Implement cached-only account lifecycle and access ⬜
 

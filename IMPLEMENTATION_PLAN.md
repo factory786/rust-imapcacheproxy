@@ -1436,6 +1436,8 @@ passed: 294 library tests; 1 control-plane integration test, 4 codec tests,
 18 IMAP integration tests, 3 RPC adapter tests, and 3 sync adapter tests; 1
 ignored real-client test.
 
+**Commit:** `07a629a`.
+
 ## Milestone 23 — Cached-Only Account Access
 
 **Goals:** G117.
