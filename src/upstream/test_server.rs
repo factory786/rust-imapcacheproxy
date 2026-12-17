@@ -286,6 +286,24 @@ where
                 }
             }
             write_line(stream, &format!("{tag} OK IDLE completed")).await?;
+        } else if upper.starts_with("APPEND ") {
+            let literal = command
+                .rsplit_once('{')
+                .and_then(|(_, rest)| rest.split_once('}'))
+                .and_then(|(size, _)| size.parse::<usize>().ok())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing literal"))?;
+            write_line(stream, "+ Ready for literal").await?;
+            let mut literal_data = vec![0u8; literal + 2];
+            stream.read_exact(&mut literal_data).await?;
+            let mailbox = selected_mailbox(command, options);
+            write_line(
+                stream,
+                &format!(
+                    "{tag} OK [APPENDUID {} {}] APPEND completed",
+                    mailbox.uidvalidity, mailbox.uidnext
+                ),
+            )
+            .await?;
         } else if upper.starts_with("UID SEARCH ") {
             let uids = searched_uids(&upper, options);
             let list = uids
@@ -403,6 +421,13 @@ fn searched_uids(query: &str, options: &TestServerOptions) -> Vec<u32> {
     }
     if let Some(set) = rest.strip_prefix("UID ") {
         return parse_uid_set(set, &options.uids);
+    }
+    if rest.to_ascii_uppercase().starts_with("HEADER MESSAGE-ID") {
+        return options
+            .mailboxes
+            .first()
+            .map(|mailbox| vec![mailbox.uidnext])
+            .unwrap_or_default();
     }
     options.uids.clone()
 }

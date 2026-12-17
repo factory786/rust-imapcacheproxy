@@ -442,6 +442,40 @@ impl ImapUpstream {
         Ok(())
     }
 
+    /// Append a message and resolve its new UID by Message-ID when possible.
+    pub async fn append_message(
+        &mut self,
+        mailbox: &str,
+        flags: &Flags,
+        content: &[u8],
+        message_id: Option<&str>,
+    ) -> Result<Option<u32>> {
+        let flags = format_flags(flags);
+        let flags = if flags.is_empty() {
+            None
+        } else {
+            Some(flags.as_str())
+        };
+        self.session
+            .append(mailbox, flags, None, content)
+            .await
+            .map_err(map_imap_error)?;
+        let Some(message_id) = message_id else {
+            return Ok(None);
+        };
+        let message_id = message_id.replace(['"', '\\'], "");
+        if message_id.is_empty() {
+            return Ok(None);
+        }
+        let query = format!("HEADER Message-ID \"{message_id}\"");
+        let uids = self
+            .session
+            .uid_search(query)
+            .await
+            .map_err(map_imap_error)?;
+        Ok(uids.into_iter().max())
+    }
+
     /// Copy specific UIDs to another mailbox.
     pub async fn copy_messages(&mut self, uids: &[u32], destination: &str) -> Result<()> {
         if uids.is_empty() {
@@ -763,6 +797,36 @@ mod tests {
         let flags = client.fetch_flags(&[101]).await.unwrap();
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].uid, 101);
+    }
+
+    #[tokio::test]
+    async fn appends_message_and_resolves_uid() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+
+        let uid = client
+            .append_message(
+                "INBOX",
+                &Flags {
+                    seen: true,
+                    ..Flags::default()
+                },
+                b"Subject: appended\r\nMessage-ID: <append@example.com>\r\n\r\nbody\r\n",
+                Some("<append@example.com>"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(uid, Some(TestServerOptions::default().mailboxes[0].uidnext));
     }
 
     #[tokio::test]

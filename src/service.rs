@@ -514,7 +514,7 @@ impl MailboxService {
         })
     }
 
-    /// Append a message to a local-only mailbox.
+    /// Append a message to a local-only mailbox or queue it for an upstream mailbox.
     pub async fn append_local_message(
         &self,
         account_ids: &[AccountId],
@@ -524,14 +524,10 @@ impl MailboxService {
         content: &[u8],
     ) -> Result<Message> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
-        if !scoped.mailbox.local_only {
-            return Err(Error::Unsupported(format!(
-                "APPEND to upstream mailbox {} is not supported",
-                scoped.local_name
-            )));
-        }
         let parsed = parse_message_metadata(content);
-        let outbox = if scoped.mailbox.remote_name.eq_ignore_ascii_case("Outbox") {
+        let outbox = if scoped.mailbox.local_only
+            && scoped.mailbox.remote_name.eq_ignore_ascii_case("Outbox")
+        {
             let envelope = parsed.envelope.as_ref().ok_or_else(|| {
                 Error::InvalidData("Outbox message must contain valid headers".to_string())
             })?;
@@ -552,7 +548,7 @@ impl MailboxService {
                 &scoped.mailbox,
                 &RemoteMessageMetadata {
                     uid,
-                    flags,
+                    flags: flags.clone(),
                     internal_date: Some(internal_date.unwrap_or_else(crate::database::now_epoch)),
                     size: content.len() as u64,
                     envelope: parsed.envelope,
@@ -573,8 +569,48 @@ impl MailboxService {
             self.database
                 .enqueue_outbox(scoped.mailbox.account, message.id, &from, &recipients)
                 .await?;
+        } else if !scoped.mailbox.local_only {
+            self.database
+                .mark_message_pending_append(message.id, true)
+                .await?;
+            let data = json!({
+                "uid": uid,
+                "flags": flags,
+                "internal_date": internal_date,
+            });
+            if let Err(error) = self
+                .database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    Some(message.id),
+                    "append",
+                    &data,
+                )
+                .await
+            {
+                let _ = self
+                    .database
+                    .mark_message_pending_append(message.id, false)
+                    .await;
+                return Err(error);
+            }
         }
         self.find_message_by_id(message.id).await
+    }
+
+    pub async fn reconcile_pending_append(
+        &self,
+        mailbox: &Mailbox,
+        remote: &RemoteMessageMetadata,
+    ) -> Result<Option<Message>> {
+        self.database
+            .reconcile_pending_append(mailbox, remote)
+            .await
+    }
+
+    pub async fn reassign_message_uid(&self, id: MessageId, uid: u32) -> Result<()> {
+        self.database.reassign_message_uid(id, uid).await
     }
 
     pub async fn next_due_outbox(

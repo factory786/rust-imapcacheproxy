@@ -16,6 +16,8 @@ pub struct Model {
     pub headers: Option<String>,
     pub mime_structure: Option<String>,
     pub content_state: String,
+    /// True until an upstream APPEND has been reconciled with its remote UID.
+    pub pending_append: bool,
     pub storage_reference: Option<String>,
     pub last_sync_at: Option<i64>,
     pub last_access_at: Option<i64>,

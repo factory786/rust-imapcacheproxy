@@ -22,6 +22,13 @@ pub trait OperationApplier: Send {
     ) -> Result<()>;
     async fn copy(&mut self, uids: &[u32], destination: &str) -> Result<()>;
     async fn expunge(&mut self, uids: &[u32]) -> Result<()>;
+    async fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &Flags,
+        content: &[u8],
+        message_id: Option<&str>,
+    ) -> Result<Option<u32>>;
 }
 
 /// Adapter from the concrete upstream client to the replay interface.
@@ -63,6 +70,19 @@ impl OperationApplier for ImapOperationApplier<'_> {
     async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
         self.0
             .expunge_messages(Some(uids))
+            .await
+            .map_err(operation_error)
+    }
+
+    async fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &Flags,
+        content: &[u8],
+        message_id: Option<&str>,
+    ) -> Result<Option<u32>> {
+        self.0
+            .append_message(mailbox, flags, content, message_id)
             .await
             .map_err(operation_error)
     }
@@ -121,7 +141,7 @@ pub async fn replay_pending_operations(
             handle_replay_error(service, &operation, error, &mut report).await?;
             continue;
         }
-        let outcome = apply_operation(applier, &operation).await;
+        let outcome = apply_operation(service, applier, &mailbox, &operation).await;
         match outcome {
             Ok(()) => {
                 service.complete_mailbox_operation(operation.id).await?;
@@ -136,7 +156,9 @@ pub async fn replay_pending_operations(
 }
 
 async fn apply_operation(
+    service: &MailboxService,
     applier: &mut dyn OperationApplier,
+    mailbox: &crate::mailbox::Mailbox,
     operation: &MailboxOperation,
 ) -> Result<()> {
     match operation.operation_type.as_str() {
@@ -168,6 +190,28 @@ async fn apply_operation(
                 }
             }
             applier.store_flags(&[uid], mode, &flags).await
+        }
+        "append" => {
+            let message_id = operation.message.ok_or_else(|| {
+                Error::InvalidData("queued append has no message reference".to_string())
+            })?;
+            let message = service.find_message_by_id(message_id).await?;
+            let content = service.load_content(&message)?.ok_or_else(|| {
+                Error::Unavailable("queued append content is no longer cached".to_string())
+            })?;
+            let flags = parse_flags(operation.data.get("flags"))?;
+            let remote_uid = applier
+                .append(
+                    &mailbox.remote_name,
+                    &flags,
+                    &content,
+                    message.message_id.as_deref(),
+                )
+                .await?;
+            if let Some(uid) = remote_uid {
+                service.reassign_message_uid(message_id, uid).await?;
+            }
+            Ok(())
         }
         "expunge" => applier.expunge(&parse_uids(&operation.data)?).await,
         "copy" => {
@@ -283,6 +327,7 @@ mod tests {
     use serde_json::json;
 
     use crate::database::{Database, DatabaseConfig};
+    use crate::mailbox::Envelope;
     use crate::storage::{FilesystemMessageStore, MessageStore};
 
     use super::*;
@@ -294,6 +339,8 @@ mod tests {
         copied: Vec<(Vec<u32>, String)>,
         expunged: Vec<Vec<u32>>,
         flags: Vec<RemoteFlagUpdate>,
+        appended: Vec<(String, Flags, Vec<u8>, Option<String>)>,
+        append_uid: Option<u32>,
         failures: Mutex<VecDeque<Error>>,
     }
 
@@ -330,6 +377,23 @@ mod tests {
             self.next_failure()?;
             self.expunged.push(uids.to_vec());
             Ok(())
+        }
+
+        async fn append(
+            &mut self,
+            mailbox: &str,
+            flags: &Flags,
+            content: &[u8],
+            message_id: Option<&str>,
+        ) -> Result<Option<u32>> {
+            self.next_failure()?;
+            self.appended.push((
+                mailbox.to_string(),
+                flags.clone(),
+                content.to_vec(),
+                message_id.map(str::to_string),
+            ));
+            Ok(self.append_uid)
         }
     }
 
@@ -534,6 +598,90 @@ mod tests {
         assert_eq!(applier.stored.len(), 1);
         assert!(applier.stored[0].2.deleted);
     }
+    #[tokio::test]
+    async fn append_operation_replays_content_and_adopts_uid() {
+        let (database, service, account, _mailbox) = database().await;
+        let content = b"From: alice@example.com\r\nTo: bob@example.com\r\nMessage-ID: <append-test@example.com>\r\nSubject: hi\r\n\r\nbody\r\n";
+        let message = service
+            .append_local_message(
+                &[account],
+                "work/INBOX",
+                Flags {
+                    seen: true,
+                    ..Flags::default()
+                },
+                None,
+                content,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            database.pending_mailbox_operations(account).await.unwrap()[0].operation_type,
+            "append"
+        );
+        let mut applier = FakeApplier {
+            append_uid: Some(42),
+            ..FakeApplier::default()
+        };
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        assert_eq!(applier.appended.len(), 1);
+        assert_eq!(applier.appended[0].0, "INBOX");
+        assert!(applier.appended[0].1.seen);
+        assert_eq!(
+            applier.appended[0].3.as_deref(),
+            Some("<append-test@example.com>")
+        );
+        let stored = service.find_message_by_id(message.id).await.unwrap();
+        assert_eq!(stored.identity.uid(), 42);
+        assert!(database
+            .pending_mailbox_operations(account)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn append_without_uid_is_reconciled_by_sync_metadata() {
+        let (_database, service, account, _mailbox) = database().await;
+        let content = b"From: alice@example.com\r\nTo: bob@example.com\r\nMessage-ID: <no-uidplus@example.com>\r\nSubject: hi\r\n\r\nbody\r\n";
+        let message = service
+            .append_local_message(&[account], "work/INBOX", Flags::default(), None, content)
+            .await
+            .unwrap();
+        let mut applier = FakeApplier::default();
+        let report = replay_pending_operations(&service, account, &mut applier)
+            .await
+            .unwrap();
+        assert_eq!(report.completed, 1);
+        let mailbox = service
+            .find_mailbox(message.identity.mailbox())
+            .await
+            .unwrap();
+        let reconciled = service
+            .reconcile_pending_append(
+                &mailbox,
+                &crate::upstream::RemoteMessageMetadata {
+                    uid: 77,
+                    flags: Flags::default(),
+                    internal_date: Some(1),
+                    size: content.len() as u64,
+                    envelope: Some(Envelope {
+                        message_id: Some("<no-uidplus@example.com>".to_string()),
+                        ..Envelope::default()
+                    }),
+                    headers: None,
+                    mime: None,
+                },
+            )
+            .await
+            .unwrap()
+            .expect("pending append should match");
+        assert_eq!(reconciled.identity.uid(), 77);
+    }
+
     #[tokio::test]
     async fn upstream_rejection_becomes_a_persistent_conflict() {
         let (database, service, account, mailbox) = database().await;

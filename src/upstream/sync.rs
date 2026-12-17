@@ -374,6 +374,10 @@ async fn sync_mailbox(
     for chunk in new_uids.chunks(batch_size) {
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
+            context
+                .service
+                .reconcile_pending_append(mailbox, &remote)
+                .await?;
             let message = context
                 .service
                 .upsert_message_metadata(mailbox, &remote)

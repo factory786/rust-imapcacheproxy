@@ -3186,7 +3186,7 @@ real-client test.
 These goals were created from the remaining backlog and assigned to Milestone
 21 before implementation. Their status is `⬜ Not achieved`.
 
-### G107 — Implement queued upstream APPEND ⬜
+### G107 — Implement queued upstream APPEND ✅
 
 Accept `APPEND` for upstream-backed mailboxes and replay it through the
 persistent operation queue.
@@ -3203,6 +3203,40 @@ persistent operation queue.
   retry and conflict rules.
 - Tests cover online append, offline queueing, reconnect replay, duplicate
   prevention, and a server without UIDPLUS.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/service.rs` accepts APPEND for upstream mailboxes, stores the message,
+  marks it `pending_append`, and queues an `append` operation with flags and
+  internal date.
+- `src/sync/operations.rs` replays `append` operations, loads cached content,
+  and adopts a remote UID when the client resolves one.
+- `src/upstream/client.rs` adds `append_message`, which appends through
+  `async-imap` and resolves the new UID by `Message-ID`.
+- `src/upstream/sync.rs` reconciles pending appends by `Message-ID` and size
+  when UIDPLUS is unavailable.
+- `src/database/messages.rs` adds pending-append marking, UID reassignment, and
+  pending-append reconciliation.
+- Migration `m20261217_000008_add_pending_append` adds the additive
+  `pending_append` column.
+- `src/upstream/test_server.rs` supports APPEND for client tests.
+- `tests/imap_integration.rs` verifies APPEND queues an operation and remains
+  visible locally.
+
+**Tests:**
+- `sync::operations::tests::append_operation_replays_content_and_adopts_uid`
+- `sync::operations::tests::append_without_uid_is_reconciled_by_sync_metadata`
+- `upstream::client::tests::appends_message_and_resolves_uid`
+- `tests/imap_integration.rs::append_to_upstream_mailbox_queues_an_operation`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed: 255 library tests, 4 codec tests, 18 integration tests, 3 RPC adapter
+tests, 3 sync adapter tests, and 1 ignored real-client test.
+
+**Known limitation:** The client resolves the new UID with `UID SEARCH` by
+`Message-ID`, not by parsing `APPENDUID`. If a server omits `Message-ID`,
+reconciliation falls back to synchronization and the provisional local UID
+remains until a matching metadata record arrives.
 
 ### G108 — Implement upstream DELETE and RENAME ⬜
 
