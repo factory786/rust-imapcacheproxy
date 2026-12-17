@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -8,7 +8,7 @@ use imapcacheproxy::cli::{
     AccountCommand, CacheCommand, Command, ConfigCommand, HealthArgs, InternalCommand,
     OutboxCommand, PolicyCommand, ServerCommand, SyncCommand,
 };
-use imapcacheproxy::config::{load_accounts_file, Config, PolicyRegistry};
+use imapcacheproxy::config::{load_accounts_file, load_config_file, Config, PolicyRegistry};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
@@ -181,6 +181,67 @@ async fn start_sync_scheduler(
     ));
     log::info!("synchronization scheduler started for {enabled} account(s)");
     Ok(Some(SyncSchedulerRuntime { handle, shutdown }))
+}
+
+fn spawn_policy_reload(
+    source: Option<PathBuf>,
+    is_config: bool,
+    interval: Duration,
+    database: Arc<Database>,
+    service: Arc<MailboxService>,
+    global_retention: Option<Duration>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let source = source?;
+    Some(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval.max(Duration::from_secs(1)));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_modified = file_modified(&source);
+        loop {
+            ticker.tick().await;
+            let modified = file_modified(&source);
+            if modified == last_modified {
+                continue;
+            }
+            last_modified = modified;
+            match reload_policies(&source, is_config, &database, &service, global_retention).await {
+                Ok(()) => log::info!("reloaded mailbox policy from {}", source.display()),
+                Err(error) => log::warn!(
+                    "policy reload from {} failed; keeping previous policy: {error}",
+                    source.display()
+                ),
+            }
+        }
+    }))
+}
+
+fn file_modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+async fn reload_policies(
+    source: &std::path::Path,
+    is_config: bool,
+    database: &Database,
+    service: &MailboxService,
+    global_retention: Option<Duration>,
+) -> Result<()> {
+    let accounts = if is_config {
+        let config = load_config_file(source)?;
+        config.validate()?;
+        config.accounts
+    } else {
+        load_accounts_file(source)?
+    };
+    let stored = database.list_accounts().await?;
+    let account_ids: Vec<(String, AccountId)> = stored
+        .iter()
+        .map(|account| (account.name.clone(), account.id))
+        .collect();
+    let registry = PolicyRegistry::from_account_configs(&accounts, &account_ids, global_retention)?;
+    service.replace_policies(registry);
+    Ok(())
 }
 
 async fn log_policies(
@@ -772,15 +833,19 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
             )
         })
         .collect();
-    let policies = Arc::new(
+    let policies = Arc::new(RwLock::new(
         PolicyRegistry::from_account_configs(
             &config.accounts,
             &account_ids,
             config.retention.content_retention,
         )
         .context("invalid mailbox policy configuration")?,
-    );
-    log_policies(&database, &accounts, &policies).await?;
+    ));
+    let policy_snapshot = policies
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    log_policies(&database, &accounts, &policy_snapshot).await?;
 
     let store = FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
@@ -795,7 +860,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         content_retention: config.retention.content_retention,
         storage_limit_bytes: config.retention.storage_limit_bytes,
     };
-    let eviction = evict_content_with_policies(&store, &database, &policy, &policies)
+    let eviction = evict_content_with_policies(&store, &database, &policy, &policy_snapshot)
         .await
         .context("storage eviction failed")?;
     let usage = measure_storage(&store, &database, &database)
@@ -846,7 +911,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
-        .with_policies(Arc::clone(&policies));
+        .with_shared_policies(Arc::clone(&policies));
     match TlsConnectorFactory::from_system(None) {
         Ok(tls) => {
             service = service.with_content_source(Arc::new(LazyContentSource {
@@ -857,6 +922,18 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
     }
     let service = Arc::new(service);
+    let policy_reload = if mode == RunMode::Full {
+        spawn_policy_reload(
+            config.reload_source.clone(),
+            config.reload_source_is_config,
+            config.reload_interval,
+            Arc::clone(&database),
+            Arc::clone(&service),
+            config.retention.content_retention,
+        )
+    } else {
+        None
+    };
     match service.recover_interrupted_outbox().await {
         Ok(0) => {}
         Ok(count) => log::info!("outbox recovery: requeued {count} interrupted message(s)"),
@@ -1093,6 +1170,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     }
     if let Some(runtime) = outbox_worker {
         runtime.request_shutdown();
+    }
+    if let Some(task) = policy_reload {
+        task.abort();
     }
     database.close().await.context("failed to close database")?;
     log::info!("shutdown complete");

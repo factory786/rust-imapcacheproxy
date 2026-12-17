@@ -376,6 +376,12 @@ pub struct Config {
     pub polling_interval: Duration,
     /// Interval between full reconciliation passes.
     pub full_reconciliation_interval: Duration,
+    /// Configuration file watched for policy reloads.
+    pub reload_source: Option<PathBuf>,
+    /// Whether `reload_source` is a full configuration file rather than an accounts file.
+    pub reload_source_is_config: bool,
+    /// Interval between configuration file checks.
+    pub reload_interval: Duration,
     /// Default logging filter when `RUST_LOG` is not set.
     pub log_level: String,
     /// Optional dedicated internal synchronization listener.
@@ -409,6 +415,9 @@ impl Default for Config {
             max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
             polling_interval: Duration::from_secs(5 * 60),
             full_reconciliation_interval: Duration::from_secs(24 * 60 * 60),
+            reload_source: None,
+            reload_source_is_config: false,
+            reload_interval: Duration::from_secs(30),
             log_level: "info".to_string(),
             sync_listen: None,
             sync_token: None,

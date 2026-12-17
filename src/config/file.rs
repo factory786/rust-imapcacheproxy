@@ -29,6 +29,8 @@ struct ConfigFile {
     #[serde(default)]
     full_reconciliation_interval_seconds: Option<u64>,
     #[serde(default)]
+    reload_interval_seconds: Option<u64>,
+    #[serde(default)]
     log_level: Option<String>,
     #[serde(default)]
     database_path: Option<PathBuf>,
@@ -99,6 +101,13 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
             .full_reconciliation_interval_seconds
             .map(Duration::from_secs)
             .unwrap_or(defaults.full_reconciliation_interval),
+        reload_source: Some(path.to_path_buf()),
+        reload_source_is_config: true,
+        reload_interval: file
+            .reload_interval_seconds
+            .map(Duration::from_secs)
+            .unwrap_or(defaults.reload_interval)
+            .max(Duration::from_secs(1)),
         log_level: file.log_level.unwrap_or(defaults.log_level),
         sync_listen: file.sync_listen,
         sync_token: None,

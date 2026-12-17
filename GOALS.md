@@ -3326,7 +3326,7 @@ passed.
 does not request client certificates, and local authentication still uses the
 configured password.
 
-### G110 — Implement policy hot reload ⬜
+### G110 — Implement policy hot reload ✅
 
 Reload account and mailbox policy changes without restarting the service.
 
@@ -3337,6 +3337,29 @@ Reload account and mailbox policy changes without restarting the service.
   a consistent snapshot.
 - Reload does not interrupt active client sessions or synchronization.
 - Tests cover valid reload, invalid reload, and concurrent access.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/service.rs` stores policies behind `Arc<RwLock<PolicyRegistry>>` and
+  exposes `replace_policies`, `policy_for`, and `policies_snapshot`.
+- `src/main.rs` checks the configured file modification time every
+  `reload_interval_seconds`, rebuilds the registry, and keeps the old registry
+  on parse or validation failure.
+- `src/config/settings.rs`, `src/config/file.rs`, and `src/cli.rs` record the
+  reload source and interval.
+- `DESIGN.md` §11.1.1 and `README.md` document the trigger and limits.
+
+**Tests:**
+- `service::tests::policy_reload_replaces_the_effective_policy`
+- `service::tests::invalid_policy_reload_keeps_the_previous_policy`
+- `service::tests::concurrent_policy_reads_see_a_consistent_snapshot`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** Reload is file-change polling, not a signal. Only policy
+settings reload; listener, storage, database, and credential changes require a
+restart.
 
 ### G111 — Implement a policy editing interface ⬜
 

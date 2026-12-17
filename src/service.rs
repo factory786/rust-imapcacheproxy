@@ -1,5 +1,5 @@
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use serde_json::json;
 
@@ -47,7 +47,7 @@ pub struct MailboxService {
     store: Arc<dyn MessageStore>,
     content_source: Option<Arc<dyn UpstreamContentSource>>,
     content_coordinator: ContentFetchCoordinator,
-    policies: Arc<PolicyRegistry>,
+    policies: Arc<RwLock<PolicyRegistry>>,
 }
 
 /// Fetches complete message content from an account's upstream server.
@@ -68,7 +68,7 @@ impl MailboxService {
             store,
             content_source: None,
             content_coordinator: ContentFetchCoordinator::new(),
-            policies: Arc::new(PolicyRegistry::default()),
+            policies: Arc::new(RwLock::new(PolicyRegistry::default())),
         }
     }
 
@@ -77,17 +77,34 @@ impl MailboxService {
         self
     }
 
-    pub fn with_policies(mut self, policies: Arc<PolicyRegistry>) -> Self {
+    pub fn with_policies(self, policies: Arc<PolicyRegistry>) -> Self {
+        self.with_shared_policies(Arc::new(RwLock::new((*policies).clone())))
+    }
+
+    pub fn with_shared_policies(mut self, policies: Arc<RwLock<PolicyRegistry>>) -> Self {
         self.policies = policies;
         self
     }
 
     pub fn policy_for(&self, account: AccountId, mailbox: &str) -> EffectiveMailboxPolicy {
-        self.policies.policy_for(account, mailbox)
+        self.policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .policy_for(account, mailbox)
     }
 
-    pub fn policies(&self) -> &PolicyRegistry {
-        &self.policies
+    pub fn replace_policies(&self, policies: PolicyRegistry) {
+        *self
+            .policies
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = policies;
+    }
+
+    pub fn policies_snapshot(&self) -> PolicyRegistry {
+        self.policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     // ----- Accounts -----------------------------------------------------
@@ -1572,6 +1589,124 @@ mod tests {
             fixture.service.load_content(&stored).unwrap().unwrap(),
             b"body".to_vec()
         );
+        fixture.database.close().await.unwrap();
+    }
+    fn policy_registry(account: AccountId, days: u64) -> crate::config::PolicyRegistry {
+        crate::config::PolicyRegistry::from_account_configs(
+            &[AccountConfig {
+                name: "work".to_string(),
+                upstream: UpstreamConfig {
+                    host: "imap.example.test".to_string(),
+                    port: 993,
+                    security: SecurityMode::Tls,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "WORK_PASSWORD".to_string(),
+                sync_policy: crate::config::SyncPolicyConfig {
+                    download_recent_days: Some(days),
+                    download_on_demand: true,
+                },
+                ..AccountConfig::default()
+            }],
+            &[("work".to_string(), account)],
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn policy_reload_replaces_the_effective_policy() {
+        let fixture = fixture().await;
+        let service = fixture
+            .service
+            .with_policies(Arc::new(policy_registry(fixture.account, 30)));
+        assert_eq!(
+            service
+                .policy_for(fixture.account, "INBOX")
+                .download_window_days(),
+            Some(30)
+        );
+        service.replace_policies(policy_registry(fixture.account, 7));
+        assert_eq!(
+            service
+                .policy_for(fixture.account, "INBOX")
+                .download_window_days(),
+            Some(7)
+        );
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_policy_reload_keeps_the_previous_policy() {
+        let fixture = fixture().await;
+        let service = fixture
+            .service
+            .with_policies(Arc::new(policy_registry(fixture.account, 30)));
+        let duplicate = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.test".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "alice".to_string(),
+            },
+            auth_reference: "WORK_PASSWORD".to_string(),
+            mailbox_policies: vec![
+                crate::config::MailboxPolicyConfig {
+                    name: "INBOX".to_string(),
+                    ..Default::default()
+                },
+                crate::config::MailboxPolicyConfig {
+                    name: "inbox".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..AccountConfig::default()
+        };
+        assert!(crate::config::PolicyRegistry::from_account_configs(
+            &[duplicate],
+            &[("work".to_string(), fixture.account)],
+            None,
+        )
+        .is_err());
+        assert_eq!(
+            service
+                .policy_for(fixture.account, "INBOX")
+                .download_window_days(),
+            Some(30)
+        );
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_policy_reads_see_a_consistent_snapshot() {
+        let fixture = fixture().await;
+        let service = Arc::new(
+            fixture
+                .service
+                .with_policies(Arc::new(policy_registry(fixture.account, 30))),
+        );
+        let readers = (0..4)
+            .map(|_| {
+                let service = Arc::clone(&service);
+                let account = fixture.account;
+                std::thread::spawn(move || {
+                    for _ in 0..1_000 {
+                        let days = service.policy_for(account, "INBOX").download_window_days();
+                        assert!(days == Some(30) || days == Some(7));
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for index in 0..1_000 {
+            service.replace_policies(policy_registry(
+                fixture.account,
+                if index % 2 == 0 { 7 } else { 30 },
+            ));
+        }
+        for reader in readers {
+            reader.join().unwrap();
+        }
         fixture.database.close().await.unwrap();
     }
 }

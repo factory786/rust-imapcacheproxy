@@ -396,6 +396,9 @@ impl ConfigArgs {
             max_concurrent_fetches: crate::config::DEFAULT_MAX_CONCURRENT_FETCHES,
             polling_interval: Duration::from_secs(300),
             full_reconciliation_interval: Duration::from_secs(86_400),
+            reload_source: self.accounts_file.clone(),
+            reload_source_is_config: false,
+            reload_interval: Duration::from_secs(30),
             log_level: self.log_level.clone(),
             sync_listen: None,
             sync_token: None,
@@ -426,6 +429,10 @@ impl ServerArgs {
         config.polling_interval = Duration::from_secs(self.polling_interval_seconds);
         config.full_reconciliation_interval =
             Duration::from_secs(self.full_reconciliation_interval_seconds);
+        if let Some(path) = &self.config.config_file {
+            config.reload_source = Some(path.clone());
+            config.reload_source_is_config = true;
+        }
         config.sync_listen = self.sync_listen;
         config.sync_token = self
             .sync_token
