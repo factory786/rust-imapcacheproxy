@@ -1455,7 +1455,19 @@ read-only only when both global and per-account opt-ins are enabled.
 
 **Dependencies:** G115, G116.
 
-**Status:** ⬜ Not started.
+**Status:** 🟡 Partial. Account lifecycle, `cached_only` retention, local-user
+persistence, and permanent purge exist. The global serving permission, the
+read-only command allowlist, upstream isolation, cache-miss semantics, and
+cached-only reporting remain.
+
+**Implementation evidence:** `src/config/settings.rs` defines the lifecycle;
+`src/database/migrations/m20261218_000009_add_account_lifecycle.rs` persists
+lifecycle, local users, and the per-account opt-in; `account remove` retains
+data and `account purge` deletes it. See `GOALS.md` G117 for remaining work.
+
+**Validation:** lifecycle retention is covered by
+`database::accounts::tests::lifecycle_and_purge_are_persisted` and the
+control-plane integration test.
 
 ## Milestone 24 — Credential Vault and Dynamic Authentication
 

@@ -69,8 +69,8 @@ _Last updated: 2026-12-15._
 | 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
-| 15.3 Account management and credential vault | 2 | 0 | 4 | 0 |
-| **Total** | **116** | **0** | **4** | **0** |
+| 15.3 Account management and credential vault | 2 | 1 | 3 | 0 |
+| **Total** | **116** | **1** | **3** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3681,7 +3681,7 @@ trusted.
 
 **Commit:** `07a629a`.
 
-### G117 — Implement cached-only account lifecycle and access ⬜
+### G117 — Implement cached-only account lifecycle and access 🟡
 
 Retain removed accounts and optionally serve their cached data under a strict
 read-only policy.
@@ -3702,6 +3702,32 @@ read-only policy.
   usage.
 - Tests cover default denial, opt-in serving, read-only enforcement, ACL
   persistence, cache misses, retention, and purge.
+
+**Partial implementation evidence (2026-12-15, Milestone 23):**
+- `src/config/settings.rs` defines `AccountLifecycle` with `active`,
+  `pending_auth`, `disabled`, `cached_only`, and `error`.
+- `src/database/migrations/m20261218_000009_add_account_lifecycle.rs` persists
+  `lifecycle`, `local_users`, and `cached_only_serving`.
+- `account remove` transitions an account to `cached_only` and retains data;
+  `account purge` is the only destructive operation.
+- `account show`, `server status`, and account export report lifecycle and the
+  cached-only opt-in.
+
+**Remaining work:**
+- Add the global cached-only serving permission and enforce the per-account
+  opt-in together.
+- Enforce the read-only command allowlist in the front-facing session.
+- Prevent cached-only accounts from contacting upstream.
+- Report cached-only status and usage in health, policy, and cache reports.
+- Add default-denial, opt-in, read-only, ACL persistence, cache-miss, retention,
+  and purge tests.
+
+**Tests already covering lifecycle retention:**
+- `database::accounts::tests::lifecycle_and_purge_are_persisted`
+- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
+  covers remove-to-cached-only and re-enable.
+
+**Commit:** `07a629a` (lifecycle foundation only).
 
 ### G118 — Implement encrypted credential vault for one local user ⬜
 
