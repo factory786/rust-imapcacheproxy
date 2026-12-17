@@ -5,6 +5,7 @@
 //! currently provides configuration, project-owned domain models, the mailbox
 //! backend interface, and atomic filesystem message storage.
 
+pub mod cli;
 pub mod config;
 pub mod database;
 pub mod error;
