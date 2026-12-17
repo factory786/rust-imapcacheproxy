@@ -39,6 +39,8 @@ pub(super) struct AccountEntry {
     #[serde(default)]
     sync_policy: SyncPolicyEntry,
     #[serde(default)]
+    local_move_policy: Option<String>,
+    #[serde(default)]
     retention: RetentionEntry,
     #[serde(default)]
     mailboxes: Vec<MailboxPolicyEntry>,
@@ -157,6 +159,11 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
             download_recent_days: entry.sync_policy.download_recent_days,
             download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
         },
+        local_move_policy: entry
+            .local_move_policy
+            .as_deref()
+            .unwrap_or("reject")
+            .parse()?,
         retention: AccountRetentionConfig {
             content_retention_days: entry.retention.content_retention_days,
         },
@@ -366,5 +373,41 @@ auth_reference = "work-credentials"
         assert!(
             matches!(error, Error::Config(message) if message.contains("at least one account"))
         );
+    }
+    #[test]
+    fn parses_local_destination_move_policy() {
+        let path = temp_file(
+            r#"
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+local_move_policy = "move_after_copy"
+"#,
+        );
+        let accounts = load_accounts_file(&path).unwrap();
+        assert_eq!(
+            accounts[0].local_move_policy,
+            crate::config::LocalDestinationMovePolicy::MoveAfterCopy
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_local_destination_move_policy() {
+        let path = temp_file(
+            r#"
+[[accounts]]
+name = "work"
+host = "imap.work.example"
+username = "alice@work.example"
+auth_reference = "work-credentials"
+local_move_policy = "delete_everything"
+"#,
+        );
+        let error = load_accounts_file(&path).unwrap_err();
+        fs::remove_file(path).unwrap();
+        assert!(error.to_string().contains("invalid local_move_policy"));
     }
 }

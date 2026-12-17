@@ -3436,7 +3436,7 @@ passed.
 Metadata is never evicted. Usage is reported at startup and through `--health`,
 not continuously updated in a running server.
 
-### G113 — Implement local-destination move policy ⬜
+### G113 — Implement local-destination move policy ✅
 
 Allow an operator to choose how moving from an upstream mailbox to a local-only
 mailbox affects the upstream source.
@@ -3449,6 +3449,36 @@ mailbox affects the upstream source.
   recorded as a conflict without losing the local copy.
 - The policy is validated at startup and reported in `--health`.
 - Tests cover each policy and upstream failure.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/config/settings.rs` adds `LocalDestinationMovePolicy` with `reject`,
+  `copy_only`, and `move_after_copy`; parsing rejects unknown values.
+- `src/config/accounts_file.rs` reads `local_move_policy` and defaults to
+  `reject`.
+- `src/service.rs` applies the policy in `transfer`, returns whether the local
+  source was removed, and queues a `delete` operation for `move_after_copy`.
+- `src/sync/operations.rs` replays `delete` by setting `\Deleted` and
+  expunging.
+- `src/server/session.rs` reports the service error text and only sends
+  `EXPUNGE` when the local source was actually removed.
+- `DESIGN.md` §11.1.3 and `README.md` document the policy.
+
+**Tests:**
+- `service::tests::local_destination_move_rejects_by_default`
+- `service::tests::copy_only_keeps_the_local_source_and_upstream_untouched`
+- `service::tests::move_after_copy_queues_an_upstream_delete`
+- `sync::operations::tests::failed_upstream_delete_becomes_a_persistent_conflict`
+- `sync::operations::tests::upstream_delete_marks_and_expunges_messages`
+- `config::accounts_file::tests::parses_local_destination_move_policy`
+- `config::accounts_file::tests::rejects_invalid_local_destination_move_policy`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** The policy is account-wide. `copy_only` makes MOVE behave
+as COPY for this destination, so clients that expect the source to disappear
+must use `move_after_copy`.
 
 ### G114 — Implement structured CLI subcommands ✅
 

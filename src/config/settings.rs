@@ -18,6 +18,43 @@ pub const DEFAULT_MAX_CONCURRENT_FETCHES: usize = 8;
 pub const DEFAULT_SYNC_MAX_LITERAL_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_RPC_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Policy for moving messages from an upstream mailbox to a local-only mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalDestinationMovePolicy {
+    /// Reject the move.
+    #[default]
+    Reject,
+    /// Copy locally and leave the upstream source unchanged.
+    CopyOnly,
+    /// Copy locally and queue an upstream delete.
+    MoveAfterCopy,
+}
+
+impl LocalDestinationMovePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reject => "reject",
+            Self::CopyOnly => "copy_only",
+            Self::MoveAfterCopy => "move_after_copy",
+        }
+    }
+}
+
+impl std::str::FromStr for LocalDestinationMovePolicy {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "reject" => Ok(Self::Reject),
+            "copy_only" => Ok(Self::CopyOnly),
+            "move_after_copy" => Ok(Self::MoveAfterCopy),
+            other => Err(Error::Config(format!(
+                "invalid local_move_policy {other}; expected reject, copy_only, or move_after_copy"
+            ))),
+        }
+    }
+}
+
 /// Transport security used for the upstream IMAP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecurityMode {
@@ -191,6 +228,8 @@ pub struct AccountConfig {
     /// Local users allowed to access this account. Empty means all local users.
     pub local_users: Vec<String>,
     pub sync_policy: SyncPolicyConfig,
+    /// Policy for moving messages to a local-only mailbox.
+    pub local_move_policy: LocalDestinationMovePolicy,
     pub retention: AccountRetentionConfig,
     pub mailbox_policies: Vec<MailboxPolicyConfig>,
     pub smtp: Option<SmtpConfig>,
@@ -208,6 +247,7 @@ impl Default for AccountConfig {
             backoff: Duration::from_secs(30),
             local_users: Vec::new(),
             sync_policy: SyncPolicyConfig::default(),
+            local_move_policy: LocalDestinationMovePolicy::default(),
             retention: AccountRetentionConfig::default(),
             mailbox_policies: Vec::new(),
             smtp: None,

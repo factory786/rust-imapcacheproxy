@@ -275,6 +275,8 @@ port = 993
 security = "tls"
 username = "alice@work.example"
 auth_reference = "work-credentials"
+# reject (default), copy_only, or move_after_copy
+local_move_policy = "reject"
 connection_limit = 2
 backoff_seconds = 30
 local_users = ["alice"]
@@ -331,6 +333,21 @@ failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
+
+### Moving to a local-only mailbox
+
+`local_move_policy` on an account controls a MOVE from an upstream mailbox to
+a local-only mailbox:
+
+| Value | Behavior |
+|---|---|
+| `reject` (default) | Return `NO [CANNOT]`; nothing changes. |
+| `copy_only` | Copy locally, keep the local source, and leave upstream unchanged. |
+| `move_after_copy` | Copy locally, remove the local source, and queue an upstream delete. |
+
+With `move_after_copy`, an upstream delete failure is recorded as a conflict.
+The local copy remains available. The policy is validated at startup and shown
+by `--health` and `policy show`.
 
 ### Policy overrides
 

@@ -297,6 +297,7 @@ fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_
         "download_on_demand": policy.download_on_demand,
         "content_retention_days": policy.content_retention_days(),
         "storage_limit_bytes": policy.storage_limit_bytes,
+        "local_move_policy": policy.local_move_policy.as_str(),
     })
 }
 
@@ -468,6 +469,7 @@ fn config_json(config: &Config) -> serde_json::Value {
                 "allow_plaintext": account.allow_plaintext,
                 "connection_limit": account.connection_limit,
                 "backoff_seconds": account.backoff.as_secs(),
+                "local_move_policy": account.local_move_policy.as_str(),
                 "local_users": account.local_users,
                 "smtp": smtp,
             })
