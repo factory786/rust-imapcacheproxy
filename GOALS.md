@@ -3400,7 +3400,7 @@ running process. The file-change reload from G110 applies the new policy within
 one reload interval. Editing the single-account CLI configuration is not
 supported because it has no backing file.
 
-### G112 — Implement per-mailbox storage limits ⬜
+### G112 — Implement per-mailbox storage limits ✅
 
 Add storage limits scoped to one mailbox.
 
@@ -3411,6 +3411,30 @@ Add storage limits scoped to one mailbox.
 - Configuration validation rejects invalid limits.
 - `--health` reports the effective limit and current usage.
 - Tests cover under-limit, over-limit, zero-limit, and global-limit interaction.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/config/settings.rs`, `src/config/accounts_file.rs`, and
+  `src/config/policy.rs` add `storage_limit_bytes` to mailbox policy and the
+  effective policy. Zero is normalized to disabled.
+- `src/storage/eviction.rs` applies mailbox limits before the global limit and
+  avoids double-counting selected content.
+- `src/database/health.rs` reports complete-content usage per mailbox.
+- `src/main.rs` includes the limit and usage in `--health` and policy output.
+- `src/config/policy_edit.rs` and `src/cli.rs` support setting the limit.
+- `DESIGN.md` §11.1.2 and `README.md` document the behavior.
+
+**Tests:**
+- `storage::eviction::tests::mailbox_storage_limit_evicts_only_that_mailbox`
+- `storage::eviction::tests::zero_mailbox_storage_limit_disables_eviction`
+- Existing global-limit and retention tests continue to pass.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** The limit applies to complete cached content only.
+Metadata is never evicted. Usage is reported at startup and through `--health`,
+not continuously updated in a running server.
 
 ### G113 — Implement local-destination move policy ⬜
 

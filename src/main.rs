@@ -296,6 +296,7 @@ fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_
         "download_recent_days": policy.download_window_days(),
         "download_on_demand": policy.download_on_demand,
         "content_retention_days": policy.content_retention_days(),
+        "storage_limit_bytes": policy.storage_limit_bytes,
     })
 }
 
@@ -374,8 +375,14 @@ async fn print_health(
                         .configured_mailboxes(stored.id)
                         .into_iter()
                         .map(|(name, policy)| {
+                            let usage = account
+                                .mailbox_usage
+                                .iter()
+                                .find(|(mailbox, _)| mailbox.eq_ignore_ascii_case(&name))
+                                .map(|(_, usage)| *usage);
                             serde_json::json!({
                                 "name": name,
+                                "usage_bytes": usage,
                                 "policy": policy_json(policy),
                             })
                         })
@@ -552,6 +559,7 @@ fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
             download_recent_days: args.download_recent_days,
             download_on_demand: args.download_on_demand,
             content_retention_days: args.content_retention_days,
+            storage_limit_bytes: args.storage_limit_bytes,
         },
     )?;
     println!(

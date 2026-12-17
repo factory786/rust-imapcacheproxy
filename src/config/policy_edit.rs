@@ -17,6 +17,7 @@ pub struct MailboxPolicyEdit {
     pub download_recent_days: Option<u64>,
     pub download_on_demand: Option<bool>,
     pub content_retention_days: Option<u64>,
+    pub storage_limit_bytes: Option<u64>,
 }
 
 impl MailboxPolicyEdit {
@@ -24,6 +25,7 @@ impl MailboxPolicyEdit {
         self.download_recent_days.is_none()
             && self.download_on_demand.is_none()
             && self.content_retention_days.is_none()
+            && self.storage_limit_bytes.is_none()
     }
 }
 
@@ -103,6 +105,9 @@ fn apply_edit(table: &mut Table, edit: MailboxPolicyEdit) {
     }
     if let Some(days) = edit.content_retention_days {
         table["content_retention_days"] = Item::Value(Value::from(days as i64));
+    }
+    if let Some(limit) = edit.storage_limit_bytes {
+        table["storage_limit_bytes"] = Item::Value(Value::from(limit as i64));
     }
 }
 
@@ -276,6 +281,7 @@ auth_reference = "work-credentials"
                 download_recent_days: Some(7),
                 download_on_demand: Some(false),
                 content_retention_days: Some(90),
+                storage_limit_bytes: Some(4096),
             },
         )
         .unwrap();
@@ -285,6 +291,7 @@ auth_reference = "work-credentials"
         assert_eq!(mailbox.download_recent_days, Some(7));
         assert_eq!(mailbox.download_on_demand, Some(false));
         assert_eq!(mailbox.content_retention_days, Some(90));
+        assert_eq!(mailbox.storage_limit_bytes, Some(4096));
 
         set_mailbox_policy(
             &path,
