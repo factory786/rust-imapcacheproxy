@@ -3361,7 +3361,7 @@ passed.
 settings reload; listener, storage, database, and credential changes require a
 restart.
 
-### G111 — Implement a policy editing interface ⬜
+### G111 — Implement a policy editing interface ✅
 
 Provide an operator interface for inspecting and editing policy overrides
 through the structured `policy` subcommands.
@@ -3375,6 +3375,30 @@ through the structured `policy` subcommands.
 - Credentials and message content are never exposed.
 - The interface is local-only, CLI-based, and documented.
 - Tests cover set, unset, validation failure, and concurrent reads.
+
+**Implementation evidence (2026-12-17, Milestone 21):**
+- `src/config/policy_edit.rs` edits TOML with `toml_edit`, validates a temporary
+  file, and atomically renames it. A lock file serializes writers.
+- `src/cli.rs` adds `policy set`, `policy unset`, and `policy validate`.
+- `src/main.rs` implements the handlers and requires `--yes` for writes.
+  `policy show` now includes the global policy.
+- `DESIGN.md` §11.1.2 and `README.md` document the commands.
+
+**Tests:**
+- `config::policy_edit::tests::sets_and_creates_a_mailbox_override`
+- `config::policy_edit::tests::unsets_a_mailbox_override`
+- `config::policy_edit::tests::invalid_edit_leaves_the_file_unchanged`
+- `config::policy_edit::tests::concurrent_readers_see_a_complete_file`
+- `cli::tests::parses_policy_set_and_unset`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed.
+
+**Known limitation:** The editor changes the configuration file, not the
+running process. The file-change reload from G110 applies the new policy within
+one reload interval. Editing the single-account CLI configuration is not
+supported because it has no backing file.
 
 ### G112 — Implement per-mailbox storage limits ⬜
 

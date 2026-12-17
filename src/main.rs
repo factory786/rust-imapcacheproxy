@@ -8,7 +8,10 @@ use imapcacheproxy::cli::{
     AccountCommand, CacheCommand, Command, ConfigCommand, HealthArgs, InternalCommand,
     OutboxCommand, PolicyCommand, ServerCommand, SyncCommand,
 };
-use imapcacheproxy::config::{load_accounts_file, load_config_file, Config, PolicyRegistry};
+use imapcacheproxy::config::{
+    load_accounts_file, load_config_file, set_mailbox_policy, unset_mailbox_policy,
+    validate_policy_file, Config, MailboxPolicyEdit, PolicyRegistry,
+};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::error::Error;
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
@@ -535,6 +538,60 @@ async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()>
     Ok(())
 }
 
+fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
+    let (path, is_config) = args.file.source()?;
+    if !args.yes {
+        anyhow::bail!("policy set writes the configuration file; pass --yes to confirm");
+    }
+    set_mailbox_policy(
+        &path,
+        is_config,
+        &args.account,
+        &args.mailbox,
+        MailboxPolicyEdit {
+            download_recent_days: args.download_recent_days,
+            download_on_demand: args.download_on_demand,
+            content_retention_days: args.content_retention_days,
+        },
+    )?;
+    println!(
+        "policy for {} in account {} written to {}",
+        args.mailbox,
+        args.account,
+        path.display()
+    );
+    Ok(())
+}
+
+fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()> {
+    let (path, is_config) = args.file.source()?;
+    if !args.yes {
+        anyhow::bail!("policy unset writes the configuration file; pass --yes to confirm");
+    }
+    unset_mailbox_policy(&path, is_config, &args.account, &args.mailbox)?;
+    println!(
+        "policy for {} in account {} removed from {}",
+        args.mailbox,
+        args.account,
+        path.display()
+    );
+    Ok(())
+}
+
+fn policy_validate(args: &imapcacheproxy::cli::PolicyValidateArgs) -> Result<()> {
+    let (path, is_config) = args.file.source()?;
+    validate_policy_file(&path, is_config)?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"valid": true, "file": path.display().to_string()})
+        );
+    } else {
+        println!("{} is valid", path.display());
+    }
+    Ok(())
+}
+
 async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
     let config = args.config.load()?;
     let database = open_readonly_database(&config.database_path).await?;
@@ -569,9 +626,14 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
             })
         })
         .collect::<Vec<_>>();
+    let global = policy_json(policies.global_policy());
     if args.output.json {
-        println!("{}", serde_json::Value::Array(values));
+        println!(
+            "{}",
+            serde_json::json!({"global": global, "accounts": values})
+        );
     } else {
+        println!("global {global}");
         for value in &values {
             println!("account {}", value["account"].as_str().unwrap_or_default());
             println!("  policy {}", value["policy"]);
@@ -770,6 +832,9 @@ async fn main() -> Result<()> {
         },
         Some(Command::Policy { command }) => match command {
             PolicyCommand::Show(args) => policy_show(&args).await,
+            PolicyCommand::Set(args) => policy_set(&args),
+            PolicyCommand::Unset(args) => policy_unset(&args),
+            PolicyCommand::Validate(args) => policy_validate(&args),
         },
         Some(Command::Sync { command }) => match command {
             SyncCommand::Status(args) => sync_status(&args).await,
