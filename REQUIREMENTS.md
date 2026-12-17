@@ -584,24 +584,31 @@ The system must handle conflicts between local pending changes and remote change
 
 The initial implementation may prioritize reliable read-only offline access, but the architecture must not prevent later implementation of fully synchronized offline modifications.
 
-## 9. Future SMTP and Outbox Support
+## 9. SMTP and Outbox Support
 
-Sending mail is part of the planned long-term project scope.
+Sending mail is part of the project scope.
 
-The architecture must allow a future SMTP subsystem and persistent Outbox.
+The system provides an account-scoped persistent Outbox and SMTP submission.
 
-The intended behaviour is:
+The required behaviour is:
 
-1. An email client submits a message through the local sending interface.
-2. The message is stored persistently in the local Outbox.
-3. The message remains queued when upstream connectivity is unavailable.
-4. The sending engine submits it when connectivity returns.
-5. The system records delivery/submission status.
-6. Failed submissions can be retried safely.
+1. An email client submits a message by appending it to a local-only `Outbox`
+   mailbox.
+2. The message is stored persistently with complete content.
+3. The message remains queued when SMTP connectivity is unavailable.
+4. A background worker submits it when connectivity returns.
+5. The system records submission status (`queued`, `retry`, `submitting`,
+   `submitted`, or `failed`) and the last error.
+6. Failed submissions retry with exponential backoff until a configured attempt
+   limit is reached.
+7. SMTP transport uses TLS by default. Plaintext requires explicit
+   `allow_plaintext`.
+8. Credentials are resolved through the existing credential provider and are
+   never persisted or logged.
 
-SMTP implementation is not required for the initial IMAP caching milestone.
-
-However, storage and operation-queue design should not make this future extension difficult.
+The Outbox is local-only and is skipped by upstream synchronization. Submitted
+messages remain in the Outbox mailbox with status `submitted`; automatic filing
+into a Sent mailbox is not required.
 
 ## 10. Process and Module Architecture
 
@@ -815,12 +822,11 @@ Development should proceed incrementally.
 7. Cache policy must be configurable.
 8. Sensible defaults must make the system useful without extensive configuration.
 9. The implementation must remain independent of any particular email client.
-10. The architecture must permit future SMTP and Outbox support.
+10. SMTP and Outbox support must not compromise the mailbox or storage boundaries.
 
 ### Non-Goals for the Initial Implementation
 
 - Implementing a complete replacement for every IMAP server feature.
-- Implementing SMTP immediately.
 - Implementing every possible IMAP extension.
 - Providing a webmail interface.
 - Requiring a particular desktop mail client.

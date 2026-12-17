@@ -70,7 +70,7 @@ The diagram represents logical components, not mandatory operating-system proces
 7. IMAP protocol handling must be delegated to a suitable existing implementation where practical.
 8. Storage and synchronization must not depend on a particular IMAP server implementation.
 9. Offline support must be built into the architecture.
-10. Future SMTP and Outbox support must be possible without redesigning the mailbox system.
+10. SMTP and Outbox support must not require redesigning the mailbox system.
 11. Multiple upstream IMAP accounts are a required capability, not a future extension.
 
 ---
@@ -1323,11 +1323,21 @@ The architecture should accommodate the following without major redesign.
 
 ## 11.1 SMTP and Outbox
 
-Add an SMTP submission interface and a persistent Outbox.
+The SMTP submission interface and persistent Outbox are implemented.
 
-The Outbox will use the same persistent storage and operation-management principles.
+- The Outbox is an account-scoped local-only mailbox named `Outbox`. Clients
+  submit messages with `APPEND`.
+- The metadata database stores the envelope sender, recipient list, status,
+  attempts, next attempt time, and last error.
+- `src/smtp/client.rs` performs SMTP submission with implicit TLS, STARTTLS, or
+  explicitly allowed plaintext, plus `AUTH PLAIN`/`AUTH LOGIN`.
+- `src/smtp/worker.rs` independently submits queued messages, retries with
+  exponential backoff, and marks permanent failures after the configured
+  attempt limit.
+- Submission status is available in the database and in `--health` output.
 
-The sending engine will independently submit queued messages when connectivity returns.
+The worker does not share mailbox state ownership with the IMAP server. It
+loads content through the mailbox service and updates only Outbox status.
 
 ## 11.2 Multiple Accounts
 
@@ -1419,7 +1429,7 @@ The architecture is considered adequately defined when:
 7. Concurrent client access and background synchronization are supported.
 8. Incomplete downloads cannot appear as complete cached messages.
 9. Synchronization can recover after process restarts.
-10. Future SMTP and Outbox support can reuse the mailbox and storage architecture.
+10. SMTP and Outbox support reuses the mailbox, storage, and credential architecture.
 
 ---
 

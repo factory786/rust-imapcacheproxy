@@ -231,6 +231,15 @@ name = "Archive"
 download_recent_days = 365
 content_retention_days = 0
 
+[accounts.smtp]
+host = "smtp.work.example"
+port = 587
+security = "starttls"
+username = "alice@work.example"
+from = "alice@work.example"
+max_attempts = 10
+retry_backoff_seconds = 60
+
 [[accounts]]
 name = "personal"
 host = "imap.personal.example"
@@ -253,6 +262,35 @@ failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
 per-account status transitions remain pending.
+
+### SMTP and Outbox
+
+An optional `[accounts.smtp]` block enables sending for that account. When it
+is present, the service creates a local-only `<account>/Outbox` mailbox and
+starts a background submission worker. Append a complete message to that
+mailbox to queue it:
+
+```sh
+# Any IMAP client can APPEND; this is the protocol shape, not a shell command.
+# APPEND "work/Outbox" (\Seen) {size}
+# From: alice@work.example
+# To: bob@example.com
+# Subject: queued offline
+#
+# body
+```
+
+The worker submits through SMTP using TLS by default. `security` accepts
+`tls`, `starttls`, or `plaintext`; plaintext also requires
+`allow_plaintext = true`. `auth_reference` is optional and defaults to the
+account's IMAP credential reference. The same environment variable mechanism
+supplies the password.
+
+Queued messages remain in the Outbox while SMTP is unavailable. Retries use
+exponential backoff capped at one hour. After `max_attempts`, the message is
+marked `failed` with the last error. `--health` includes Outbox status counts.
+Submitted messages stay in the Outbox mailbox with status `submitted`; they are
+not moved to a Sent mailbox automatically.
 
 ### Internal synchronization listener
 

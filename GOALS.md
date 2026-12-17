@@ -149,9 +149,9 @@ routing, and a failure-isolated account scheduler were implemented; runtime
 synchronization and client authentication were pending.
 
 Subsequent milestones resolved these items. As of the 2026-12-15 audit,
-G13–G17, G2, G3, G4, G5, G14–G19, G47, G54, G97, and the earlier partial goals
-in this summary are achieved; G36 remains partial because QRESYNC is deferred
-under G102.
+G13–G17, G2, G3, G4, G5, G14–G19, G36, G47, G54, G93, G97, and G102 are
+achieved. QRESYNC/VANISHED synchronization and SMTP/Outbox are implemented and
+covered by tests.
 
 ---
 
@@ -1302,7 +1302,7 @@ Detect:
 - `cargo test`: 123 unit tests and 4 protocol integration tests pass.
 - Commit: 64acb84.
 
-### G36 — Implement QRESYNC/CONDSTORE synchronization 🟡 Partial
+### G36 — Implement QRESYNC/CONDSTORE synchronization ✅
 
 Use QRESYNC and CONDSTORE when supported.
 
@@ -1311,19 +1311,25 @@ Use QRESYNC and CONDSTORE when supported.
 - Highest known MODSEQ is persisted.
 - Fallback behaviour works when extensions are unavailable.
 
-**Implementation evidence (2026-12-15, Milestone 4):**
+**Implementation evidence (2026-12-16, Milestone 20):**
 - CONDSTORE is used when advertised: changed flags are fetched with
   `CHANGEDSINCE`, and the highest MODSEQ is persisted per mailbox in
   `sync_state`.
-- Without CONDSTORE, flag reconciliation falls back to fetching flags for the
-  upstream UID set; this path is covered by a dedicated test.
-- UID-based search remains the fallback for message discovery and deletion.
-- QRESYNC `VANISHED` parsing is not implemented. `async-imap` 0.12 does not
-  expose QRESYNC response data, so the implementation does not claim QRESYNC
-  support; deletion reconciliation uses UID comparison instead. Full
-  QRESYNC/VANISHED synchronization is tracked by G102.
-- `cargo test`: 124 unit tests and 4 protocol integration tests pass.
-- Commit: b481a5f.
+- QRESYNC is used when the upstream advertises it and a persisted UIDVALIDITY
+  and MODSEQ exist. `src/upstream/qresync.rs` opens a short-lived authenticated
+  connection, issues `SELECT <mailbox> (QRESYNC (<uidvalidity> <modseq>))` over
+  the public `async-imap` raw response API, and parses `VANISHED (EARLIER)`.
+- Expunged UIDs are deleted directly without a full UID scan. New messages are
+  still discovered with `UID SEARCH UID <last+1>:*`; flag changes use
+  CONDSTORE.
+- Without QRESYNC, or on an initial sync without a MODSEQ checkpoint, the
+  existing UID/CONDSTORE full reconciliation path runs. This fallback is tested.
+- Tests: `upstream::qresync::tests::selects_qresync_and_collects_vanished_uids`,
+  `upstream::sync::tests::qresync_vanished_uids_remove_local_messages`, and the
+  existing CONDSTORE/fallback tests.
+- G102 is achieved. Validation: `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  pass.
 
 ### G37 — Implement UID-based fallback synchronization ✅
 
@@ -2471,9 +2477,8 @@ Test:
   `incremental_sync_updates_flags_and_removes_deleted_messages`.
 - QRESYNC capability detection:
   `upstream::client::tests::maps_advertised_capabilities` and
-  `unsupported_capabilities_default_to_false`. Full QRESYNC/VANISHED remains
-  deferred to G102 because `async-imap` 0.12 does not expose QRESYNC response
-  data.
+  `unsupported_capabilities_default_to_false`. Full QRESYNC/VANISHED was later
+  implemented by G102.
 - Fallback synchronization:
   `fallback_sync_without_condstore_reconciles_flags`.
 - Reconnection: `checkpoint_survives_restart_and_resumes_sync`,
@@ -2496,8 +2501,7 @@ Test:
 - `cargo test` passed: 209 library tests, 3 integration tests, 4 codec tests,
   and 1 ignored real-client test.
 
-**Status:** Achieved for the implemented UID/CONDSTORE paths. Full
-QRESYNC/VANISHED synchronization is deferred to G102.
+**Status:** Achieved. QRESYNC/VANISHED is implemented by G102.
 
 ### G90 — Implement IMAP integration tests ✅
 
@@ -2626,9 +2630,10 @@ served simultaneously from one local IMAP server.
 
 # 15. Future extensions and client compatibility
 
-### G93 — Implement SMTP submission and persistent Outbox ⏸
+### G93 — Implement SMTP submission and persistent Outbox ✅
 
-Future goal.
+**Status:** Achieved (2026-12-16, Milestone 11). The operator promoted the
+previously deferred milestone.
 
 **Requirements:**
 - Local message submission.
@@ -2638,7 +2643,53 @@ Future goal.
 - Retry handling.
 - Submission status.
 
-This goal must be implemented after the core IMAP caching functionality is stable.
+**Implementation details:**
+- `src/config/settings.rs` and `src/config/accounts_file.rs` — optional
+  `[accounts.smtp]` settings: host, port, security (`tls`, `starttls`, or
+  explicit `plaintext`), username, optional credential reference, envelope
+  sender, TLS server name, maximum attempts, and retry backoff. Plaintext
+  requires `allow_plaintext = true`.
+- `src/database/migrations/m20261216_000007_create_outbox.rs` and
+  `src/database/outbox.rs` — persistent `outbox` table and operations:
+  enqueue once per message, select due work, claim, mark submitted, retry with
+  backoff, mark permanently failed, list status, and requeue entries left in
+  `submitting` by an interrupted process.
+- `src/service.rs` — `APPEND` to a local-only mailbox named `Outbox` extracts
+  `From`, `To`, `Cc`, and `Bcc`, rejects messages without recipients, stores the
+  message and content, then queues one Outbox row. Offline composition uses the
+  existing local `APPEND` path.
+- `src/smtp/client.rs` — minimal SMTP submission client with implicit TLS,
+  STARTTLS, certificate and hostname verification through the shared TLS
+  factory, `AUTH PLAIN`/`AUTH LOGIN`, envelope validation, CRLF normalization,
+  and dot-stuffing.
+- `src/smtp/worker.rs` — one-pass and periodic submission, account-scoped
+  workers, exponential backoff capped at one hour, permanent failure after the
+  configured attempt limit, and graceful shutdown.
+- `src/main.rs` — creates `account/Outbox` for every account with SMTP settings,
+  starts the worker when at least one account is configured, logs submission
+  counts, and includes Outbox status counts in `--health`.
+
+**Semantics and limitations:**
+- The Outbox is account-scoped and local-only; synchronization skips it.
+- A submitted message remains in the Outbox mailbox with status `submitted`; it
+  is not moved to a Sent mailbox automatically.
+- SMTP authentication supports PLAIN and LOGIN. Servers requiring other
+  mechanisms are reported as unsupported.
+- Delivery status reports (DSN) and a policy editing UI are not implemented.
+
+**Tests:**
+- `config::accounts_file::tests::loads_smtp_submission_settings`
+- `service::tests::appending_to_outbox_queues_a_submission`
+- `service::tests::outbox_rejects_messages_without_recipients`
+- `smtp::client::tests::submits_plaintext_message_with_auth`
+- `smtp::worker::tests::submits_due_outbox_message`
+- `smtp::worker::tests::startup_requeues_interrupted_submissions`
+- `smtp::worker::tests::retries_transient_smtp_failure`
+- `smtp::worker::tests::backoff_grows_and_caps`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+pass.
 
 ### G94 — Implement advanced mailbox policies ✅
 
@@ -2949,13 +3000,9 @@ synchronizer is not part of M1-service.
 
 **Commit:** `e06d3d5` on `feature/G100-G101-internal-adapters`; merged as `af54b01`.
 
-### G102 — Implement full QRESYNC/VANISHED synchronization ⏸
+### G102 — Implement full QRESYNC/VANISHED synchronization ✅
 
-Future goal.
-
-Complete QRESYNC synchronization once the upstream client exposes QRESYNC
-response data, including `VANISHED`, or replace the client layer with one that
-does.
+**Status:** Achieved (2026-12-16, Milestone 20).
 
 **Requirements:**
 - Parse and apply QRESYNC `VANISHED (EARLIER)` responses.
@@ -2964,14 +3011,27 @@ does.
 - Fall back to UID/CONDSTORE when the upstream does not advertise QRESYNC.
 - Test initial, incremental, reconnection, and remote-deletion paths.
 
-This goal is deferred because `async-imap` 0.12 does not expose QRESYNC response
-data. G36 remains partial until this goal is achieved.
-
-**Audit (2026-12-15):** still deferred. `async-imap` 0.12 offers only
-`SELECT`/`SELECT (CONDSTORE)`; it has no QRESYNC parameter API. `imap-proto`
-parses `VANISHED`, but `async-imap` routes it to
-`UnsolicitedResponse::Other` rather than exposing it through mailbox selection
-or UID FETCH results. The existing UID/CONDSTORE fallback remains in use.
+**Implementation evidence:**
+- `async-imap` 0.12 still does not expose a QRESYNC `Session` API. The project
+  therefore uses the public `Client` raw-response surface: it writes a tagged
+  `LOGIN` and `SELECT ... (QRESYNC (...))` to the underlying stream and reads
+  parsed responses with `Client::read_response`. No dependency fork or private
+  API is used.
+- `src/upstream/qresync.rs` — `QresyncRequest`, `QresyncSelection`, command
+  quoting, authentication error mapping, and expansion of `VANISHED` UID
+  ranges.
+- `src/upstream/sync.rs` — uses QRESYNC only when advertised and a persisted
+  UIDVALIDITY/MODSEQ pair exists. Vanished UIDs are deleted directly; the full
+  UID set scan is skipped. Cursor updates preserve the last checked UID and
+  highest MODSEQ.
+- Fallback: missing QRESYNC capability, missing checkpoint, or a direct
+  `sync_account` call uses the UID/CONDSTORE path.
+- Tests cover the QRESYNC selection, vanished-UID application, CONDSTORE flag
+  updates, and the non-CONDSTORE fallback.
+- Known limitation: the QRESYNC `SELECT` uses a separate short-lived connection
+  because `async-imap` does not expose the parameters on an authenticated
+  `Session`. This costs one extra connection per mailbox and does not change
+  the persisted checkpoint.
 
 ---
 
@@ -3136,8 +3196,8 @@ The initial usable release is considered complete when the following goals are a
 - G75–G92: Reliability, security, and testing.
 - G103–G106: IMAP client compatibility completion.
 
-Offline modifications (G70–G74) and SMTP/Outbox (G93) can follow as subsequent
-releases. Milestones 15–18 cover G94 and G99–G101.
+Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
+(G102) are achieved. Milestones 15–20 cover G94, G99–G102.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 
@@ -3238,7 +3298,7 @@ Our own implementation will provide:
 - Search.
 - Offline reading.
 - Offline modification synchronization.
-- Future SMTP and Outbox functionality.
+- SMTP and Outbox functionality.
 
 The system should make remote email feel like locally available mail while maintaining synchronization with the upstream IMAP server.
 
