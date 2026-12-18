@@ -123,6 +123,10 @@ pub struct ServerArgs {
     #[arg(long, default_value_t = 86_400)]
     pub full_reconciliation_interval_seconds: u64,
 
+    /// Allow retained cached-only accounts to be served read-only.
+    #[arg(long)]
+    pub cached_only_serving: bool,
+
     /// Dedicated internal synchronization listener. Disabled by default.
     #[arg(long)]
     pub sync_listen: Option<SocketAddr>,
@@ -225,6 +229,19 @@ pub struct AccountNameArgs {
     pub config: ConfigArgs,
     /// Local account name.
     pub name: String,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountCachedOnlyArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
+    /// Enable or disable cached-only serving for this account.
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub enabled: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -416,6 +433,8 @@ pub enum AccountCommand {
     Enable(AccountNameArgs),
     /// Retain an account as cached-only.
     Remove(AccountNameArgs),
+    /// Set the cached-only serving opt-in for an account.
+    CachedOnly(AccountCachedOnlyArgs),
     /// Permanently delete an account and its cache.
     Purge(AccountPurgeArgs),
     /// Import account metadata from TOML.
@@ -550,6 +569,7 @@ impl ConfigArgs {
             full_reconciliation_interval: Duration::from_secs(86_400),
             reload_source: None,
             reload_source_is_config: false,
+            cached_only_serving: false,
             reload_interval: Duration::from_secs(30),
             log_level: self.log_level.clone(),
             sync_listen: None,
@@ -581,6 +601,7 @@ impl ServerArgs {
         config.polling_interval = Duration::from_secs(self.polling_interval_seconds);
         config.full_reconciliation_interval =
             Duration::from_secs(self.full_reconciliation_interval_seconds);
+        config.cached_only_serving = self.cached_only_serving;
         if let Some(path) = &self.config.config_file {
             config.reload_source = Some(path.clone());
             config.reload_source_is_config = true;

@@ -340,6 +340,10 @@ async fn print_health(
         .list_accounts()
         .await
         .context("failed to load accounts for policy reporting")?;
+    let account_models = database
+        .list_account_models()
+        .await
+        .context("failed to load account lifecycle metadata")?;
     let account_ids: Vec<(String, AccountId)> = stored_accounts
         .iter()
         .map(|account| (account.name.clone(), account.id))
@@ -369,6 +373,14 @@ async fn print_health(
             let stored = stored_accounts
                 .iter()
                 .find(|stored| stored.name == account.name);
+            let model = account_models
+                .iter()
+                .find(|model| model.local_name == account.name);
+            let usage_bytes = account
+                .mailbox_usage
+                .iter()
+                .map(|(_, usage)| usage)
+                .sum::<u64>();
             let policy = stored.map(|stored| policies.account_policy(stored.id));
             let mailbox_policies = stored
                 .map(|stored| {
@@ -393,6 +405,9 @@ async fn print_health(
             serde_json::json!({
                 "name": account.name,
                 "status": format!("{:?}", account.status),
+                "lifecycle": model.map(|model| model.lifecycle.as_str()),
+                "cached_only_serving": model.map(|model| model.cached_only_serving),
+                "usage_bytes": usage_bytes,
                 "last_successful_sync": account.last_successful_sync,
                 "last_attempted_sync": account.last_attempted_sync,
                 "last_error": account.last_error,
@@ -612,6 +627,7 @@ async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()>
                     "host": account.upstream_host,
                     "port": account.upstream_port,
                     "security": account.tls_mode,
+                    "cached_only_serving": account.cached_only_serving,
                 })
             })
             .collect::<Vec<_>>();
@@ -787,6 +803,36 @@ async fn account_set_lifecycle(
         println!("account {} is now {}", args.name, lifecycle.as_str());
     }
     database.close().await?;
+    Ok(())
+}
+
+async fn account_set_cached_only(args: &imapcacheproxy::cli::AccountCachedOnlyArgs) -> Result<()> {
+    let config = args.config.load()?;
+    if let Some(response) = control_request(
+        &config,
+        &ControlRequest::SetCachedOnlyServing {
+            name: args.name.clone(),
+            enabled: args.enabled,
+        },
+    )
+    .await?
+    {
+        ensure_control_ok(&response)?;
+    } else {
+        let database = open_writable_database(&config.database_path).await?;
+        database
+            .set_cached_only_serving(&args.name, args.enabled)
+            .await?;
+        database.close().await?;
+    }
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"name": args.name, "cached_only_serving": args.enabled})
+        );
+    } else {
+        println!("account {} cached_only_serving={}", args.name, args.enabled);
+    }
     Ok(())
 }
 
@@ -1131,6 +1177,7 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
     let config = args.config.load()?;
     let database = open_readonly_database(&config.database_path).await?;
     let accounts = database.list_accounts().await?;
+    let account_models = database.list_account_models().await?;
     let account_ids: Vec<(String, AccountId)> = accounts
         .iter()
         .map(|account| (account.name.clone(), account.id))
@@ -1155,8 +1202,13 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
                     })
                 })
                 .collect::<Vec<_>>();
+            let model = account_models
+                .iter()
+                .find(|model| model.local_name == account.name);
             serde_json::json!({
                 "account": account.name,
+                "lifecycle": model.map(|model| model.lifecycle.as_str()),
+                "cached_only_serving": model.map(|model| model.cached_only_serving),
                 "policy": policy_json(policy),
                 "mailboxes": mailboxes,
             })
@@ -1192,14 +1244,20 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
     let config = args.config.load()?;
     let database = open_readonly_database(&config.database_path).await?;
     let report = database.health_report().await?;
+    let account_models = database.list_account_models().await?;
     if args.output.json {
         let accounts = report
             .accounts
             .iter()
             .map(|account| {
+                let model = account_models
+                    .iter()
+                    .find(|model| model.local_name == account.name);
                 serde_json::json!({
                     "name": account.name,
                     "status": format!("{:?}", account.status),
+                    "lifecycle": model.map(|model| model.lifecycle.as_str()),
+                    "cached_only_serving": model.map(|model| model.cached_only_serving),
                     "last_successful_sync": account.last_successful_sync,
                     "last_attempted_sync": account.last_attempted_sync,
                     "last_error": account.last_error,
@@ -1304,6 +1362,25 @@ async fn cache_stats(args: &imapcacheproxy::cli::CacheStatsArgs) -> Result<()> {
     let store = FilesystemMessageStore::open(&config.storage_path)
         .context("failed to prepare message storage")?;
     let usage = measure_storage(&store, &database, &database).await?;
+    let accounts = database
+        .health_report()
+        .await?
+        .accounts
+        .into_iter()
+        .map(|account| {
+            let bytes = account
+                .mailbox_usage
+                .iter()
+                .map(|(_, usage)| usage)
+                .sum::<u64>();
+            serde_json::json!({
+                "name": account.name,
+                "usage_bytes": bytes,
+                "known_messages": account.known_messages,
+                "cached_messages": account.cached_messages,
+            })
+        })
+        .collect::<Vec<_>>();
     let value = serde_json::json!({
         "total_bytes": usage.total_bytes,
         "complete_messages": usage.complete_messages,
@@ -1312,6 +1389,7 @@ async fn cache_stats(args: &imapcacheproxy::cli::CacheStatsArgs) -> Result<()> {
         "missing_files": usage.missing_files,
         "orphaned_files": usage.orphaned_files,
         "growth_bytes": usage.growth_bytes,
+        "accounts": accounts,
     });
     if args.output.json {
         println!("{value}");
@@ -1375,6 +1453,7 @@ async fn main() -> Result<()> {
             AccountCommand::Remove(args) => {
                 account_set_lifecycle(&args, AccountLifecycle::CachedOnly).await
             }
+            AccountCommand::CachedOnly(args) => account_set_cached_only(&args).await,
             AccountCommand::Purge(args) => account_purge(&args).await,
             AccountCommand::Import(args) => account_import(&args).await,
             AccountCommand::Export(args) => account_export(&args).await,
@@ -1543,7 +1622,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let database = Arc::new(database);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
-        .with_shared_policies(Arc::clone(&policies));
+        .with_shared_policies(Arc::clone(&policies))
+        .with_cached_only_serving(config.cached_only_serving);
     match TlsConnectorFactory::from_system(None) {
         Ok(tls) => {
             service = service.with_content_source(Arc::new(LazyContentSource {
@@ -1738,12 +1818,19 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let allowed_ids = account_configs
         .iter()
         .filter(|configured| {
-            matches!(configured.lifecycle, AccountLifecycle::Active)
-                && (configured.local_users.is_empty()
-                    || configured
-                        .local_users
-                        .iter()
-                        .any(|allowed| allowed.eq_ignore_ascii_case(&local_user)))
+            let user_allowed = configured.local_users.is_empty()
+                || configured
+                    .local_users
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(&local_user));
+            let lifecycle_allowed = match configured.lifecycle {
+                AccountLifecycle::Active => true,
+                AccountLifecycle::CachedOnly => {
+                    config.cached_only_serving && configured.cached_only_serving
+                }
+                AccountLifecycle::PendingAuth | AccountLifecycle::Disabled => false,
+            };
+            user_allowed && lifecycle_allowed
         })
         .filter_map(|configured| {
             accounts
@@ -1758,15 +1845,18 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     );
     let _control_task = if mode == RunMode::Full {
         let control_runtime = Arc::new(ControlRuntime::new(
-            Arc::clone(&database),
-            Arc::clone(&store),
-            Arc::clone(&auth),
-            sync_scheduler
-                .as_ref()
-                .map(|runtime| Arc::clone(&runtime.scheduler)),
-            Arc::clone(&policies),
-            local_user.clone(),
-            config.retention.content_retention,
+            imapcacheproxy::control::ControlRuntimeConfig {
+                database: Arc::clone(&database),
+                store: Arc::clone(&store),
+                auth: Arc::clone(&auth),
+                scheduler: sync_scheduler
+                    .as_ref()
+                    .map(|runtime| Arc::clone(&runtime.scheduler)),
+                policies: Arc::clone(&policies),
+                local_user: local_user.clone(),
+                global_retention: config.retention.content_retention,
+                cached_only_serving_allowed: config.cached_only_serving,
+            },
         ));
         let control_socket = control::default_socket_path(&config);
         let listener = control::bind(&control_socket).with_context(|| {

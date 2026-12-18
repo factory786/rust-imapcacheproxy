@@ -105,6 +105,7 @@ struct Session {
     user: Option<AuthenticatedUser>,
     selected: Option<MailboxSnapshot>,
     read_only: bool,
+    selected_cached_only: bool,
 }
 
 /// Serve one client connection.
@@ -133,6 +134,7 @@ pub async fn handle_connection(
         user: None,
         selected: None,
         read_only: false,
+        selected_cached_only: false,
     };
 
     loop {
@@ -253,6 +255,34 @@ impl Session {
                     .await?;
                     return Ok(Action::Continue);
                 }
+                if self.selected_cached_only
+                    && !matches!(
+                        command.name.as_str(),
+                        "LIST"
+                            | "LSUB"
+                            | "STATUS"
+                            | "SELECT"
+                            | "EXAMINE"
+                            | "SEARCH"
+                            | "FETCH"
+                            | "UID"
+                            | "CLOSE"
+                            | "UNSELECT"
+                            | "NOOP"
+                            | "LOGOUT"
+                            | "CAPABILITY"
+                    )
+                {
+                    write_line(
+                        writer,
+                        &format!(
+                            "{tag} NO [CANNOT] {} is not allowed on a cached-only account",
+                            command.name
+                        ),
+                    )
+                    .await?;
+                    return Ok(Action::Continue);
+                }
                 let result = match command.name.as_str() {
                     "LIST" | "LSUB" => self.list(&command, writer).await,
                     "SELECT" => self.select(&command, writer, false).await,
@@ -271,6 +301,7 @@ impl Session {
                     "CLOSE" | "UNSELECT" => {
                         self.selected = None;
                         self.read_only = false;
+                        self.selected_cached_only = false;
                         write_line(writer, &format!("{tag} OK CLOSE completed")).await
                     }
                     "CHECK" => write_line(writer, &format!("{tag} OK CHECK completed")).await,
@@ -312,8 +343,12 @@ impl Session {
             return Ok(());
         }
         let accounts = self.auth.authenticate(&command.args[0], &command.args[1]);
-        match accounts {
-            Some(accounts) if !accounts.is_empty() => {
+        let accounts = match accounts {
+            Some(accounts) => self.backend.accessible_accounts(&accounts).await?,
+            None => Vec::new(),
+        };
+        match (!accounts.is_empty()).then_some(accounts) {
+            Some(accounts) => {
                 self.user = Some(AuthenticatedUser { accounts });
                 write_line(writer, &format!("{} OK LOGIN completed", command.tag)).await?;
             }
@@ -407,6 +442,7 @@ impl Session {
             return Ok(());
         };
         let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        let cached_only = self.backend.is_cached_only(scoped.mailbox.account).await?;
         let snapshot = self.backend.snapshot(scoped).await?;
         write_line(writer, &format!("* FLAGS {SELECT_FLAGS}")).await?;
         write_line(writer, &format!("* {} EXISTS", snapshot.messages.len())).await?;
@@ -426,6 +462,7 @@ impl Session {
             &format!("* OK [PERMANENTFLAGS {PERMANENT_FLAGS}] flags permitted"),
         )
         .await?;
+        self.selected_cached_only = cached_only;
         self.selected = Some(snapshot);
         self.read_only = read_only;
         let mode = if read_only { "READ-ONLY" } else { "READ-WRITE" };
@@ -552,6 +589,7 @@ impl Session {
                 {
                     self.selected = None;
                     self.read_only = false;
+                    self.selected_cached_only = false;
                 }
                 write_line(writer, &format!("{} OK DELETE completed", command.tag)).await?;
             }
@@ -1256,8 +1294,20 @@ impl Session {
             .await?;
             return Ok(());
         };
+        let nested_name = subcommand.to_ascii_uppercase();
+        if self.selected_cached_only && !matches!(nested_name.as_str(), "FETCH" | "SEARCH") {
+            write_line(
+                writer,
+                &format!(
+                    "{} NO [CANNOT] UID {} is not allowed on a cached-only account",
+                    command.tag, nested_name
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
         let mut nested = command.clone();
-        nested.name = subcommand.to_ascii_uppercase();
+        nested.name = nested_name;
         nested.raw_args = command
             .raw_args
             .split_once(char::is_whitespace)

@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use serde_json::json;
 
-use crate::config::{EffectiveMailboxPolicy, PolicyRegistry};
+use crate::config::{AccountLifecycle, EffectiveMailboxPolicy, PolicyRegistry};
 use crate::database::{
     Database, MailboxOperation, MailboxSyncCheckpoint, MailboxSyncCursor, OutboxMessage,
     PendingBodyDownload, SyncEvent,
@@ -48,6 +48,7 @@ pub struct MailboxService {
     content_source: Option<Arc<dyn UpstreamContentSource>>,
     content_coordinator: ContentFetchCoordinator,
     policies: Arc<RwLock<PolicyRegistry>>,
+    cached_only_serving_allowed: bool,
 }
 
 /// Fetches complete message content from an account's upstream server.
@@ -69,7 +70,13 @@ impl MailboxService {
             content_source: None,
             content_coordinator: ContentFetchCoordinator::new(),
             policies: Arc::new(RwLock::new(PolicyRegistry::default())),
+            cached_only_serving_allowed: false,
         }
+    }
+
+    pub fn with_cached_only_serving(mut self, allowed: bool) -> Self {
+        self.cached_only_serving_allowed = allowed;
+        self
     }
 
     pub fn with_content_source(mut self, source: Arc<dyn UpstreamContentSource>) -> Self {
@@ -410,6 +417,62 @@ impl MailboxService {
         self.store.remove(&StorageReference::new(reference)?)
     }
 
+    /// Filter account identifiers to those the local listener may expose.
+    ///
+    /// Active accounts are always accessible. Cached-only accounts require the
+    /// global permission and their own opt-in. Disabled and pending accounts
+    /// are never exposed.
+    pub async fn accessible_accounts(&self, account_ids: &[AccountId]) -> Result<Vec<AccountId>> {
+        let mut accessible = Vec::new();
+        for account_id in account_ids {
+            let model = self
+                .database
+                .list_account_models()
+                .await?
+                .into_iter()
+                .find(|model| model.id == i64::try_from(account_id.get()).unwrap_or(-1));
+            let Some(model) = model else {
+                continue;
+            };
+            let lifecycle = model
+                .lifecycle
+                .parse()
+                .unwrap_or(AccountLifecycle::Disabled);
+            let allowed = match lifecycle {
+                AccountLifecycle::Active => true,
+                AccountLifecycle::CachedOnly => {
+                    self.cached_only_serving_allowed && model.cached_only_serving
+                }
+                AccountLifecycle::PendingAuth | AccountLifecycle::Disabled => false,
+            };
+            if allowed {
+                accessible.push(*account_id);
+            }
+        }
+        Ok(accessible)
+    }
+
+    pub async fn is_cached_only(&self, account: AccountId) -> Result<bool> {
+        let model = self
+            .database
+            .list_account_models()
+            .await?
+            .into_iter()
+            .find(|model| model.id == i64::try_from(account.get()).unwrap_or(-1));
+        Ok(model
+            .map(|model| model.lifecycle == AccountLifecycle::CachedOnly.as_str())
+            .unwrap_or(false))
+    }
+
+    async fn ensure_writable(&self, account: AccountId) -> Result<()> {
+        if self.is_cached_only(account).await? {
+            return Err(Error::Unsupported(
+                "account is cached-only and is available for read-only access".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn list_mailboxes(&self, account_ids: &[AccountId]) -> Result<Vec<ScopedMailbox>> {
         let mut result = Vec::new();
         for account_id in account_ids {
@@ -476,6 +539,7 @@ impl MailboxService {
         local_name: &str,
     ) -> Result<ScopedMailbox> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        self.ensure_writable(scoped.mailbox.account).await?;
         if scoped.mailbox.local_only {
             self.remove_mailbox_content(&scoped.mailbox).await?;
             self.database.delete_mailbox(scoped.mailbox.id).await?;
@@ -532,6 +596,7 @@ impl MailboxService {
         new_name: &str,
     ) -> Result<ScopedMailbox> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        self.ensure_writable(scoped.mailbox.account).await?;
         let account = self.database.find_account(scoped.mailbox.account).await?;
         let remote_name = match split_local_mailbox_name(new_name) {
             Ok((account_name, remote_name)) if account_name == account.name => {
@@ -596,6 +661,7 @@ impl MailboxService {
         content: &[u8],
     ) -> Result<Message> {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
+        self.ensure_writable(scoped.mailbox.account).await?;
         let parsed = parse_message_metadata(content);
         let outbox = if scoped.mailbox.local_only
             && scoped.mailbox.remote_name.eq_ignore_ascii_case("Outbox")
@@ -741,6 +807,7 @@ impl MailboxService {
                 if account.name != account_name {
                     continue;
                 }
+                self.ensure_writable(*account_id).await?;
                 let mailbox = self
                     .database
                     .create_local_mailbox(*account_id, remote_name)
@@ -754,6 +821,7 @@ impl MailboxService {
         if account_ids.len() == 1 {
             let account_id = account_ids[0];
             let account = self.database.find_account(account_id).await?;
+            self.ensure_writable(account_id).await?;
             let mailbox = self
                 .database
                 .create_local_mailbox(account_id, local_name)
@@ -818,6 +886,7 @@ impl MailboxService {
         uidvalidity: u32,
         update: &FlagUpdate,
     ) -> Result<Vec<Message>> {
+        self.ensure_writable(scoped.mailbox.account).await?;
         let mut updated = Vec::new();
         for uid in &update.uids {
             let Some(message) = self
@@ -862,6 +931,7 @@ impl MailboxService {
         uidvalidity: u32,
         uids: Option<Vec<u32>>,
     ) -> Result<Vec<u32>> {
+        self.ensure_writable(scoped.mailbox.account).await?;
         let explicit = uids.is_some();
         let candidates = match uids {
             Some(uids) => uids,
@@ -927,6 +997,8 @@ impl MailboxService {
         uids: &[u32],
         move_messages: bool,
     ) -> Result<bool> {
+        self.ensure_writable(source.mailbox.account).await?;
+        self.ensure_writable(destination.mailbox.account).await?;
         if source.mailbox.local_only && !destination.mailbox.local_only {
             return Err(Error::Unsupported(
                 "copy or move from a local-only mailbox to an upstream mailbox is not supported"
@@ -1063,6 +1135,9 @@ impl MailboxService {
             .database
             .find_mailbox(message.identity.mailbox())
             .await?;
+        if self.is_cached_only(mailbox.account).await? {
+            return Ok(message.clone());
+        }
         if mailbox.local_only {
             return Ok(message.clone());
         }
@@ -1867,6 +1942,125 @@ mod tests {
         assert!(operations
             .iter()
             .any(|operation| operation.operation_type == "delete"));
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_only_access_requires_global_and_per_account_permission() {
+        let mut fixture = fixture().await;
+        fixture
+            .database
+            .set_account_lifecycle("work", AccountLifecycle::CachedOnly)
+            .await
+            .unwrap();
+
+        assert!(fixture
+            .service
+            .accessible_accounts(&[fixture.account])
+            .await
+            .unwrap()
+            .is_empty());
+
+        fixture
+            .database
+            .set_cached_only_serving("work", true)
+            .await
+            .unwrap();
+        assert!(fixture
+            .service
+            .accessible_accounts(&[fixture.account])
+            .await
+            .unwrap()
+            .is_empty());
+
+        fixture.service = MailboxService::new(
+            Arc::clone(&fixture.database),
+            Arc::clone(&fixture.store) as Arc<dyn MessageStore>,
+        )
+        .with_cached_only_serving(true);
+        assert_eq!(
+            fixture
+                .service
+                .accessible_accounts(&[fixture.account])
+                .await
+                .unwrap(),
+            vec![fixture.account]
+        );
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_only_accounts_reject_writes_and_do_not_contact_upstream() {
+        let fixture = fixture().await;
+        fixture
+            .database
+            .set_account_lifecycle("work", AccountLifecycle::CachedOnly)
+            .await
+            .unwrap();
+        fixture
+            .database
+            .set_cached_only_serving("work", true)
+            .await
+            .unwrap();
+        let source = Arc::new(CountingContentSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let service = MailboxService::new(
+            Arc::clone(&fixture.database),
+            Arc::clone(&fixture.store) as Arc<dyn MessageStore>,
+        )
+        .with_cached_only_serving(true)
+        .with_content_source(source.clone());
+
+        let update = FlagUpdate {
+            uids: vec![1],
+            mode: FlagUpdateMode::Add,
+            flags: Flags {
+                seen: true,
+                ..Flags::default()
+            },
+        };
+        assert!(matches!(
+            service.update_flags(&scoped(&fixture), 1, &update).await,
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            service
+                .append_local_message(
+                    &[fixture.account],
+                    "work/INBOX",
+                    Flags::default(),
+                    None,
+                    b"Subject: new\r\n\r\nbody\r\n"
+                )
+                .await,
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            service
+                .create_mailbox(&[fixture.account], "work/Local")
+                .await,
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            service
+                .delete_local_mailbox(&[fixture.account], "work/INBOX")
+                .await,
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            service
+                .rename_local_mailbox(&[fixture.account], "work/INBOX", "work/Archive")
+                .await,
+            Err(Error::Unsupported(_))
+        ));
+
+        let message = service
+            .ensure_message_content(&fixture.message)
+            .await
+            .unwrap();
+        assert!(!message.content.is_complete());
+        assert_eq!(source.calls.load(Ordering::SeqCst), 0);
         fixture.database.close().await.unwrap();
     }
 }

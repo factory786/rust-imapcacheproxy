@@ -475,6 +475,8 @@ pub struct Config {
     pub reload_source: Option<PathBuf>,
     /// Whether `reload_source` is a full configuration file rather than an accounts file.
     pub reload_source_is_config: bool,
+    /// Global permission to serve retained accounts whose lifecycle is `cached_only`.
+    pub cached_only_serving: bool,
     /// Interval between configuration file checks.
     pub reload_interval: Duration,
     /// Default logging filter when `RUST_LOG` is not set.
@@ -514,6 +516,7 @@ impl Default for Config {
             full_reconciliation_interval: Duration::from_secs(24 * 60 * 60),
             reload_source: None,
             reload_source_is_config: false,
+            cached_only_serving: false,
             reload_interval: Duration::from_secs(30),
             log_level: "info".to_string(),
             sync_listen: None,
