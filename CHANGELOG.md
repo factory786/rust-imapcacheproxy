@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, and D064.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, and D065.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CAPABILITY-based `--auth-method auto` selection with `EXTERNAL`, `XOAUTH2`,
   and `LOGIN`/`LOGINDISABLED` handling, explicit-method override, and fallback
   from OAuth to a stored password (G122; D039).
+- Loopback web GUI and native desktop GUI for account and authentication
+  management through `account gui` and `auth gui`; token-protected web API,
+  strict CSP, confirmed purge, shared CLI backend, and inherited-FD secret
+  transport on Unix (G123; D065).
 - OAuth refresh-token exchange with short-lived access-token caching, refresh
   token rotation, endpoint validation, and cache invalidation on vault
   lock/unlock/refresh (G119; D032, D045, D046).

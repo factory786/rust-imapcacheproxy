@@ -934,6 +934,8 @@ The application will need dependencies for:
 - Error handling.
 - Message parsing and MIME handling.
 - Search indexing.
+- Operator web GUI.
+- Native desktop GUI.
 - Test infrastructure.
 
 Specific crate selections remain subject to evaluation.
@@ -1534,14 +1536,22 @@ and native desktop GUIs.
 
 **Dependencies:** G118, G119.
 
-**Status:** 🟡 Partial. G122 is achieved. G121 and G123 are not started.
-Post-release backlog; not required for Milestones 1–25.
+**Status:** 🟡 Partial. G122 and G123 are achieved. G121 remains post-release
+backlog; not required for Milestones 1–25.
 
 **Implementation evidence (G122):** `AuthMethod::Auto` persists the method;
 `auth start --method auto` stores a password, OAuth refresh token, or client
 certificate. After TLS, the unauthenticated client issues `CAPABILITY` and
 selects EXTERNAL, XOAUTH2, or LOGIN with `LOGINDISABLED` enforcement. Explicit
 methods bypass auto selection. See `GOALS.md` G122 for tests.
+
+**Implementation evidence (G123):** `account gui` and `auth gui` start a
+loopback-only axum web GUI; `--native` starts an eframe/egui desktop GUI. Both
+use `src/gui/operator.rs`, which invokes the existing CLI account/auth commands
+and passes secrets through inherited Unix file descriptors. The web GUI uses a
+random launch token, `HttpOnly` `SameSite=Strict` cookie, `X-GUI-Request`
+header, strict CSP, and embedded assets. See `GOALS.md` G123 for tests and
+limitations.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1612,11 +1622,11 @@ and revisit conditions are in `DECISIONS.md`.
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
 | 25 | Multi-user vault access | G120 | ✅ Complete | D042 |
-| 26 | Post-release hardening and operator GUI | G121, G122, G123 | 🟡 Partial | D030, D041, D057, D065 |
+| 26 | Post-release hardening and operator GUI | G121, G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
 
 Milestones 10–25 are complete. Milestone 25 implemented multi-user vault key
-wrapping as the final required milestone. Milestone 26 is post-release
-hardening backlog.
+wrapping as the final required milestone. Milestone 26 is post-release work:
+G122 and G123 are complete, and G121 remains backlog.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
@@ -2296,6 +2306,8 @@ Date:
 | Multiple upstream accounts | Implemented; database-authoritative with stable UUIDs | D007, D024, D025 |
 | Credential storage | Environment variables keyed by `auth_reference`; encrypted vault pending G118 | D023, D030, D031 |
 | SMTP implementation | Implemented (G93) | D020, D034, D063 |
+| Operator web GUI | Implemented: axum 0.8, loopback only | D065 |
+| Native desktop GUI | Implemented: eframe/egui 0.38.1 | D065 |
 
 ## 18.2 Legacy decision records
 

@@ -10,6 +10,7 @@ pub mod config;
 pub mod control;
 pub mod database;
 pub mod error;
+pub mod gui;
 pub mod internal;
 pub mod mailbox;
 mod message_parse;

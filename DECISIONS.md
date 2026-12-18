@@ -62,10 +62,12 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
-| 26 — Post-Release Hardening and Operator GUI | G121, G122, G123 | 🟡 Partial | D030, D041, D057, D065 |
+| 26 — Post-Release Hardening and Operator GUI | G121 | 🟡 Partial | D030, D041, D057 |
+| 26 — Post-Release Hardening and Operator GUI | G122, G123 | ✅ Achieved | D039, D065 |
 
 All required milestones 1–25 are complete according to `GOALS.md` and
-`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release hardening backlog.
+`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release work: G122 and G123
+are achieved, and G121 remains backlog.
 
 ## 5. Decided
 
@@ -262,6 +264,7 @@ plan, and process documents.
 | §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
 | §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
 | §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| §4.6 operator GUI | D065 |
 | §5 online, offline, and degraded operation | D028, D060 |
 | §6 IMAP protocol requirements | D003, D028, D059 |
 | §7 synchronization consistency | D015, D028 |
@@ -294,13 +297,14 @@ plan, and process documents.
 | §10.2 local TLS review | D012, D048 |
 | §10.3 control socket security | D008, D021, D022 |
 | §10.4 credential vault | D023, D030, D031, D041, D047 |
+| §10.5 operator GUI | D065 |
 | §11.1 SMTP and Outbox | D020, D034, D063 |
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D064 |
+| §12 architectural decisions | D001–D065 |
 
 ### 11.3 GOALS.md
 
@@ -327,6 +331,7 @@ plan, and process documents.
 | G118 credential vault | D030, D031, D041, D047, D052, D057 |
 | G119 dynamic authentication | D032, D039, D040, D045, D046, D054, D055, D056 |
 | G120 multi-user vault | D042 |
+| G123 operator GUI | D065 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -344,6 +349,7 @@ plan, and process documents.
 | Milestone 23 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
 | Milestone 24 vault and authentication | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D054, D057 |
 | Milestone 25 multi-user vault | D042 |
+| Milestone 26 operator GUI | D065 |
 
 ### 11.5 Process and overview documents
 
@@ -351,5 +357,5 @@ plan, and process documents.
 |---|---|
 | `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059 |
 | `WORKFLOW.md` | D027 |
-| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064 |
-| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064 |
+| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065 |

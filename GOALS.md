@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, and capability-based auto authentication goals G117–G120 and G122 achieved. Milestone 26 remains partial because G121 and G123 are not implemented.
+**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, capability-based auto authentication, and operator GUI goals G117–G120, G122, and G123 achieved. Milestone 26 remains partial because G121 is not implemented.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -76,8 +76,8 @@ _Last updated: 2026-12-15._
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
 | 15.3 Account management and credential vault | 6 | 0 | 0 | 0 |
-| 15.4 Post-release hardening backlog | 1 | 0 | 2 | 0 |
-| **Total** | **122** | **0** | **2** | **0** |
+| 15.4 Post-release hardening backlog | 2 | 0 | 1 | 0 |
+| **Total** | **123** | **0** | **1** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3991,7 +3991,7 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 
 # 15.4 Post-release hardening goals (Milestone 26)
 
-These goals cover documented limitations of Milestones 24–25. They are not
+These goals cover post-release hardening and operator tooling. They are not
 required for the Milestone 25 exit condition and are not part of the original
 G117–G120 request. They are recorded so the remaining security and
 compatibility work is explicit.
@@ -4074,7 +4074,7 @@ OAuth auto selection uses `XOAUTH2`; a server that advertises only
 
 **Commit:** `fca72e3` (implementation), `0a52310` (QRESYNC test).
 
-## G123 — Operator web and native GUI for account and auth management ⬜
+## G123 — Operator web and native GUI for account and auth management ✅
 
 **Decision links:** D065.
 
@@ -4094,6 +4094,63 @@ OAuth auto selection uses `XOAUTH2`; a server that advertises only
 - Tests cover CLI parsing, web token/header rejection, account and auth API
   operations, and native backend behavior.
 - Documentation covers both GUI modes and their security limitations.
+
+**Implementation evidence (2026-12-15, Milestone 26):**
+- `account gui` and `auth gui` dispatch through `src/gui/mod.rs::run` to the
+  loopback web server in `src/gui/web.rs` or the eframe/egui desktop application
+  in `src/gui/native.rs`.
+- `src/gui/operator.rs` is the shared backend. It invokes the existing account
+  and auth CLI subcommands, parses their JSON output, and returns typed account,
+  authentication, vault, and user views. It does not open the database or vault
+  directly.
+- Secrets and passphrases reach operator subprocesses through inherited Unix
+  file descriptors (`--secret-fd`, `--vault-passphrase-fd`, and related flags).
+  The backend writes each secret to a pipe and the child reads it; secrets are
+  not placed in argv, HTML, JavaScript, browser storage, or logs. Non-Unix
+  secret-bearing actions return an explicit error.
+- The web GUI binds loopback only, rejects non-loopback addresses, generates a
+  256-bit random launch token, sets an `HttpOnly` `SameSite=Strict` cookie,
+  requires `X-GUI-Request: 1`, and applies CSP, `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`, frame denial, and same-origin policies. Assets
+  are embedded with `include_str!`; there are no external requests.
+- The web UI covers account list/show/add/enable/disable/remove/cached-only and
+  confirmed purge; vault status/init/unlock/lock/verify; authentication
+  list/start/revoke; and vault-user add/list/remove/grant/revoke/passphrase
+  change. The native UI exposes the same operations with the same backend.
+- The launch URL is printed for the operator to open; the browser is not
+  auto-opened, so the session token is not placed in another process's argv.
+  Reloads authenticate with the session cookie.
+- Tests:
+  - `cli::tests::parses_account_and_auth_gui_commands`
+  - `gui::tests::rejects_non_loopback_web_listener`
+  - `gui::web::tests::token_comparison_rejects_prefix_and_different_lengths`
+  - `gui::web::tests::generated_tokens_are_hex_and_unique`
+  - `tests/gui.rs::web_gui_requires_token_and_cookie_and_manages_accounts_and_auth`
+- The integration test starts the real binary with a temporary database, checks
+  missing-token, missing-cookie, and missing-header rejection, performs account
+  add/lifecycle/cached-only/purge, initializes the vault, stores and revokes an
+  upstream password, and verifies the resulting snapshot.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 334 library tests, 6 vault CLI integration tests, 1
+control-plane test, 1 GUI integration test, 4 codec smoke tests, 19 IMAP
+integration tests, 3 RPC adapter tests, and 3 synchronization adapter tests
+passing (371 passed total); the real-client test remains ignored by design.
+
+**Manual verification:** The web GUI was opened in a browser against a temporary
+database. The accounts and authentication views rendered, the launch token was
+removed from the address bar after load, a reload authenticated with the cookie,
+adding an account closed the dialog and refreshed the table, and the account
+detail view returned account JSON without secret material.
+
+**Known limitation:** The native window was compiled and its shared backend was
+exercised through the web integration test, but the native event loop was not
+run in this headless environment; it requires a graphical session. OAuth
+device-code enrollment remains CLI-only. Secret-bearing GUI actions require
+Unix file-descriptor transport.
+
+**Commit:** `e3ed89a`.
 
 ---
 
@@ -4119,9 +4176,9 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.
 
 The account management, cached-only access, credential vault, and
-authentication goals G115–G120 are achieved in Milestones 22–25. G122 is
-achieved. Milestone 26 remains partial because G121 and G123 are not
-implemented and are not required for the initial usable release.
+authentication goals G115–G120 are achieved in Milestones 22–25. G122 and G123
+are achieved. Milestone 26 remains partial because G121 is not implemented and
+is not required for the initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 
