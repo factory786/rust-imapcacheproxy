@@ -91,7 +91,7 @@ pub async fn submit(
     let password = if config.username.trim().is_empty() {
         None
     } else {
-        Some(credentials.password(&reference)?)
+        Some(credentials.password(&reference).await?)
     };
 
     let tcp = tokio::time::timeout(

@@ -477,6 +477,14 @@ pub struct Config {
     pub reload_source_is_config: bool,
     /// Global permission to serve retained accounts whose lifecycle is `cached_only`.
     pub cached_only_serving: bool,
+    /// Protected file containing the vault passphrase.
+    pub vault_passphrase_file: Option<PathBuf>,
+    /// File descriptor that supplies the vault passphrase.
+    pub vault_passphrase_fd: Option<i32>,
+    /// Prompt on the terminal for the vault passphrase.
+    pub vault_passphrase_prompt: bool,
+    /// Local vault user to unlock. Defaults to the first user.
+    pub vault_username: Option<String>,
     /// Interval between configuration file checks.
     pub reload_interval: Duration,
     /// Default logging filter when `RUST_LOG` is not set.
@@ -517,6 +525,10 @@ impl Default for Config {
             reload_source: None,
             reload_source_is_config: false,
             cached_only_serving: false,
+            vault_passphrase_file: None,
+            vault_passphrase_fd: None,
+            vault_passphrase_prompt: false,
+            vault_username: None,
             reload_interval: Duration::from_secs(30),
             log_level: "info".to_string(),
             sync_listen: None,

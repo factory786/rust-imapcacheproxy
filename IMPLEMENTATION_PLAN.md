@@ -1482,9 +1482,9 @@ control-plane integration test.
 
 **Goals:** G118, G119.
 
-**Exit condition:** Upstream credentials are encrypted at rest for one local
-vault user, the server can start locked, and authentication can be completed or
-refreshed through the CLI or mounted secret files without restart.
+**Exit condition:** Upstream credentials are encrypted at rest, the server can
+start locked, and authentication can be completed or refreshed through the CLI
+or mounted secret files without restart.
 
 **Scope:**
 - Argon2id key derivation, per-account data-encryption keys, and AEAD envelope
@@ -1499,7 +1499,7 @@ refreshed through the CLI or mounted secret files without restart.
 
 **Dependencies:** G115, G116; security review under `AGENTS.md` §8.
 
-**Status:** ⬜ Not started.
+**Status:** ✅ Complete.
 
 ## Milestone 25 — Multi-User Vault Access
 
@@ -1516,8 +1516,7 @@ they are authorized for, with per-user key wrapping and passphrase rotation.
 
 **Dependencies:** G118, G119.
 
-**Status:** ⬜ Not started. This is the final milestone and must be implemented
-last.
+**Status:** ✅ Complete. This was the final milestone.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1585,14 +1584,12 @@ and revisit conditions are in `DECISIONS.md`.
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete | D015 |
 | 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete | D017, D018, D019, D033, D048, D055, D064 |
 | 22 | Account management and runtime control plane | G115, G116 | Complete | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
-| 23 | Cached-only account access | G117 | 🟡 Partial | D029, D036, D037, D038, D043, D044, D060 |
-| 24 | Credential vault and dynamic authentication | G118, G119 | ⬜ Not started | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
-| 25 | Multi-user vault access | G120 | ⬜ Not started | D042 |
+| 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
+| 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
+| 25 | Multi-user vault access | G120 | ✅ Complete | D042 |
 
-Milestones 10–22 are complete. Milestone 23 is the next valid milestone and
-must be completed before Milestone 24. Milestones 23–25 build the cached-only,
-vault, and multi-user foundation. Milestone 25 implements multi-user vault key
-wrapping and must be the final milestone.
+Milestones 10–25 are complete. Milestone 25 implemented multi-user vault key
+wrapping as the final milestone.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
@@ -2482,8 +2479,8 @@ Selected approach: Metadata database is authoritative for accounts; account
                    cached-only accounts are retained but denied by default and
                    read-only when enabled; credentials encrypted with
                    Argon2id-derived envelope keys and a separate vault
-                   passphrase; one local vault user initially, multi-user key
-                   wrapping in G120.
+                   passphrase; multiple local vault users with per-user wrapped
+                   account keys and per-account authorization.
 Alternatives:      Keep accounts in TOML; serve removed accounts automatically;
                    store plaintext secrets; encrypt secrets directly with the
                    local login password; environment-only credentials.
@@ -2499,8 +2496,8 @@ Constraints:       No custom cryptography. No secrets in argv, logs, or
                    Locked server must not synchronize or authenticate upstream.
                    Cached message content and account metadata are not
                    encrypted.
-Known limitations: Initial release supports one local vault user. Multi-user
-                   key wrapping is G120 and must be last. OAuth, Kerberos, and
+Known limitations: Cached message content is not encrypted. Failed-unlock
+                   rate limiting is not implemented. OAuth, Kerberos, and
                    client-certificate support require provider implementations
                    and verification against the upstream client API.
 Date:              2026-12-15

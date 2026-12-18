@@ -61,15 +61,35 @@ pub async fn select_qresync(request: &QresyncRequest<'_>) -> Result<QresyncSelec
         ));
     }
 
-    let password = credentials.password(auth_reference)?;
-    let mut client = connect(config, tls).await?;
-    let login = format!(
-        "LOGIN {} {}",
-        quote_atom(username)?,
-        quote_atom(password.expose_secret())?
-    );
-    send_command(&mut client, "A0001", &login).await?;
-    finish_command(&mut client, "LOGIN").await?;
+    let credential = credentials.credential(auth_reference).await?;
+    let client_tls = match &credential {
+        crate::upstream::UpstreamCredential::ClientCertificate {
+            certificate,
+            private_key,
+        } => tls.with_client_certificate(
+            certificate.expose_secret().as_bytes(),
+            private_key.expose_secret().as_bytes(),
+        )?,
+        _ => tls.clone(),
+    };
+    let mut client = connect(config, &client_tls).await?;
+    match credential {
+        crate::upstream::UpstreamCredential::Password(password) => {
+            let login = format!(
+                "LOGIN {} {}",
+                quote_atom(username)?,
+                quote_atom(password.expose_secret())?
+            );
+            send_command(&mut client, "A0001", &login).await?;
+            finish_command(&mut client, "LOGIN").await?;
+        }
+        crate::upstream::UpstreamCredential::OAuthAccessToken(token) => {
+            authenticate_xoauth2(&mut client, username, &token).await?;
+        }
+        crate::upstream::UpstreamCredential::ClientCertificate { .. } => {
+            authenticate_external(&mut client).await?;
+        }
+    }
 
     let command = format!(
         "SELECT {} (QRESYNC ({} {}))",
@@ -91,6 +111,86 @@ async fn send_command(client: &mut ImapClient, tag: &str, command: &str) -> Resu
         .await?;
     stream.flush().await?;
     Ok(())
+}
+
+async fn authenticate_external(client: &mut ImapClient) -> Result<()> {
+    send_command(client, "A0001", "AUTHENTICATE EXTERNAL").await?;
+    loop {
+        let Some(response) = client.read_response().await? else {
+            return Err(Error::Network(
+                "upstream closed the connection during AUTHENTICATE".to_string(),
+            ));
+        };
+        match response.parsed() {
+            Response::Continue(_) => {
+                let stream = client.get_mut();
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+            }
+            Response::Done { status, .. } => {
+                return match status {
+                    Status::Ok => Ok(()),
+                    Status::No => Err(Error::Authentication(
+                        "upstream rejected the client certificate".to_string(),
+                    )),
+                    Status::Bad => Err(Error::Protocol(
+                        "upstream rejected AUTHENTICATE EXTERNAL".to_string(),
+                    )),
+                    other => Err(Error::Protocol(format!(
+                        "unexpected AUTHENTICATE status: {other:?}"
+                    ))),
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn authenticate_xoauth2(
+    client: &mut ImapClient,
+    username: &str,
+    token: &secrecy::SecretString,
+) -> Result<()> {
+    use base64::Engine;
+    use secrecy::ExposeSecret;
+    send_command(client, "A0001", "AUTHENTICATE XOAUTH2").await?;
+    loop {
+        let Some(response) = client.read_response().await? else {
+            return Err(Error::Network(
+                "upstream closed the connection during AUTHENTICATE".to_string(),
+            ));
+        };
+        match response.parsed() {
+            Response::Continue(_) => {
+                let payload = format!(
+                    "user={}\x01auth=Bearer {}\x01\x01",
+                    username,
+                    token.expose_secret()
+                );
+                let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+                let stream = client.get_mut();
+                stream
+                    .write_all(format!("{encoded}\r\n").as_bytes())
+                    .await?;
+                stream.flush().await?;
+            }
+            Response::Done { status, .. } => {
+                return match status {
+                    Status::Ok => Ok(()),
+                    Status::No => Err(Error::Authentication(
+                        "upstream rejected the OAuth credentials".to_string(),
+                    )),
+                    Status::Bad => Err(Error::Protocol(
+                        "upstream rejected AUTHENTICATE XOAUTH2".to_string(),
+                    )),
+                    other => Err(Error::Protocol(format!(
+                        "unexpected AUTHENTICATE status: {other:?}"
+                    ))),
+                };
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn finish_qresync(client: &mut ImapClient) -> Result<QresyncSelection> {

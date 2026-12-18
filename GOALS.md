@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–22 complete; cached-only access, credential vault, and authentication goals G117–G120 planned in Milestones 23–25
+**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, and multi-user vault goals G117–G120 achieved
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -3753,9 +3753,10 @@ read-only policy.
 
 **Validation:** `cargo fmt --check`, `cargo check`,
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
-passed. The full suite has 296 library tests, 19 IMAP integration tests, and the
-existing control, codec, RPC, and synchronization adapter tests passing. The
-real-client test remains ignored by design.
+passed. The full suite has 320 library tests, 5 vault CLI integration tests, 19
+IMAP integration tests, and the existing control, codec, RPC, and
+synchronization adapter tests passing. The real-client test remains ignored by
+design.
 
 **Known limitation:** Cached-only serving is an operator privacy decision
 (D044). The global permission and per-account opt-in must both be enabled; the
@@ -3763,7 +3764,7 @@ default remains denial.
 
 **Commit:** `01ad864`.
 
-### G118 — Implement encrypted credential vault for one local user ⬜
+### G118 — Implement encrypted credential vault ✅
 
 **Decision links:** D030, D031, D041, D047, D052, D057.
 
@@ -3776,7 +3777,8 @@ vault passphrase.
 - Secrets are encrypted with an established AEAD and bound to account UUID,
   secret type, and key version.
 - The vault passphrase is separate from the local IMAP login password.
-- The initial implementation supports one local vault user.
+- The vault supports local users; multi-user key wrapping is implemented in
+  G120.
 - The server supports locked and unlocked states; a locked server starts, serves
   cached data, and does not synchronize or authenticate upstream.
 - Unlock accepts a terminal prompt, file descriptor, or protected secret file.
@@ -3789,7 +3791,55 @@ vault passphrase.
 - Tests cover round trip, wrong passphrase, tampered ciphertext, locked startup,
   passphrase rotation, secret-file unlock, and secret non-disclosure.
 
-### G119 — Add dynamic authentication CLI and secret providers ⬜
+**Implementation evidence (2026-12-15, Milestone 24):**
+- `src/vault.rs` implements envelope encryption with Argon2id
+  (19 MiB, 2 iterations, 1 lane), a random 32-byte XChaCha20-Poly1305 key per
+  account, and AAD binding the account UUID, secret type, and key version.
+  Unwrapped keys use `Zeroizing`, secrets use `SecretString`, and the vault
+  exposes only status and credential resolution methods.
+- `src/database/migrations/m20261219_000010_create_vault.rs` creates
+  `vault_users`, `vault_account_keys`, `vault_credentials`, and `account_auth`.
+  `src/database/accounts.rs` persists authentication method/state and lists
+  authentication metadata without secrets.
+- `src/secrets.rs` reads passphrases and secrets from a protected file, an
+  inherited file descriptor, or a terminal prompt. Secret files must not be
+  group/world writable, which accepts read-only Docker and Kubernetes mounts.
+  No secret is accepted in argv.
+- `src/upstream/credentials.rs` adds `VaultCredentialProvider`. When a vault is
+  configured it never falls back to environment credentials; while locked every
+  lookup returns an authentication error. `src/main.rs` unlocks at startup and
+  passes the provider to synchronization, lazy content retrieval, the outbox,
+  and the control runtime.
+- Locked startup is verified through the real binary: the server starts, serves
+  cached data, reports `vault_unlocked:false`, and registers no upstream
+  synchronization accounts.
+- `auth init`, `auth status`, `auth verify`, `auth unlock`, and `auth lock`
+  expose vault lifecycle. Passphrase changes re-wrap account keys without
+  re-encrypting secrets.
+- Tests:
+  - `vault::tests::plaintext_secrets_are_not_written_to_database_files`
+  - `vault::tests::round_trip_wrong_passphrase_and_lock`
+  - `vault::tests::tampered_ciphertext_is_rejected`
+  - `vault::tests::passphrase_rotation_rewraps_keys_without_reencrypting_secrets`
+  - `upstream::credentials::tests::vault_provider_is_unavailable_while_locked`
+  - `secrets::tests::accepts_read_only_mounted_secret_files`
+  - `tests/auth_vault.rs::locked_server_starts_and_reports_locked_vault`
+  - `tests/auth_vault.rs::auth_cli_initializes_stores_lists_and_revokes_without_disclosure`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 320 library tests, 5 vault CLI integration tests, 19 IMAP
+integration tests, and the existing control, codec, RPC, and synchronization
+adapter tests passing. The real-client test remains ignored by design.
+
+**Known limitation:** Cached message content is not encrypted. Failed-unlock
+rate limiting is not implemented. Runtime unlock sends the passphrase over the
+owner-only Unix control socket; it is never logged, but it does cross process
+memory. Multi-user key wrapping is implemented in G120.
+
+**Commit:** `f41a080`.
+
+### G119 — Add dynamic authentication CLI and secret providers ✅
 
 **Decision links:** D032, D039, D040, D045, D046, D054, D055, D056.
 
@@ -3818,12 +3868,62 @@ server.
 - Tests cover each method, state transitions, secret-file import, runtime
   notification, and secret non-disclosure.
 
-### G120 — Add multi-user vault key wrapping ⬜
+**Implementation evidence (2026-12-15, Milestone 24):**
+- `auth list` supports `all`, `pending`, and `completed` filters and prints only
+  account name, lifecycle, method, state, and whether a secret exists.
+- `auth start` supports password, OAuth refresh token, client certificate, and
+  Kerberos methods. Password and OAuth secrets come from a protected file, file
+  descriptor, or prompt. Client certificates require a protected key file and a
+  certificate file. Kerberos records the method without copying tickets.
+- `auth import` reads a protected JSON array of `account`, `secret_type`, and
+  `secret` entries. `auth revoke` deletes one secret and returns the account to
+  pending. `auth unlock` and `auth lock` update a running server through the
+  control socket.
+- `src/oauth.rs` implements a provider-neutral OAuth 2.0 device flow. It prints
+  only the verification URI and user code, polls the token endpoint, and stores
+  the refresh token plus the non-secret token endpoint, client ID, and scope.
+  `refresh_access_token` exchanges the stored refresh token for a short-lived
+  access token; a rotated refresh token is persisted. `VaultCredentialProvider`
+  caches access tokens per account reference, validates endpoint schemes, and
+  invalidates the cache when the vault locks, unlocks, or refreshes.
+- `src/upstream/client.rs` selects `LOGIN` for passwords, `AUTHENTICATE
+  XOAUTH2` with a refreshed access token for OAuth, and mutual TLS plus
+  `AUTHENTICATE EXTERNAL` for client certificates. QRESYNC uses the same
+  methods.
+- `account add --auth now` accepts `--auth-method` and the same secret-file,
+  descriptor, prompt, certificate, and OAuth device-flow options, then starts
+  authentication immediately. `--auth later` leaves the account pending.
+- Authentication state changes notify the running server through
+  `ControlRequest::RefreshVault`; the control runtime reloads account metadata
+  and secrets and re-registers eligible synchronization accounts.
+- Tests:
+  - `oauth::tests::device_flow_stores_only_the_refresh_token`
+  - `oauth::tests::refresh_exchanges_the_stored_token`
+  - `oauth::tests::clamps_excessive_access_token_lifetime`
+  - `upstream::client::tests::xoauth2_response_contains_user_and_bearer_token`
+  - `upstream::credentials::tests::vault_provider_refreshes_and_caches_oauth_access_tokens`
+  - `upstream::tls::tests::configures_client_certificate_and_rejects_invalid_material`
+  - `upstream::credentials::tests::vault_provider_maps_oauth_and_client_certificate_credentials`
+  - `control::tests::control_unlocks_and_locks_the_vault`
+  - `tests/auth_vault.rs::auth_cli_supports_client_certificate_and_kerberos_methods`
+  - `tests/auth_vault.rs::auth_cli_initializes_stores_lists_and_revokes_without_disclosure`
+
+**Validation:** The same full validation gate passed, including 320 library
+tests and 5 vault CLI integration tests.
+
+**Known limitation:** CAPABILITY-based `--auth-method auto` selection (D039) is
+not implemented; the stored credential type selects the mechanism. SMTP
+submission still supports only `AUTH PLAIN`/`AUTH LOGIN`. OAuth provider
+defaults and OS key-store integration remain operator decisions (D045, D046).
+
+**Commit:** `f41a080`.
+
+### G120 — Add multi-user vault key wrapping ✅
 
 **Decision links:** D042.
 
-Support multiple local vault users with per-user wrapped account keys. This is
-the final goal and must be implemented last.
+Support multiple local vault users with per-user wrapped account keys. This was
+the final goal and was implemented last.
 
 **Acceptance criteria:**
 - Multiple local vault users can be added, listed, removed, and have their
@@ -3839,6 +3939,52 @@ the final goal and must be implemented last.
   account.
 - Tests cover multi-user unlock, cross-user isolation, user removal, passphrase
   rotation, and recovery failure.
+
+**Implementation evidence (2026-12-15, Milestone 25):**
+- `src/vault.rs` supports named users with one Argon2id-derived key-encryption
+  key each. `initialize_user`, `unlock_as`, `users`, `add_user`,
+  `remove_user`, `change_user_passphrase`, `grant_account`, and
+  `revoke_account` implement the user lifecycle. The first user remains the
+  default when no username is supplied.
+- Each account keeps one random data-encryption key. `vault_account_keys`
+  stores a separate wrapped copy for each authorized user, bound by AAD to the
+  user ID, account UUID, and key version. Adding a user wraps every account key
+  the current user can access; `auth user grant` and `auth user revoke` change
+  authorization for one user and one account.
+- `store_secret`, `delete_secret`, and `delete_account` call
+  `ensure_account_authorized`. A user without a wrapped key for an account
+  receives `Error::Authentication` and cannot create a replacement key,
+  overwrite the secret, or delete the account. This prevents one user from
+  breaking another user's access.
+- Removing a user deletes only that user's `vault_account_keys` rows and the
+  `vault_users` row. Other users' wraps and the account secrets are unchanged.
+  The currently unlocked user cannot remove itself or revoke its own access.
+- `change_user_passphrase` derives the target user's old key, verifies the
+  verifier, re-wraps only that user's account keys under a new salt and key, and
+  updates the verifier. `rotate_passphrase` now rotates the currently unlocked
+  user rather than the first user.
+- `auth user add|list|remove|passwd|grant|revoke` and `--vault-user` expose the
+  lifecycle. `Config::vault_username` and the `vault_username` TOML key select
+  the user for server startup and runtime unlock. `auth init --username` names
+  the first user.
+- Tests:
+  - `vault::tests::multi_user_unlock_isolation_removal_and_rotation`
+  - `vault::tests::account_secrets_are_unrecoverable_without_any_key_wrap`
+  - `tests/auth_vault.rs::auth_cli_manages_multiple_vault_users`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 320 library tests, 5 vault CLI integration tests, 19 IMAP
+integration tests, and the existing control, codec, RPC, and synchronization
+adapter tests passing. The real-client test remains ignored by design.
+
+**Known limitation:** `auth user add` grants the new user every account key the
+current user can access; use `auth user grant` and `auth user revoke` for
+per-account changes. Changing the currently running server user's passphrase
+requires a subsequent unlock with the new passphrase. Failed-unlock rate
+limiting and cached-content encryption remain out of scope.
+
+**Commit:** `f41a080`.
 
 ---
 
@@ -3857,13 +4003,14 @@ The initial usable release is considered complete when the following goals are a
 - G75–G92: Reliability, security, and testing.
 - G103–G106: IMAP client compatibility completion.
 - G114: Structured CLI subcommands.
+- G115–G120: Account management, runtime control plane, cached-only access,
+  credential vault, dynamic authentication, and multi-user vault access.
 
 Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.
 
 The account management, cached-only access, credential vault, and
-authentication goals G115–G120 are planned after the initial release in
-Milestones 22–25.
+authentication goals G115–G120 are achieved in Milestones 22–25.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

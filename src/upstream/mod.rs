@@ -24,7 +24,10 @@ use crate::mailbox::{AccountId, Envelope, Flags, MailboxAttributes, MailboxId, M
 
 pub use client::{ImapUpstream, DEFAULT_MAX_MESSAGE_SIZE_BYTES};
 pub use connection::{connect, ImapClient, UpstreamConnectionConfig};
-pub use credentials::{environment_key, CredentialProvider, EnvironmentCredentialProvider};
+pub use credentials::{
+    environment_key, CredentialProvider, EnvironmentCredentialProvider, UpstreamCredential,
+    VaultCredentialProvider,
+};
 pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
 pub use fetch::{
     fetch_and_store_message, get_or_fetch_message_content,

@@ -1533,11 +1533,14 @@ vault passphrase
   -> AEAD decrypts the account secret
 ```
 
-The vault passphrase is separate from the local IMAP login password. The
-initial implementation has one local vault user. Multiple local users are
-required by G120 and are the final milestone: each user receives a separate
-wrapped copy of the account key, and vault access is separate from mailbox
-access.
+The vault passphrase is separate from the local IMAP login password. The vault
+supports multiple local users. Each user has a separate Argon2id salt,
+key-encryption key, and verifier. Each account has one random data-encryption
+key, wrapped separately for every authorized user. Vault access is separate
+from mailbox access: an account secret is readable only when the unlocked user
+has a wrapped copy of that account key. Authorization can be granted or revoked
+per user and account. Losing every wrap for an account makes its secrets
+unrecoverable and requires re-authentication.
 
 Stored metadata includes the KDF salt and parameters, wrapped account keys,
 AEAD nonces, ciphertext, and key version. Plaintext passwords, tokens, private
@@ -1558,13 +1561,41 @@ descriptor, or protected secret file. Docker and Kubernetes use mounted secret
 files. Secret values are not accepted in process arguments or environment
 variables by preference.
 
+Implementation details:
+
+- `src/vault.rs` uses XChaCha20-Poly1305 for account keys and secrets. The AAD
+  binds the account UUID, secret type, and key version.
+- `account_auth` stores only the authentication method and state. Secret
+  ciphertext lives in `vault_credentials`; no plaintext secret column exists.
+- `VaultCredentialProvider` is the only upstream credential source when a vault
+  exists. A locked vault returns an authentication error and never falls back to
+  environment credentials.
+- `auth init`, `status`, `verify`, `list`, `start`, `unlock`, `lock`, `revoke`,
+  and `import` are the operator interface. `auth user add|list|remove|passwd|
+  grant|revoke` manages local vault users and per-account authorization.
+  Authentication changes notify a running server through the control socket.
+  `--vault-user` and the `vault_username` configuration key select the user for
+  server startup and runtime unlock.
+- Password credentials use IMAP `LOGIN`. OAuth refresh tokens use
+  `AUTHENTICATE XOAUTH2`. Client certificates use mutual TLS plus
+  `AUTHENTICATE EXTERNAL`. Kerberos uses the system credential cache.
+- The OAuth implementation is a provider-neutral device flow: the operator
+  supplies the device authorization endpoint, token endpoint, client ID, and
+  scope. The vault stores the refresh token and the non-secret endpoint, client
+  ID, and scope. Before an upstream login, the refresh token is exchanged for a
+  short-lived access token; rotated refresh tokens are persisted and access
+  tokens are cached until shortly before expiry. Endpoint schemes are validated
+  and redirects are disabled.
+- Secret files may be read-only mounted with group read access, as Kubernetes
+  and Docker do by default, but must not be group- or world-writable.
+
 Account export contains metadata only. Exporting wrapped keys or ciphertext is
 not part of the normal export path.
 
 Cached message content and account metadata are not encrypted by this vault.
 Encrypting message content is out of scope.
 
-**Decision references:** D023, D030, D031, D041, D047.
+**Decision references:** D023, D030, D031, D041, D045, D046, D047.
 
 # 11. Future Extensions
 
