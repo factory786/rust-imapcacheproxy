@@ -506,6 +506,43 @@ Requirements:
 
 **Decision references:** D029, D036, D037, D038, D043, D044, D060.
 
+### 4.6 Operator GUI
+
+The operator interface must provide graphical access to account management and
+authentication in addition to the CLI.
+
+Requirements:
+
+1. `account gui` opens the account-management view and `auth gui` opens the
+   authentication view. Both start a local web GUI by default.
+2. `--native` on either command starts a native desktop GUI instead of the web
+   GUI.
+3. The web GUI binds to a loopback address only. It must reject non-loopback
+   bind addresses.
+4. The web GUI uses a random per-launch session token, an `HttpOnly`
+   `SameSite=Strict` cookie, a required custom request header, a strict content
+   security policy, and no external assets or network requests.
+5. Secrets and passphrases must never appear in URLs, HTML, JavaScript,
+   browser storage, process arguments, logs, diagnostics, or persistent GUI
+   state. Web forms submit them only to the loopback listener; the backend
+   passes them to operator commands through inherited file descriptors on Unix.
+6. The GUI must use the existing account, authentication, and vault operations.
+   It must not implement a second account, authentication, or storage model.
+7. The account GUI supports list, show, add, enable, disable, remove,
+   cached-only serving, and confirmed purge.
+8. The authentication GUI supports vault status, account authentication list,
+   vault initialization, authentication start, revoke, unlock, lock, verify,
+   and vault-user add, list, remove, grant, revoke, and passphrase change.
+9. OAuth device-code enrollment remains a CLI operation. The GUI may accept an
+   existing OAuth refresh token or client certificate.
+10. The native GUI provides the same account and authentication operations and
+    uses the same backend. It does not expose secrets through process arguments
+    or persistent state.
+11. GUI errors must not disclose secret material. Destructive purge requires
+    explicit confirmation.
+
+**Decision references:** D065.
+
 ## 5. Online, Offline and Degraded Operation
 
 The system must support three operating conditions.
@@ -851,14 +888,16 @@ imapcacheproxy
 │   ├── remove
 │   ├── purge
 │   ├── import
-│   └── export
+│   ├── export
+│   └── gui
 ├── auth
 │   ├── list
 │   ├── start
 │   ├── unlock
 │   ├── lock
 │   ├── revoke
-│   └── import
+│   ├── import
+│   └── gui
 ├── policy
 │   ├── show
 │   ├── set

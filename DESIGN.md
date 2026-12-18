@@ -1608,6 +1608,46 @@ Encrypting message content is out of scope.
 
 **Decision references:** D023, D030, D031, D041, D045, D046, D047.
 
+## 10.5 Operator GUI
+
+The operator GUI is a second presentation layer over the existing CLI command
+surface. It does not own account, authentication, vault, or storage state.
+
+```text
+account gui / auth gui
+  -> loopback web server (default) or native eframe window (--native)
+  -> GUI backend
+  -> existing CLI subprocess
+  -> existing database, vault, control socket, and storage
+```
+
+The web GUI binds to a loopback address only. At launch it generates a random
+session token, prints a URL containing the token, and validates the token once
+at `/`. A successful launch sets an `HttpOnly`, `SameSite=Strict` session
+cookie. API requests require that cookie and an `X-GUI-Request: 1` header.
+Responses use a strict content security policy, `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`, and embedded first-party assets only.
+
+The backend invokes the project binary with the documented account and auth
+subcommands and parses their JSON output. This preserves one account/vault
+implementation and the existing control-socket notifications. Secrets are
+passed to the child through inherited file descriptors on Unix
+(`--secret-fd`, `--vault-passphrase-fd`, and related flags). Secrets are never
+placed in argv, URLs, HTML, JavaScript, browser storage, logs, or persistent GUI
+state. On non-Unix platforms, secret-bearing GUI actions report that
+file-descriptor transport is unavailable.
+
+The native GUI uses the same backend in-process. It runs long operations on a
+worker thread and refreshes account and authentication snapshots through a
+channel, so the window remains responsive. It provides the same account
+lifecycle and authentication/vault operations as the web GUI.
+
+OAuth device-code enrollment remains a CLI operation because it requires an
+interactive provider flow. The GUI can store an existing refresh token or a
+client certificate. Purge requires explicit confirmation in both GUI modes.
+
+**Decision references:** D065.
+
 # 11. Future Extensions
 
 The architecture should accommodate the following without major redesign.

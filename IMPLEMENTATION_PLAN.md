@@ -1518,22 +1518,24 @@ they are authorized for, with per-user key wrapping and passphrase rotation.
 
 **Status:** ✅ Complete. This was the final required milestone.
 
-## Milestone 26 — Post-Release Hardening Backlog
+## Milestone 26 — Post-Release Hardening and Operator GUI
 
-**Goals:** G121, G122.
+**Goals:** G121, G122, G123.
 
-**Exit condition:** Failed vault unlocks are throttled and audited, and upstream
+**Exit condition:** Failed vault unlocks are throttled and audited, upstream
 authentication can be selected from server capabilities without downgrading
-TLS.
+TLS, and account/authentication management is available through loopback web
+and native desktop GUIs.
 
 **Scope:**
 - Vault unlock throttling, uniform failure responses, and audit events.
 - CAPABILITY-based `--auth-method auto` selection with explicit override.
+- Loopback web and native desktop GUI for account and auth management.
 
 **Dependencies:** G118, G119.
 
-**Status:** 🟡 Partial. G122 is achieved. G121 is not started. Post-release
-backlog; not required for Milestones 1–25.
+**Status:** 🟡 Partial. G122 is achieved. G121 and G123 are not started.
+Post-release backlog; not required for Milestones 1–25.
 
 **Implementation evidence (G122):** `AuthMethod::Auto` persists the method;
 `auth start --method auto` stores a password, OAuth refresh token, or client
@@ -1610,7 +1612,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
 | 25 | Multi-user vault access | G120 | ✅ Complete | D042 |
-| 26 | Post-release hardening backlog | G121, G122 | ⬜ Not started | D030, D039, D041, D057 |
+| 26 | Post-release hardening and operator GUI | G121, G122, G123 | 🟡 Partial | D030, D041, D057, D065 |
 
 Milestones 10–25 are complete. Milestone 25 implemented multi-user vault key
 wrapping as the final required milestone. Milestone 26 is post-release

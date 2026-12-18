@@ -62,7 +62,7 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
-| 26 — Post-Release Hardening Backlog | G121, G122 | 🟡 Partial | D030, D041, D057 |
+| 26 — Post-Release Hardening and Operator GUI | G121, G122, G123 | 🟡 Partial | D030, D041, D057, D065 |
 
 All required milestones 1–25 are complete according to `GOALS.md` and
 `IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release hardening backlog.
@@ -100,6 +100,7 @@ All required milestones 1–25 are complete according to `GOALS.md` and
 | D027 | One goal per branch and commit is the default delivery rule. Coupled goals require an explicit documented exception. | Keeps review and rollback scoped. | `WORKFLOW.md` |
 | D028 | A cache miss must never be reported as a nonexistent message. | The local cache is incomplete by design; `NO [UNAVAILABLE]` is the current response. | G61, G117; `src/server/session.rs` |
 | D064 | Per-mailbox storage limits are independent of the global limit; zero disables the mailbox limit; the mailbox limit is enforced before the global limit. | Operators need bounded storage for one mailbox without changing global retention, and enforcement order must be predictable. | G112, Milestone 21; `DESIGN.md` §11.1.2 |
+| D065 | The operator GUI is a local web app and a native desktop app over the existing CLI command surface. The web app binds loopback only and uses a random launch token, `HttpOnly` `SameSite=Strict` cookie, required custom header, strict CSP, and no external assets. Secrets reach CLI subprocesses through inherited file descriptors on Unix. | Reusing the CLI avoids a second account/vault model; loopback-only token and header checks protect secret-bearing requests; file descriptors avoid argv and temporary files. Native GUI uses the same backend. | G123, Milestone 26; `DESIGN.md` §10.5 |
 
 ## 6. Partially decided
 

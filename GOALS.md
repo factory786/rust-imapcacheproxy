@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, and capability-based auto authentication goals G117–G120 and G122 achieved. Milestone 26 remains partial because G121 is not implemented.
+**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, and capability-based auto authentication goals G117–G120 and G122 achieved. Milestone 26 remains partial because G121 and G123 are not implemented.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -76,8 +76,8 @@ _Last updated: 2026-12-15._
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
 | 15.3 Account management and credential vault | 6 | 0 | 0 | 0 |
-| 15.4 Post-release hardening backlog | 1 | 0 | 1 | 0 |
-| **Total** | **121** | **0** | **1** | **0** |
+| 15.4 Post-release hardening backlog | 1 | 0 | 2 | 0 |
+| **Total** | **122** | **0** | **2** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -4074,6 +4074,27 @@ OAuth auto selection uses `XOAUTH2`; a server that advertises only
 
 **Commit:** `fca72e3` (implementation), `0a52310` (QRESYNC test).
 
+## G123 — Operator web and native GUI for account and auth management ⬜
+
+**Decision links:** D065.
+
+**Acceptance criteria:**
+- `account gui` and `auth gui` start a loopback-only web GUI; `--native`
+  starts a native desktop GUI.
+- The web GUI uses a random launch token, `HttpOnly` `SameSite=Strict` cookie,
+  required request header, strict CSP, and no external assets.
+- The GUI exposes account lifecycle operations and authentication/vault
+  operations without duplicating the account or vault model.
+- Secrets are never placed in URLs, HTML, JavaScript, browser storage,
+  arguments, logs, or persistent GUI state. Unix secret transport uses
+  inherited file descriptors.
+- OAuth device-code enrollment remains CLI-only; refresh-token and
+  client-certificate authentication are available in the GUI.
+- Purge requires explicit confirmation. Errors do not disclose secrets.
+- Tests cover CLI parsing, web token/header rejection, account and auth API
+  operations, and native backend behavior.
+- Documentation covers both GUI modes and their security limitations.
+
 ---
 
 # 16. Completion criteria
@@ -4099,8 +4120,8 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 
 The account management, cached-only access, credential vault, and
 authentication goals G115–G120 are achieved in Milestones 22–25. G122 is
-achieved. Milestone 26 remains partial because G121 is post-release hardening
-backlog and is not required for the initial usable release.
+achieved. Milestone 26 remains partial because G121 and G123 are not
+implemented and are not required for the initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 
