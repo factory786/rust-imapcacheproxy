@@ -1584,8 +1584,9 @@ Implementation details:
   scope. The vault stores the refresh token and the non-secret endpoint, client
   ID, and scope. Before an upstream login, the refresh token is exchanged for a
   short-lived access token; rotated refresh tokens are persisted and access
-  tokens are cached until shortly before expiry. Endpoint schemes are validated
-  and redirects are disabled.
+  tokens are cached until shortly before expiry. Endpoint schemes are
+  validated, redirects and environment proxies are disabled, and token
+  lifetimes and poll intervals are clamped.
 - Secret files may be read-only mounted with group read access, as Kubernetes
   and Docker do by default, but must not be group- or world-writable.
 
