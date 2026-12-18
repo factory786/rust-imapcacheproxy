@@ -4150,7 +4150,7 @@ run in this headless environment; it requires a graphical session. OAuth
 device-code enrollment remains CLI-only. Secret-bearing GUI actions require
 Unix file-descriptor transport.
 
-**Commit:** Pending.
+**Commit:** `e3ed89a`.
 
 ---
 
