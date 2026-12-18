@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data keys, explicit grant/revoke, user removal, and per-user passphrase
   rotation; `auth user add|list|remove|passwd|grant|revoke` and `--vault-user`
   select the vault user (G120; D042).
+- CAPABILITY-based `--auth-method auto` selection with `EXTERNAL`, `XOAUTH2`,
+  and `LOGIN`/`LOGINDISABLED` handling, explicit-method override, and fallback
+  from OAuth to a stored password (G122; D039).
 - OAuth refresh-token exchange with short-lived access-token caching, refresh
   token rotation, endpoint validation, and cache invalidation on vault
   lock/unlock/refresh (G119; D032, D045, D046).

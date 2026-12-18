@@ -471,6 +471,7 @@ pub enum AuthMethodArg {
     Oauth,
     ClientCertificate,
     Kerberos,
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

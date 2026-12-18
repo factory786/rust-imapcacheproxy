@@ -745,6 +745,8 @@ async fn start_account_auth_from_add(args: &imapcacheproxy::cli::AccountAddArgs)
     if args.secret_file.is_none()
         && args.secret_fd.is_none()
         && !args.secret_prompt
+        && args.certificate_file.is_none()
+        && args.oauth_device_endpoint.is_none()
         && !matches!(args.auth_method, AuthMethodArg::Kerberos)
     {
         log::warn!(
@@ -1876,6 +1878,7 @@ fn auth_method(value: AuthMethodArg) -> AuthMethod {
         AuthMethodArg::Oauth => AuthMethod::OAuth,
         AuthMethodArg::ClientCertificate => AuthMethod::ClientCertificate,
         AuthMethodArg::Kerberos => AuthMethod::Kerberos,
+        AuthMethodArg::Auto => AuthMethod::Auto,
     }
 }
 
@@ -1942,15 +1945,30 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
         args.vault_passphrase_prompt,
     )
     .await?;
-    let secret_type = match method {
+    let credential_method = if method == AuthMethod::Auto {
+        if args.certificate_file.is_some() {
+            AuthMethod::ClientCertificate
+        } else if args.oauth_device_endpoint.is_some()
+            || args.oauth_token_endpoint.is_some()
+            || args.oauth_client_id.is_some()
+        {
+            AuthMethod::OAuth
+        } else {
+            AuthMethod::Password
+        }
+    } else {
+        method
+    };
+    let secret_type = match credential_method {
         AuthMethod::Password => SecretType::Password,
         AuthMethod::OAuth => SecretType::OAuthRefreshToken,
         AuthMethod::ClientCertificate => SecretType::ClientCertificatePrivateKey,
         AuthMethod::Kerberos => {
             anyhow::bail!("Kerberos authentication does not use vault secrets")
         }
+        AuthMethod::Auto => unreachable!("auto authentication resolves to a concrete method"),
     };
-    let secret = if method == AuthMethod::OAuth && args.oauth_device_endpoint.is_some() {
+    let secret = if credential_method == AuthMethod::OAuth && args.oauth_device_endpoint.is_some() {
         let device_endpoint = args
             .oauth_device_endpoint
             .clone()
@@ -1979,7 +1997,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
         )?
         .read_labeled("Upstream secret")?
     };
-    let oauth_metadata = if method == AuthMethod::OAuth {
+    let oauth_metadata = if credential_method == AuthMethod::OAuth {
         let token_endpoint = args
             .oauth_token_endpoint
             .clone()
@@ -1992,7 +2010,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
     } else {
         None
     };
-    let certificate = if method == AuthMethod::ClientCertificate {
+    let certificate = if credential_method == AuthMethod::ClientCertificate {
         let certificate_path = args.certificate_file.as_ref().ok_or_else(|| {
             anyhow::anyhow!("--certificate-file is required for client certificates")
         })?;
@@ -2146,6 +2164,7 @@ async fn auth_revoke(args: &imapcacheproxy::cli::AuthRevokeArgs) -> Result<()> {
     let secret_type: SecretType = args.secret_type.parse()?;
     let database = Arc::new(open_writable_database(&config.database_path).await?);
     let account = database.account_config_by_name(&args.name).await?;
+    let current_method = database.account_auth_method(&args.name).await?;
     let vault = unlock_vault_cli(
         &database,
         config.vault_username.as_deref(),
@@ -2155,15 +2174,19 @@ async fn auth_revoke(args: &imapcacheproxy::cli::AuthRevokeArgs) -> Result<()> {
     )
     .await?;
     vault.delete_secret(&account.uuid, secret_type).await?;
-    let method = match secret_type {
-        SecretType::OAuthRefreshToken
-        | SecretType::OAuthTokenEndpoint
-        | SecretType::OAuthClientId
-        | SecretType::OAuthScope => AuthMethod::OAuth,
-        SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
-            AuthMethod::ClientCertificate
+    let method = if current_method == AuthMethod::Auto {
+        AuthMethod::Auto
+    } else {
+        match secret_type {
+            SecretType::OAuthRefreshToken
+            | SecretType::OAuthTokenEndpoint
+            | SecretType::OAuthClientId
+            | SecretType::OAuthScope => AuthMethod::OAuth,
+            SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
+                AuthMethod::ClientCertificate
+            }
+            SecretType::Password => AuthMethod::Password,
         }
-        SecretType::Password => AuthMethod::Password,
     };
     if secret_type == SecretType::OAuthRefreshToken {
         for metadata in [
@@ -2221,6 +2244,7 @@ async fn auth_import(args: &imapcacheproxy::cli::AuthImportArgs) -> Result<()> {
     let mut imported = 0usize;
     for entry in entries {
         let account = database.account_config_by_name(&entry.account).await?;
+        let current_method = database.account_auth_method(&entry.account).await?;
         let secret_type: SecretType = entry.secret_type.parse()?;
         let oauth_metadata = if secret_type == SecretType::OAuthRefreshToken {
             let token_endpoint = entry.oauth_token_endpoint.clone().ok_or_else(|| {
@@ -2246,15 +2270,19 @@ async fn auth_import(args: &imapcacheproxy::cli::AuthImportArgs) -> Result<()> {
                 &secrecy::SecretString::from(entry.secret),
             )
             .await?;
-        let method = match secret_type {
-            SecretType::OAuthRefreshToken
-            | SecretType::OAuthTokenEndpoint
-            | SecretType::OAuthClientId
-            | SecretType::OAuthScope => AuthMethod::OAuth,
-            SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
-                AuthMethod::ClientCertificate
+        let method = if current_method == AuthMethod::Auto {
+            AuthMethod::Auto
+        } else {
+            match secret_type {
+                SecretType::OAuthRefreshToken
+                | SecretType::OAuthTokenEndpoint
+                | SecretType::OAuthClientId
+                | SecretType::OAuthScope => AuthMethod::OAuth,
+                SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
+                    AuthMethod::ClientCertificate
+                }
+                SecretType::Password => AuthMethod::Password,
             }
-            SecretType::Password => AuthMethod::Password,
         };
         if let Some((token_endpoint, client_id, scope)) = oauth_metadata {
             vault

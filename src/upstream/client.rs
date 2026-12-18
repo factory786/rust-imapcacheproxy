@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
-    Address, BodyStructure, ContentEncoding, Envelope as ImapEnvelope, SectionPath,
+    Address, BodyStructure, Capability, ContentEncoding, Envelope as ImapEnvelope, Response,
+    SectionPath, Status,
 };
 use async_imap::types::{Fetch, Flag, NameAttribute};
 use async_imap::Authenticator;
 use async_imap::Session;
 use futures_util::TryStreamExt;
 use secrecy::{ExposeSecret, SecretString};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
@@ -59,17 +61,20 @@ impl ImapUpstream {
         }
 
         let credential = credentials.credential(auth_reference).await?;
-        let client_tls = match &credential {
-            UpstreamCredential::ClientCertificate {
-                certificate,
-                private_key,
-            } => tls.with_client_certificate(
+        let client_tls = match credential.client_certificate() {
+            Some((certificate, private_key)) => tls.with_client_certificate(
                 certificate.expose_secret().as_bytes(),
                 private_key.expose_secret().as_bytes(),
             )?,
-            _ => tls.clone(),
+            None => tls.clone(),
         };
-        let client = connect(config, &client_tls).await?;
+        let mut client = connect(config, &client_tls).await?;
+        let credential = if matches!(credential, UpstreamCredential::Auto { .. }) {
+            let capabilities = discover_capabilities(&mut client).await?;
+            credential.select_auto(&capabilities)?
+        } else {
+            credential
+        };
         let session = authenticate(client, username, credential, config.connection_timeout).await?;
         Ok(Self {
             session,
@@ -111,14 +116,7 @@ impl ImapUpstream {
     /// Discover the server's advertised capabilities.
     pub async fn capabilities(&mut self) -> Result<UpstreamCapabilities> {
         let capabilities = self.session.capabilities().await.map_err(map_imap_error)?;
-        Ok(UpstreamCapabilities {
-            condstore: capabilities.has_str("CONDSTORE"),
-            qresync: capabilities.has_str("QRESYNC"),
-            idle: capabilities.has_str("IDLE"),
-            move_support: capabilities.has_str("MOVE"),
-            uidplus: capabilities.has_str("UIDPLUS"),
-            starttls: capabilities.has_str("STARTTLS"),
-        })
+        Ok(map_capabilities(&capabilities))
     }
 
     /// List all mailboxes and read their current UID state.
@@ -736,6 +734,80 @@ fn validate_mailbox_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn map_capabilities(capabilities: &async_imap::types::Capabilities) -> UpstreamCapabilities {
+    capabilities_from(|name| capabilities.has_str(name))
+}
+
+fn map_capability_list(capabilities: &[Capability<'_>]) -> UpstreamCapabilities {
+    capabilities_from(|name| {
+        capabilities.iter().any(|capability| match capability {
+            Capability::Imap4rev1 => name.eq_ignore_ascii_case("IMAP4rev1"),
+            Capability::Auth(value) => name
+                .strip_prefix("AUTH=")
+                .is_some_and(|name| value.eq_ignore_ascii_case(name)),
+            Capability::Atom(value) => value.eq_ignore_ascii_case(name),
+        })
+    })
+}
+
+fn capabilities_from(has: impl Fn(&str) -> bool) -> UpstreamCapabilities {
+    UpstreamCapabilities {
+        condstore: has("CONDSTORE"),
+        qresync: has("QRESYNC"),
+        idle: has("IDLE"),
+        move_support: has("MOVE"),
+        uidplus: has("UIDPLUS"),
+        starttls: has("STARTTLS"),
+        login_disabled: has("LOGINDISABLED"),
+        xoauth2: has("AUTH=XOAUTH2") || has("XOAUTH2"),
+        oauthbearer: has("AUTH=OAUTHBEARER") || has("OAUTHBEARER"),
+    }
+}
+
+pub(crate) async fn discover_capabilities(client: &mut ImapClient) -> Result<UpstreamCapabilities> {
+    client
+        .get_mut()
+        .write_all(b"XCAP CAPABILITY\r\n")
+        .await
+        .map_err(|error| Error::Network(format!("send CAPABILITY: {error}")))?;
+    client
+        .get_mut()
+        .flush()
+        .await
+        .map_err(|error| Error::Network(format!("flush CAPABILITY: {error}")))?;
+    let mut capabilities = None;
+    loop {
+        let Some(response) = client
+            .read_response()
+            .await
+            .map_err(|error| Error::Network(format!("read CAPABILITY response: {error}")))?
+        else {
+            return Err(Error::Network(
+                "upstream closed the connection during CAPABILITY".to_string(),
+            ));
+        };
+        match response.parsed() {
+            Response::Capabilities(values) => capabilities = Some(map_capability_list(values)),
+            Response::Done { status, .. } => {
+                return match status {
+                    Status::Ok => capabilities.ok_or_else(|| {
+                        Error::Protocol(
+                            "upstream CAPABILITY response did not include capabilities".to_string(),
+                        )
+                    }),
+                    Status::No | Status::Bad => {
+                        Err(Error::Protocol("upstream rejected CAPABILITY".to_string()))
+                    }
+                    other => Err(Error::Protocol(format!(
+                        "unexpected CAPABILITY status: {other:?}"
+                    ))),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn authenticate(
     client: ImapClient,
     username: &str,
@@ -766,6 +838,9 @@ async fn authenticate(
         .await
         .map_err(|_| Error::Network("upstream authentication timed out".to_string()))?
         .map_err(|(error, _)| map_imap_error(error)),
+        UpstreamCredential::Auto { .. } => Err(Error::InvalidData(
+            "auto authentication was not resolved before login".to_string(),
+        )),
     }
 }
 
@@ -851,6 +926,115 @@ mod tests {
         )
         .await;
         assert!(client.is_ok(), "{client:?}");
+    }
+
+    struct AutoCredentialProvider {
+        credential: UpstreamCredential,
+    }
+
+    #[async_trait::async_trait]
+    impl CredentialProvider for AutoCredentialProvider {
+        async fn password(&self, _reference: &AuthReference) -> Result<SecretString> {
+            Err(Error::Authentication("password not available".to_string()))
+        }
+
+        async fn credential(&self, _reference: &AuthReference) -> Result<UpstreamCredential> {
+            Ok(self.credential.clone())
+        }
+    }
+
+    fn auto_provider(credential: UpstreamCredential) -> AutoCredentialProvider {
+        AutoCredentialProvider { credential }
+    }
+
+    #[tokio::test]
+    async fn auto_authentication_uses_password_when_login_is_available() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let credentials = auto_provider(UpstreamCredential::Auto {
+            password: Some(SecretString::from("secret")),
+            oauth: None,
+            client_certificate: None,
+        });
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await;
+        assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn auto_authentication_uses_oauth_when_advertised() {
+        let server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1 AUTH=XOAUTH2".to_string(),
+            oauth_token: Some("test-token".to_string()),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = auto_provider(UpstreamCredential::Auto {
+            password: None,
+            oauth: Some(SecretString::from("test-token")),
+            client_certificate: None,
+        });
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await;
+        assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn explicit_password_overrides_auto_login_disabled_guard() {
+        let server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1 LOGINDISABLED".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await;
+        assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn auto_authentication_refuses_login_when_disabled() {
+        let server = spawn_tls(TestServerOptions {
+            capabilities: "IMAP4rev1 LOGINDISABLED".to_string(),
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = auto_provider(UpstreamCredential::Auto {
+            password: Some(SecretString::from("secret")),
+            oauth: None,
+            client_certificate: None,
+        });
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let error = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("disabled LOGIN"), "{error}");
     }
 
     #[tokio::test]

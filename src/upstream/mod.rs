@@ -55,6 +55,9 @@ pub struct UpstreamCapabilities {
     pub move_support: bool,
     pub uidplus: bool,
     pub starttls: bool,
+    pub login_disabled: bool,
+    pub xoauth2: bool,
+    pub oauthbearer: bool,
 }
 
 /// Result of waiting for an upstream IDLE change.
@@ -171,6 +174,9 @@ mod tests {
         assert!(!capabilities.move_support);
         assert!(!capabilities.uidplus);
         assert!(!capabilities.starttls);
+        assert!(!capabilities.login_disabled);
+        assert!(!capabilities.xoauth2);
+        assert!(!capabilities.oauthbearer);
     }
 
     #[test]

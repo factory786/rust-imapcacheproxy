@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::error::{Error, Result};
 use crate::mailbox::AuthReference;
-use crate::vault::{AuthMethod, SecretType, Vault};
+use crate::vault::{AuthMethod, SecretType, Vault, VaultCredential};
 
 /// Credential material resolved for an upstream account.
 #[derive(Debug, Clone)]
@@ -23,6 +23,69 @@ pub enum UpstreamCredential {
         certificate: SecretString,
         private_key: SecretString,
     },
+    /// Credentials whose mechanism is selected from the server CAPABILITY response.
+    Auto {
+        password: Option<SecretString>,
+        oauth: Option<SecretString>,
+        client_certificate: Option<(SecretString, SecretString)>,
+    },
+}
+
+impl UpstreamCredential {
+    /// Return the configured client certificate and key, if present.
+    pub fn client_certificate(&self) -> Option<(&SecretString, &SecretString)> {
+        match self {
+            Self::ClientCertificate {
+                certificate,
+                private_key,
+            } => Some((certificate, private_key)),
+            Self::Auto {
+                client_certificate: Some((certificate, private_key)),
+                ..
+            } => Some((certificate, private_key)),
+            _ => None,
+        }
+    }
+
+    /// Resolve an auto credential against the server's advertised capabilities.
+    pub fn select_auto(self, capabilities: &crate::upstream::UpstreamCapabilities) -> Result<Self> {
+        let Self::Auto {
+            password,
+            oauth,
+            client_certificate,
+        } = self
+        else {
+            return Ok(self);
+        };
+        if let Some((certificate, private_key)) = client_certificate {
+            return Ok(Self::ClientCertificate {
+                certificate,
+                private_key,
+            });
+        }
+        if let Some(token) = oauth {
+            if capabilities.xoauth2 || capabilities.oauthbearer {
+                return Ok(Self::OAuthAccessToken(token));
+            }
+            if password.is_none() {
+                return Err(Error::Authentication(
+                    "upstream server does not advertise OAuth authentication".to_string(),
+                ));
+            }
+        }
+        if let Some(password) = password {
+            if capabilities.login_disabled {
+                return Err(Error::Authentication(
+                    "upstream server disabled LOGIN and no usable OAuth credential is stored"
+                        .to_string(),
+                ));
+            }
+            return Ok(Self::Password(password));
+        }
+        Err(Error::Authentication(
+            "no credential is stored for auto authentication".to_string(),
+        ))
+    }
 }
 
 /// Resolves an account's credential reference to secret material.
@@ -85,6 +148,40 @@ impl VaultCredentialProvider {
             .credential(reference)
             .await
             .map_err(|_| Error::Authentication("upstream credential is not available".to_string()))
+    }
+
+    async fn auto_credential(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
+        let Some(candidates) = self.vault.credential_candidates(reference.as_str())? else {
+            return Err(Error::Authentication(
+                "no credential is stored for auto authentication".to_string(),
+            ));
+        };
+        let mut oauth = None;
+        if let Some((refresh_token, metadata)) = candidates.oauth {
+            let credential = VaultCredential {
+                account_uuid: candidates.account_uuid.clone(),
+                method: AuthMethod::OAuth,
+                secret: refresh_token,
+                certificate: None,
+                oauth: Some(metadata),
+            };
+            match self.access_token(reference, credential).await {
+                Ok(token) => oauth = Some(token),
+                Err(error) => {
+                    if candidates.password.is_none() && candidates.client_certificate.is_none() {
+                        return Err(error);
+                    }
+                    log::warn!(
+                        "OAuth token refresh failed during auto authentication; trying another stored credential"
+                    );
+                }
+            }
+        }
+        Ok(UpstreamCredential::Auto {
+            password: candidates.password,
+            oauth,
+            client_certificate: candidates.client_certificate,
+        })
     }
 
     async fn access_token(
@@ -160,6 +257,15 @@ impl CredentialProvider for VaultCredentialProvider {
                 "credential vault is locked".to_string(),
             ));
         }
+        let method = self
+            .vault
+            .auth_method_for_reference(reference.as_str())?
+            .ok_or_else(|| {
+                Error::Authentication("upstream credential is not stored in the vault".to_string())
+            })?;
+        if method == AuthMethod::Auto {
+            return self.auto_credential(reference).await;
+        }
         let Some(credential) = self.vault.credential_for_reference(reference.as_str())? else {
             return Err(Error::Authentication(
                 "upstream credential is not stored in the vault".to_string(),
@@ -184,6 +290,9 @@ impl CredentialProvider for VaultCredentialProvider {
             AuthMethod::Kerberos => Err(Error::Unsupported(
                 "Kerberos uses the system credential cache and is not stored in the vault"
                     .to_string(),
+            )),
+            AuthMethod::Auto => Err(Error::InvalidData(
+                "auto authentication requires credential candidates".to_string(),
             )),
         }
     }
@@ -268,6 +377,71 @@ mod tests {
             environment_key("Personal.Mail"),
             "IMAPCACHEPROXY_PASSWORD_PERSONAL_MAIL"
         );
+    }
+
+    #[test]
+    fn auto_selection_prefers_client_certificate() {
+        let capabilities = crate::upstream::UpstreamCapabilities {
+            xoauth2: true,
+            ..crate::upstream::UpstreamCapabilities::default()
+        };
+        let credential = UpstreamCredential::Auto {
+            password: Some(SecretString::from("password")),
+            oauth: Some(SecretString::from("oauth")),
+            client_certificate: Some((
+                SecretString::from("certificate"),
+                SecretString::from("private-key"),
+            )),
+        }
+        .select_auto(&capabilities)
+        .unwrap();
+        assert!(matches!(
+            credential,
+            UpstreamCredential::ClientCertificate { .. }
+        ));
+    }
+
+    #[test]
+    fn auto_selection_accepts_oauthbearer_capability() {
+        let capabilities = crate::upstream::UpstreamCapabilities {
+            oauthbearer: true,
+            ..crate::upstream::UpstreamCapabilities::default()
+        };
+        let credential = UpstreamCredential::Auto {
+            password: None,
+            oauth: Some(SecretString::from("oauth")),
+            client_certificate: None,
+        }
+        .select_auto(&capabilities)
+        .unwrap();
+        assert!(matches!(
+            credential,
+            UpstreamCredential::OAuthAccessToken(_)
+        ));
+    }
+
+    #[test]
+    fn auto_selection_falls_back_to_password_without_oauth_capability() {
+        let credential = UpstreamCredential::Auto {
+            password: Some(SecretString::from("password")),
+            oauth: Some(SecretString::from("oauth")),
+            client_certificate: None,
+        }
+        .select_auto(&crate::upstream::UpstreamCapabilities::default())
+        .unwrap();
+        assert!(matches!(credential, UpstreamCredential::Password(_)));
+    }
+
+    #[test]
+    fn auto_selection_requires_a_credential() {
+        let error = UpstreamCredential::Auto {
+            password: None,
+            oauth: None,
+            client_certificate: None,
+        }
+        .select_auto(&crate::upstream::UpstreamCapabilities::default())
+        .unwrap_err();
+        assert!(matches!(error, Error::Authentication(_)));
     }
 
     #[tokio::test]
@@ -370,6 +544,77 @@ mod tests {
             provider.credential(&reference).await,
             Err(Error::Authentication(_))
         ));
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vault_provider_resolves_auto_password_candidates() {
+        let nonce = VAULT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "imapcacheproxy-vault-auto-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _dir = VaultTestDir(dir.clone());
+        let database = Arc::new(
+            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
+                .await
+                .unwrap(),
+        );
+        database.run_migrations().await.unwrap();
+        database
+            .sync_accounts(&[AccountConfig {
+                name: "auto".to_string(),
+                upstream: UpstreamConfig {
+                    host: "imap.example.test".to_string(),
+                    port: 993,
+                    security: SecurityMode::Tls,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "AUTO_REF".to_string(),
+                ..AccountConfig::default()
+            }])
+            .await
+            .unwrap();
+        let account = database
+            .find_account_model_by_auth_reference("AUTO_REF")
+            .await
+            .unwrap()
+            .unwrap();
+        database
+            .set_account_auth("auto", AuthMethod::Auto, AuthState::Authenticated)
+            .await
+            .unwrap();
+        let vault =
+            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
+        vault.detect().await.unwrap();
+        vault
+            .initialize(&SecretString::from("passphrase"))
+            .await
+            .unwrap();
+        vault
+            .store_secret(
+                &account.uuid,
+                SecretType::Password,
+                &SecretString::from("vault-password"),
+            )
+            .await
+            .unwrap();
+        vault.refresh().await.unwrap();
+        let provider = VaultCredentialProvider::new(Arc::clone(&vault));
+        let reference = AuthReference::new("AUTO_REF").unwrap();
+        let credential = provider.credential(&reference).await.unwrap();
+        let UpstreamCredential::Auto {
+            password: Some(password),
+            oauth: None,
+            client_certificate: None,
+        } = credential
+        else {
+            panic!("expected auto password candidates");
+        };
+        use secrecy::ExposeSecret;
+        assert_eq!(password.expose_secret(), "vault-password");
         database.close().await.unwrap();
     }
 

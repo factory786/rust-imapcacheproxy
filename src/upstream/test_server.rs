@@ -9,6 +9,8 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use base64::Engine;
+
 use rcgen::generate_simple_self_signed;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
@@ -49,6 +51,7 @@ pub struct TestServerOptions {
     pub username: String,
     pub password: String,
     pub capabilities: String,
+    pub oauth_token: Option<String>,
     pub mailboxes: Vec<TestMailbox>,
     pub uids: Vec<u32>,
     pub idle_events: Vec<String>,
@@ -70,6 +73,7 @@ impl Default for TestServerOptions {
             username: "user@example.com".to_string(),
             password: "secret".to_string(),
             capabilities: "IMAP4rev1 IDLE MOVE UIDPLUS CONDSTORE QRESYNC STARTTLS".to_string(),
+            oauth_token: None,
             mailboxes: vec![TestMailbox::new(
                 "INBOX",
                 "\\HasNoChildren",
@@ -220,6 +224,29 @@ where
                 write_line(
                     stream,
                     &format!("{tag} NO [AUTHENTICATIONFAILED] invalid credentials"),
+                )
+                .await?;
+            }
+        } else if upper.starts_with("AUTHENTICATE XOAUTH2") {
+            write_line(stream, "+").await?;
+            let mut response = Vec::new();
+            if read_line(stream, &mut response).await? == 0 {
+                return Ok(ConnectionAction::Continue);
+            }
+            let response = String::from_utf8_lossy(&response).trim().to_string();
+            let expected = options.oauth_token.as_ref().map(|token| {
+                base64::engine::general_purpose::STANDARD.encode(format!(
+                    "user={}\x01auth=Bearer {token}\x01\x01",
+                    options.username
+                ))
+            });
+            if expected.as_deref() == Some(response.as_str()) {
+                authenticated = true;
+                write_line(stream, &format!("{tag} OK AUTHENTICATE completed")).await?;
+            } else {
+                write_line(
+                    stream,
+                    &format!("{tag} NO [AUTHENTICATIONFAILED] invalid OAuth token"),
                 )
                 .await?;
             }

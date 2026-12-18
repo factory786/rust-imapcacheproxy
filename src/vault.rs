@@ -123,6 +123,8 @@ pub enum AuthMethod {
     OAuth,
     ClientCertificate,
     Kerberos,
+    /// Select the mechanism from the upstream CAPABILITY response.
+    Auto,
 }
 
 impl AuthMethod {
@@ -132,6 +134,7 @@ impl AuthMethod {
             Self::OAuth => "oauth",
             Self::ClientCertificate => "client_certificate",
             Self::Kerberos => "kerberos",
+            Self::Auto => "auto",
         }
     }
 }
@@ -147,6 +150,7 @@ impl std::str::FromStr for AuthMethod {
                 Ok(Self::ClientCertificate)
             }
             "kerberos" => Ok(Self::Kerberos),
+            "auto" => Ok(Self::Auto),
             other => Err(Error::InvalidData(format!(
                 "unknown authentication method {other}"
             ))),
@@ -231,6 +235,15 @@ pub struct VaultCredential {
     pub secret: SecretString,
     pub certificate: Option<SecretString>,
     pub oauth: Option<OAuthMetadata>,
+}
+
+/// Credential material available for automatic mechanism selection.
+#[derive(Debug, Clone)]
+pub struct VaultCredentialCandidates {
+    pub account_uuid: String,
+    pub password: Option<SecretString>,
+    pub oauth: Option<(SecretString, OAuthMetadata)>,
+    pub client_certificate: Option<(SecretString, SecretString)>,
 }
 
 /// Non-secret OAuth configuration stored alongside the refresh token.
@@ -858,6 +871,11 @@ impl Vault {
                         .to_string(),
                 ))
             }
+            AuthMethod::Auto => {
+                return Err(Error::InvalidData(
+                    "auto authentication requires credential candidates".to_string(),
+                ))
+            }
         };
         let Some(secret) = state
             .secrets
@@ -894,6 +912,81 @@ impl Vault {
             secret,
             certificate,
             oauth,
+        }))
+    }
+
+    /// Return the stored authentication method for one credential reference.
+    pub fn auth_method_for_reference(&self, reference: &str) -> Result<Option<AuthMethod>> {
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = state.as_ref() else {
+            return Err(Error::Authentication(
+                "credential vault is locked".to_string(),
+            ));
+        };
+        Ok(state.accounts.get(reference).map(|account| account.method))
+    }
+
+    /// Resolve every stored credential candidate for an auto-authenticated account.
+    pub fn credential_candidates(
+        &self,
+        reference: &str,
+    ) -> Result<Option<VaultCredentialCandidates>> {
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = state.as_ref() else {
+            return Err(Error::Authentication(
+                "credential vault is locked".to_string(),
+            ));
+        };
+        let Some(account) = state.accounts.get(reference) else {
+            return Ok(None);
+        };
+        if account.method != AuthMethod::Auto {
+            return Err(Error::InvalidData(
+                "credential candidates require auto authentication".to_string(),
+            ));
+        }
+        let secret = |secret_type| {
+            state
+                .secrets
+                .get(&(account.uuid.clone(), secret_type))
+                .cloned()
+        };
+        let password = secret(SecretType::Password);
+        let oauth = secret(SecretType::OAuthRefreshToken).map(|refresh_token| {
+            let metadata = OAuthMetadata {
+                token_endpoint: secret(SecretType::OAuthTokenEndpoint)
+                    .map(|value| value.expose_secret().to_string()),
+                client_id: secret(SecretType::OAuthClientId)
+                    .map(|value| value.expose_secret().to_string()),
+                scope: secret(SecretType::OAuthScope)
+                    .map(|value| value.expose_secret().to_string()),
+            };
+            (refresh_token, metadata)
+        });
+        let certificate = secret(SecretType::ClientCertificate);
+        let private_key = secret(SecretType::ClientCertificatePrivateKey);
+        let client_certificate = match (certificate, private_key) {
+            (Some(certificate), Some(private_key)) => Some((certificate, private_key)),
+            (None, None) => None,
+            _ => return Err(Error::InvalidData(
+                "client certificate authentication requires both the certificate and private key"
+                    .to_string(),
+            )),
+        };
+        if password.is_none() && oauth.is_none() && client_certificate.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(VaultCredentialCandidates {
+            account_uuid: account.uuid.clone(),
+            password,
+            oauth,
+            client_certificate,
         }))
     }
 

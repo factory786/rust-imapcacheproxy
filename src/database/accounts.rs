@@ -280,6 +280,27 @@ impl Database {
             .map_err(db_error)
     }
 
+    /// Read one account's stored authentication method.
+    pub async fn account_auth_method(&self, name: &str) -> Result<crate::vault::AuthMethod> {
+        let row = self
+            .connection()
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Sqlite,
+                "SELECT COALESCE(aa.auth_method, 'password') AS auth_method
+                 FROM accounts a
+                 LEFT JOIN account_auth aa ON aa.account_uuid = a.uuid
+                 WHERE a.local_name = ?",
+                vec![name.into()],
+            ))
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        let method: String = row
+            .try_get("", "auth_method")
+            .map_err(|error| Error::Database(format!("decode auth method: {error}")))?;
+        method.parse()
+    }
+
     /// Set an account's authentication method and state.
     pub async fn set_account_auth(
         &self,

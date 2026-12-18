@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, and multi-user vault goals G117–G120 achieved. Milestone 26 is post-release hardening backlog (G121–G122).
+**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, and capability-based auto authentication goals G117–G120 and G122 achieved. Milestone 26 remains partial because G121 is not implemented.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -76,8 +76,8 @@ _Last updated: 2026-12-15._
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
 | 15.3 Account management and credential vault | 6 | 0 | 0 | 0 |
-| 15.4 Post-release hardening backlog | 0 | 0 | 2 | 0 |
-| **Total** | **120** | **0** | **2** | **0** |
+| 15.4 Post-release hardening backlog | 1 | 0 | 1 | 0 |
+| **Total** | **121** | **0** | **1** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3985,7 +3985,7 @@ adapter tests passing. The real-client test remains ignored by design.
 current user can access; use `auth user grant` and `auth user revoke` for
 per-account changes. Changing the currently running server user's passphrase
 requires a subsequent unlock with the new passphrase. Failed-unlock rate
-limiting and cached-content encryption remain out of scope.
+limiting is tracked as G121; cached-content encryption remains out of scope.
 
 **Commit:** `f41a080`.
 
@@ -4010,7 +4010,7 @@ compatibility work is explicit.
 - Tests cover throttling, reset after success, concurrent attempts, and
   non-disclosure.
 
-## G122 — Select upstream authentication from server capabilities ⬜
+## G122 — Select upstream authentication from server capabilities ✅
 
 **Decision links:** D039.
 
@@ -4024,6 +4024,54 @@ compatibility work is explicit.
   never sent before TLS.
 - Tests cover capability selection, `LOGINDISABLED`, explicit override, and
   missing credentials.
+
+**Implementation evidence (2026-12-15, Milestone 26):**
+- `AuthMethod::Auto` and `AuthMethodArg::Auto` persist `auto` in
+  `account_auth.auth_method`. `auth start --method auto` infers the concrete
+  credential type from the supplied inputs: `--certificate-file` stores a client
+  certificate, OAuth endpoint/client flags store an OAuth refresh token, and a
+  plain secret stores a password.
+- `Vault::auth_method_for_reference` and `Vault::credential_candidates` expose
+  the stored method and every credential candidate for an auto account.
+  `VaultCredentialProvider` resolves candidates without exposing secrets in
+  status output. A failed OAuth refresh falls back to a stored password or
+  certificate; a missing candidate returns an authentication error.
+- After TLS, `src/upstream/client.rs` issues `CAPABILITY` on the
+  unauthenticated connection. `UpstreamCredential::select_auto` uses this
+  preference order: client certificate -> `EXTERNAL`; OAuth -> `XOAUTH2` when
+  `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` is advertised; password -> `LOGIN` when
+  `LOGINDISABLED` is absent. If OAuth is stored but not advertised, a stored
+  password is used as a fallback. No candidate produces an authentication
+  error.
+- The QRESYNC connection path uses the same discovery and selection logic.
+  Explicit methods bypass auto selection and remain operator-controlled.
+  Transport security is unchanged; credentials are never sent before TLS.
+- `auth revoke` and `auth import` preserve the `auto` method instead of
+  replacing it with the concrete secret type.
+- Tests:
+  - `upstream::client::tests::auto_authentication_uses_password_when_login_is_available`
+  - `upstream::client::tests::auto_authentication_uses_oauth_when_advertised`
+  - `upstream::client::tests::auto_authentication_refuses_login_when_disabled`
+  - `upstream::client::tests::explicit_password_overrides_auto_login_disabled_guard`
+  - `upstream::credentials::tests::auto_selection_prefers_client_certificate`
+  - `upstream::credentials::tests::auto_selection_accepts_oauthbearer_capability`
+  - `upstream::credentials::tests::auto_selection_falls_back_to_password_without_oauth_capability`
+  - `upstream::credentials::tests::auto_selection_requires_a_credential`
+  - `upstream::credentials::tests::vault_provider_resolves_auto_password_candidates`
+  - `tests/auth_vault.rs::auth_cli_supports_auto_method`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 329 library tests, 6 vault CLI integration tests, 19 IMAP
+integration tests, and the existing control, codec, RPC, and synchronization
+adapter tests passing. The real-client test remains ignored by design.
+
+**Known limitation:** Auto password selection uses the IMAP `LOGIN` command.
+Password SASL mechanisms such as SCRAM, CRAM-MD5, and PLAIN are not implemented.
+OAuth auto selection uses `XOAUTH2`; a server that advertises only
+`OAUTHBEARER` is treated as OAuth-capable and is still sent `XOAUTH2`.
+
+**Commit:** `fca72e3`.
 
 ---
 
@@ -4049,9 +4097,9 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.
 
 The account management, cached-only access, credential vault, and
-authentication goals G115–G120 are achieved in Milestones 22–25. Milestone 26
-(G121–G122) is post-release hardening backlog and is not required for the
-initial usable release.
+authentication goals G115–G120 are achieved in Milestones 22–25. G122 is
+achieved. Milestone 26 remains partial because G121 is post-release hardening
+backlog and is not required for the initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

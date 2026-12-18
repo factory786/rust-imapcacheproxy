@@ -62,7 +62,7 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
-| 26 — Post-Release Hardening Backlog | G121, G122 | ⬜ Not started | D030, D039, D041, D057 |
+| 26 — Post-Release Hardening Backlog | G121, G122 | 🟡 Partial | D030, D041, D057 |
 
 All required milestones 1–25 are complete according to `GOALS.md` and
 `IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release hardening backlog.
@@ -163,6 +163,14 @@ account is enrolled for one, and it does not describe implicit TLS. A careless
    command when allowed.
 4. Use `--auth-method auto` for mechanism choice. Do not reuse `--auth`, which
    already means `now|later`.
+
+**Implementation status:** G122 implements step 4 for the credential types in
+scope: client certificate -> `EXTERNAL`; OAuth -> `XOAUTH2` when
+`AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` is advertised; password -> `LOGIN` when
+`LOGINDISABLED` is absent. Explicit methods override auto. Password SASL
+mechanisms (`SCRAM`, `CRAM-MD5`, `PLAIN`) remain future work. OAuth auto
+selection uses `XOAUTH2`; `OAUTHBEARER` is treated as an OAuth capability
+indicator, not as a separate mechanism.
 5. Re-issue `CAPABILITY` after authentication.
 
 **Do not:** treat CAPABILITY as proof that credentials are valid; send

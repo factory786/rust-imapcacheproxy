@@ -759,3 +759,117 @@ fn auth_cli_manages_multiple_vault_users() {
     ]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn auth_cli_supports_auto_method() {
+    let dir = TestDir::new("auto-method");
+    let database = dir.0.join("metadata.db");
+    let passphrase = dir.0.join("passphrase");
+    let secret = dir.0.join("secret");
+    write_secret(&passphrase, "vault-passphrase");
+    write_secret(&secret, "upstream-password");
+    let database_arg = database.to_string_lossy().to_string();
+    let passphrase_arg = passphrase.to_string_lossy().to_string();
+    let secret_arg = secret.to_string_lossy().to_string();
+
+    let output = run(&[
+        "auth",
+        "init",
+        "--database-path",
+        &database_arg,
+        "--vault-passphrase-file",
+        &passphrase_arg,
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = run(&[
+        "account",
+        "add",
+        "auto-work",
+        "--database-path",
+        &database_arg,
+        "--host",
+        "imap.example.test",
+        "--username",
+        "alice@example.test",
+        "--auth",
+        "later",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = run(&[
+        "auth",
+        "start",
+        "auto-work",
+        "--database-path",
+        &database_arg,
+        "--method",
+        "auto",
+        "--secret-file",
+        &secret_arg,
+        "--vault-passphrase-file",
+        &passphrase_arg,
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("upstream-password"));
+
+    let output = run(&[
+        "auth",
+        "list",
+        "--database-path",
+        &database_arg,
+        "--filter",
+        "completed",
+        "--json",
+    ]);
+    assert!(output.status.success());
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(listing.contains("\"method\":\"auto\""));
+    assert!(listing.contains("\"state\":\"authenticated\""));
+    assert!(!listing.contains("upstream-password"));
+
+    let output = run(&[
+        "auth",
+        "revoke",
+        "auto-work",
+        "--database-path",
+        &database_arg,
+        "--secret-type",
+        "password",
+        "--vault-passphrase-file",
+        &passphrase_arg,
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = run(&[
+        "auth",
+        "list",
+        "--database-path",
+        &database_arg,
+        "--filter",
+        "all",
+        "--json",
+    ]);
+    assert!(output.status.success());
+    let listing = String::from_utf8_lossy(&output.stdout);
+    assert!(listing.contains("\"method\":\"auto\""));
+    assert!(listing.contains("\"state\":\"pending\""));
+}
