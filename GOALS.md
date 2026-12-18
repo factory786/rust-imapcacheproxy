@@ -3884,8 +3884,10 @@ server.
   the refresh token plus the non-secret token endpoint, client ID, and scope.
   `refresh_access_token` exchanges the stored refresh token for a short-lived
   access token; a rotated refresh token is persisted. `VaultCredentialProvider`
-  caches access tokens per account reference, validates endpoint schemes, and
-  invalidates the cache when the vault locks, unlocks, or refreshes.
+  caches access tokens per account reference, validates endpoint schemes,
+  disables redirects and environment proxies, clamps token lifetimes and poll
+  intervals, and invalidates the cache when the vault locks, unlocks, or
+  refreshes.
 - `src/upstream/client.rs` selects `LOGIN` for passwords, `AUTHENTICATE
   XOAUTH2` with a refreshed access token for OAuth, and mutual TLS plus
   `AUTHENTICATE EXTERNAL` for client certificates. QRESYNC uses the same
