@@ -331,6 +331,58 @@ mod tests {
         assert_eq!(selection.vanished, vec![2, 3]);
     }
 
+    struct AutoProvider;
+
+    #[async_trait::async_trait]
+    impl CredentialProvider for AutoProvider {
+        async fn password(&self, _reference: &AuthReference) -> Result<secrecy::SecretString> {
+            Err(Error::Authentication("password not available".to_string()))
+        }
+
+        async fn credential(&self, _reference: &AuthReference) -> Result<UpstreamCredential> {
+            Ok(UpstreamCredential::Auto {
+                password: Some(secrecy::SecretString::from("secret")),
+                oauth: None,
+                client_certificate: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn selects_qresync_with_auto_authentication() {
+        let server = spawn_tls(TestServerOptions {
+            vanished: vec![4],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let config = UpstreamConnectionConfig {
+            host: "localhost".to_string(),
+            port: server.addr.port(),
+            security: TlsMode::Implicit,
+            tls_server_name: Some("localhost".to_string()),
+            allow_plaintext: false,
+            connection_timeout: Duration::from_secs(5),
+        };
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let credentials = AutoProvider;
+        let reference = AuthReference::new("test-credentials").unwrap();
+
+        let selection = select_qresync(&QresyncRequest {
+            config: &config,
+            username: "user@example.com",
+            auth_reference: &reference,
+            credentials: &credentials,
+            tls: &tls,
+            mailbox: "INBOX",
+            uidvalidity: 1,
+            modseq: 7,
+        })
+        .await
+        .unwrap();
+        assert_eq!(selection.vanished, vec![4]);
+    }
+
     #[test]
     fn quotes_mailbox_names_and_rejects_controls() {
         assert_eq!(quote_mailbox("INBOX").unwrap(), "\"INBOX\"");

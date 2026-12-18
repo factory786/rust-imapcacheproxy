@@ -4058,11 +4058,12 @@ compatibility work is explicit.
   - `upstream::credentials::tests::auto_selection_falls_back_to_password_without_oauth_capability`
   - `upstream::credentials::tests::auto_selection_requires_a_credential`
   - `upstream::credentials::tests::vault_provider_resolves_auto_password_candidates`
+  - `upstream::qresync::tests::selects_qresync_with_auto_authentication`
   - `tests/auth_vault.rs::auth_cli_supports_auto_method`
 
 **Validation:** `cargo fmt --check`, `cargo check`,
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
-passed. The suite has 329 library tests, 6 vault CLI integration tests, 19 IMAP
+passed. The suite has 330 library tests, 6 vault CLI integration tests, 19 IMAP
 integration tests, and the existing control, codec, RPC, and synchronization
 adapter tests passing. The real-client test remains ignored by design.
 
