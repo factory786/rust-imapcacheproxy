@@ -1464,15 +1464,15 @@ read-only only when both global and per-account opt-ins are enabled.
 
 **Dependencies:** G115, G116.
 
-**Status:** 🟡 Partial. Account lifecycle, `cached_only` retention, local-user
-persistence, and permanent purge exist. The global serving permission, the
-read-only command allowlist, upstream isolation, cache-miss semantics, and
-cached-only reporting remain.
+**Status:** ✅ Complete. G117 is achieved.
 
 **Implementation evidence:** `src/config/settings.rs` defines the lifecycle;
 `src/database/migrations/m20261218_000009_add_account_lifecycle.rs` persists
 lifecycle, local users, and the per-account opt-in; `account remove` retains
-data and `account purge` deletes it. See `GOALS.md` G117 for remaining work.
+data and `account purge` deletes it. The service and session layers enforce the
+global plus per-account serving permission, the read-only command allowlist,
+upstream isolation, cache-miss semantics, and cached-only reporting. See
+`GOALS.md` G117 for tests and evidence.
 
 **Validation:** lifecycle retention is covered by
 `database::accounts::tests::lifecycle_and_purge_are_persisted` and the
