@@ -4071,7 +4071,7 @@ Password SASL mechanisms such as SCRAM, CRAM-MD5, and PLAIN are not implemented.
 OAuth auto selection uses `XOAUTH2`; a server that advertises only
 `OAUTHBEARER` is treated as OAuth-capable and is still sent `XOAUTH2`.
 
-**Commit:** pending implementation commit.
+**Commit:** `fca72e3`.
 
 ---
 
