@@ -4,6 +4,9 @@
 **Status:** Proposed implementation strategy  
 **Parent documents:** `REQUIREMENTS.md`, `DESIGN.md`
 
+Material decisions that constrain the plan are tracked in `DECISIONS.md`; the
+reverse index is `DECISIONS.md` §11.4.
+
 ---
 
 # 1. Purpose
@@ -45,8 +48,10 @@ The following decisions are established.
 | Client connectivity | Local IMAP endpoint |
 | Offline operation | Supported |
 | Architecture | Modular Rust application |
-| SMTP | Future extension |
-| Outbox | Future extension |
+| SMTP | Implemented (G93) |
+| Outbox | Implemented (G93) |
+
+**Decision references:** D001, D002, D003, D004, D005, D006.
 
 ## 2.1 Fundamental Implementation Rule
 
@@ -67,6 +72,7 @@ local mailbox system.
 critical criteria. The documented fallback applies: the project owns the
 front-facing session layer. It depends on `MailboxService`, so replacing the
 protocol layer does not change storage, synchronization, or the mailbox model.
+Decision references: D003, D051.
 
 # 3. Existing Rust IMAP Server Evaluation
 
@@ -274,7 +280,7 @@ are deferred until a lower-level client is justified by measured need.
 
 Credentials are supplied through environment variables derived from the
 account's opaque `auth_reference`. The secret itself is never stored in TOML,
-the database, logs, or test fixtures. See decision record D8.
+the database, logs, or test fixtures. See `DECISIONS.md` D011 and D023.
 
 # 5. Internal Application Interfaces
 
@@ -522,7 +528,7 @@ A local embedded database is preferred initially unless requirements demonstrate
 
 The database must support durable transactions.
 
-**Selected (2026-12-15):** SQLite via SeaORM 2.0.4 (D6). PostgreSQL and MySQL
+**Selected (2026-12-15):** SQLite via SeaORM 2.0.4 (`DECISIONS.md` D004). PostgreSQL and MySQL
 drivers are deferred until their feature flags and test infrastructure are
 enabled.
 
@@ -753,8 +759,9 @@ Conflict resolution rules must be documented before enabling offline writes by d
 # 11. Configuration Implementation
 
 Use a configuration file with sensible defaults. The selected format is TOML
-(decision D3). Loading is not implemented yet; the current binary accepts CLI
-flags only.
+(`DECISIONS.md` D007, D010). Complete application configuration is loaded from
+TOML; account definitions are database-authoritative and use versioned
+metadata-only import/export (G115).
 
 Configuration must support:
 
@@ -773,7 +780,7 @@ Configuration must support:
 
 Each account must define a unique local name, upstream host and port, username, authentication reference, TLS settings, and optional policy overrides. Duplicate local names and incomplete account definitions must be rejected at startup. The account array format is illustrated in `REQUIREMENTS.md` §4.3.
 
-The initial local mailbox namespace is `<account>/<remote-mailbox>` (D5). Account names must not contain `/`.
+The initial local mailbox namespace is `<account>/<remote-mailbox>` (`DECISIONS.md` D007, D024). Account names must not contain `/`.
 
 The default local listener must bind to:
 
@@ -1067,12 +1074,14 @@ If no candidate satisfies this condition, document the alternatives before decid
 **Exit condition:** Internal models and interfaces compile and have unit tests without depending on a specific IMAP server's internal types.
 
 **Delivery note (2026-12-15):** Models and interfaces are implemented and
-unit-tested; see `GOALS.md` for evidence. Persistence remains Milestone 3.
+unit-tested; see `GOALS.md` for evidence. Persistence was delivered in
+Milestone 3.
 
 **G97 scope note (2026-12-15):** The account model and namespace design support
 multiple accounts. The account registry, multi-account configuration,
-persistence, namespace routing, and per-account synchronization remain pending
-under G97 across Milestones 3–9.
+persistence, namespace routing, and per-account synchronization were
+implemented under G97 across Milestones 3–9 and later made
+database-authoritative by G115.
 
 ## Milestone 3 — Persistent Metadata and Message Storage
 
@@ -1557,26 +1566,28 @@ Document ownership:
 order. Milestone selection and completeness checks MUST use this registry.
 
 Milestones 0–9 are closed historical milestones. They remain documented above
-for context and are not eligible for selection. The active registry is:
+for context and are not eligible for selection. The active registry is below.
+The `Decision IDs` column lists the primary decisions; full status, rationale,
+and revisit conditions are in `DECISIONS.md`.
 
-| Milestone | Scope | Required goal IDs | Status |
-|---|---|---|---|
-| 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete |
-| 11 | SMTP and Outbox | G93 | Complete |
-| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete |
-| 13 | Security | G81, G82, G83, G84, G85 | Complete |
-| 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete |
-| 15 | Advanced mailbox policies | G94 | Complete |
-| 16 | Custom IMAP synchronization extension | G99 | Complete |
-| 17 | Dedicated internal RPC or Unix socket | G100 | Complete |
-| 18 | Durable event log or outbox | G101 | Complete |
-| 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
-| 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
-| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete |
-| 22 | Account management and runtime control plane | G115, G116 | Complete |
-| 23 | Cached-only account access | G117 | 🟡 Partial |
-| 24 | Credential vault and dynamic authentication | G118, G119 | ⬜ Not started |
-| 25 | Multi-user vault access | G120 | ⬜ Not started |
+| Milestone | Scope | Required goal IDs | Status | Decision IDs |
+|---|---|---|---|---|
+| 10 | Offline modifications | G70, G71, G72, G73, G74 | Complete | D001, D018 |
+| 11 | SMTP and Outbox | G93 | Complete | D020, D034, D063 |
+| 12 | Reliability, recovery, and service ownership | G75, G76, G77, G78, G79, G80, G98 | Complete | D013, D014 |
+| 13 | Security | G81, G82, G83, G84, G85 | Complete | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
+| 14 | Testing and validation | G86, G87, G88, G89, G90, G91, G92 | Complete | D026 |
+| 15 | Advanced mailbox policies | G94 | Complete | D017 |
+| 16 | Custom IMAP synchronization extension | G99 | Complete | D013, D014, D058 |
+| 17 | Dedicated internal RPC or Unix socket | G100 | Complete | D013, D014, D058 |
+| 18 | Durable event log or outbox | G101 | Complete | D013, D014, D058 |
+| 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete | D001, D019 |
+| 20 | QRESYNC/VANISHED synchronization | G102 | Complete | D015 |
+| 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete | D017, D018, D019, D033, D048, D055, D064 |
+| 22 | Account management and runtime control plane | G115, G116 | Complete | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
+| 23 | Cached-only account access | G117 | 🟡 Partial | D029, D036, D037, D038, D043, D044, D060 |
+| 24 | Credential vault and dynamic authentication | G118, G119 | ⬜ Not started | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
+| 25 | Multi-user vault access | G120 | ⬜ Not started | D042 |
 
 Milestones 10–22 are complete. Milestone 23 is the next valid milestone and
 must be completed before Milestone 24. Milestones 23–25 build the cached-only,
@@ -1638,7 +1649,9 @@ implementation.
 ### 16.2 Milestone decision log
 
 Every milestone in Milestone Mode and Bulk Milestone Stack Mode MUST have an
-entry here before its first implementation branch is created. This is the
+entry here before its first implementation branch is created. Material decisions
+are also tracked in `DECISIONS.md`; this log records the milestone gate and the
+operator answers. This is the
 artifact that proves the M3 question gate was completed. The initial mode
 request is not an entry and is not an answer.
 
@@ -2228,7 +2241,7 @@ Any coding agent working on this repository must follow these rules.
 
 # 18. Implementation Decision Record
 
-Concrete technology decisions must be recorded here.
+Concrete technology decisions are recorded here and tracked in `DECISIONS.md`.
 
 Use the following format:
 
@@ -2245,24 +2258,41 @@ Date:
 
 ## 18.1 Current Decision Status
 
-| Decision | Status |
+| Decision | Status | Decision IDs |
+|---|---|---|
+| Rust | Selected | D002 |
+| Tokio-based asynchronous architecture | Selected and in use | D006 |
+| Front-facing IMAP protocol foundation | Implemented: project-owned session layer; `imap-codec` is dev-only | D003, D051 |
+| Upstream Rust IMAP client | Implemented: `async-imap` 0.12.0 with `runtime-tokio` | D006, D032 |
+| Database | Implemented: SQLite via SeaORM 2.0.4; PostgreSQL/MySQL deferred | D004, D035, D049 |
+| ORM | Implemented: SeaORM 2.0.4 | D004 |
+| Message storage | Implemented: filesystem with atomic publication | D005 |
+| Search engine | Implemented: SQLite FTS5 inside `src/database/search.rs`, behind the service search API | D016 |
+| Configuration format | Implemented: TOML; complete file loading and account import | D007, D010 |
+| Multiple upstream accounts | Implemented; database-authoritative with stable UUIDs | D007, D024, D025 |
+| Credential storage | Environment variables keyed by `auth_reference`; encrypted vault pending G118 | D023, D030, D031 |
+| SMTP implementation | Implemented (G93) | D020, D034, D063 |
+
+## 18.2 Legacy decision records
+
+These records preserve the original implementation-plan rationale. Their
+`D1`–`D9` labels are legacy and are not the canonical decision IDs. Do not cite
+them outside this historical section. The current status and links are in
+`DECISIONS.md`.
+
+| Legacy ID | Canonical decision IDs |
 |---|---|
-| Rust | Selected |
-| Tokio-based asynchronous architecture | Intended; not yet added to the dependency set |
-| Front-facing IMAP protocol foundation | Selected: project-owned session layer; `imap-codec` is dev-only |
-| Upstream Rust IMAP client | Selected: `async-imap` 0.12.0 with `runtime-tokio` |
-| Database | Selected: SQLite via SeaORM 2.0.4; PostgreSQL/MySQL deferred |
-| ORM | Selected: SeaORM 2.0.4 |
-| Message storage | Selected: filesystem with atomic publication |
-| Search engine | Selected: SQLite FTS5 inside `src/database/search.rs`, behind the service search API |
-| Configuration format | Selected: TOML; complete file loading implemented |
-| Multiple upstream accounts | Required; design accepted (D5) |
-| Credential storage | Environment variables keyed by `auth_reference`; secrets are not persisted |
-| SMTP implementation | Deferred |
+| D1 | D003, D051 |
+| D2 | D005 |
+| D3 | D007, D010 |
+| D4 | D002, D006 |
+| D5 | D007, D024, D025 |
+| D6 | D004, D035, D049 |
+| D7 | D006, D032 |
+| D8 | D011, D023, D030, D031 |
+| D9 | D007, D008, D009, D010, D021, D022, D029, D030, D031, D036, D037, D038, D042, D043, D044 |
 
-## 18.2 Decision records
-
-### D1 — Front-facing IMAP protocol foundation
+### Legacy D1 — Front-facing IMAP protocol foundation
 
 ```text
 Decision:          Front-facing IMAP protocol foundation
@@ -2281,12 +2311,13 @@ Constraints:       The protocol layer must remain covered by literal, UID,
                    IDLE, malformed-input, and real-client tests. Any future
                    adoption of imap-codec or imap-next must re-evaluate their
                    alpha APIs and compatibility.
-Known limitations: Local client TLS and upstream APPEND/DELETE/RENAME remain
-                   pending.
+Known limitations: None for the implemented foundation. Local client TLS is
+                   optional (G109); upstream APPEND/DELETE/RENAME are
+                   implemented (G107, G108).
 Date:              2026-12-15; architecture note updated 2026-12-15.
 ```
 
-### D2 — Message storage
+### Legacy D2 — Message storage
 
 ```text
 Decision:          Persistent message content storage
@@ -2299,11 +2330,11 @@ Reason:            Simple, portable, and streamable. Atomic publication uses a
 Constraints:       Storage references are path-safe opaque names. Database
                    linkage, recovery, usage reporting, and retention/eviction
                    are implemented.
-Known limitations: Directory-permission hardening remains G83.
+Known limitations: Directory-permission hardening is implemented (G83).
 Date:              2026-12-15
 ```
 
-### D3 — Configuration format
+### Legacy D3 — Configuration format
 
 ```text
 Decision:          Configuration file format
@@ -2315,13 +2346,14 @@ Reason:            TOML is readable, has stable Rust support, expresses nested
                    implicit typing pitfalls.
 Constraints:       Validation remains explicit and must reject unsafe values.
                    Secrets must not be written to ordinary configuration logs.
-Known limitations: The TOML file currently defines upstream accounts only;
-                   other settings remain CLI flags. Credentials remain opaque
-                   references.
+Known limitations: Complete application configuration is loaded from TOML.
+                   Account definitions are database-authoritative and use
+                   versioned metadata-only import/export (G115). Credentials
+                   remain opaque references.
 Date:              2026-12-15
 ```
 
-### D4 — Rust and async runtime
+### Legacy D4 — Rust and async runtime
 
 ```text
 Decision:          Implementation language and async runtime
@@ -2331,12 +2363,12 @@ Alternatives:      async-std
 Reason:            Tokio is the de-facto standard for async networking in Rust
                    and is supported by the selected IMAP crates.
 Constraints:       Async tasks must have explicit lifecycle and failure handling.
-Known limitations: Networking and the concrete synchronization runtime are not
-                   implemented yet.
+Known limitations: None; upstream networking and the synchronization runtime
+                   are implemented.
 Date:              2026-12-15
 ```
 
-### D5 — Multiple upstream IMAP accounts
+### Legacy D5 — Multiple upstream IMAP accounts
 
 ```text
 Decision:          Multiple upstream IMAP accounts
@@ -2355,13 +2387,13 @@ Constraints:       Account local names are unique and stable. Every mailbox and
                    message is account-scoped. One account failure must not stop
                    other accounts. Local authentication must authorize access
                    per account. The initial namespace is `<account>/<remote-mailbox>`.
-Known limitations: Namespace syntax and local authentication policy are not
-                   final. Advanced per-mailbox policies remain deferred to G94.
+Known limitations: Namespace syntax and local authentication are implemented.
+                   Advanced per-mailbox policies are implemented (G94).
 Date:              2026-12-15
 ```
 
 
-### D6 — Metadata database and ORM
+### Legacy D6 — Metadata database and ORM
 
 ```text
 Decision:          Metadata database and ORM
@@ -2378,14 +2410,14 @@ Constraints:       Domain models remain project-owned and are mapped at the
                    busy_timeout = 5s, and five connections. Database credentials
                    are supplied through environment references, not inline
                    TOML passwords.
-Known limitations: Only SQLite is enabled. Core schema is implemented (G21);
-                   message content-state persistence is implemented (G23);
-                   remaining repository operations are pending G97. Database
-                   directory permissions remain G83.
+Known limitations: Only SQLite is enabled; PostgreSQL and MySQL remain
+                   deferred (D035, D049). Core schema and repositories are
+                   implemented. Database directory permissions are implemented
+                   (G83).
 Date:              2026-12-15
 ```
 
-### D7 — Upstream IMAP client
+### Legacy D7 — Upstream IMAP client
 
 ```text
 Decision:          Upstream IMAP client
@@ -2414,7 +2446,7 @@ Known limitations: Large-message streaming is not provided by async-imap;
 Date:              2026-12-15
 ```
 
-### D8 — Upstream credential and TLS handling
+### Legacy D8 — Upstream credential and TLS handling
 
 ```text
 Decision:          Credential references and TLS trust
@@ -2440,7 +2472,7 @@ Known limitations: OS keyring integration is not implemented. The environment
 Date:              2026-12-15
 ```
 
-### D9 — Account ownership, cached-only access, and credential vault
+### Legacy D9 — Account ownership, cached-only access, and credential vault
 
 ```text
 Decision:          Account and credential ownership

@@ -8,6 +8,9 @@ and delivered. `AGENTS.md` defers to this file for the day-to-day workflow.
 `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`, and `GOALS.md` remain
 authoritative for *what* to build, *how* to build it, and *what remains*.
 
+Material delivery decisions are tracked in `DECISIONS.md`; the reverse index for
+this document is `DECISIONS.md` §11.5. The branch and delivery rule is D027.
+
 ## Modes
 
 The project supports four development modes. All are bound by `AGENTS.md`.
@@ -36,9 +39,10 @@ Each entry links the affected goal or milestone and records the rationale,
 evidence, and revisit condition.
 
 Record a decision before relying on it. Update the register when a decision
-changes. Do not record secrets or message content. The register is a supporting
-record; `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`, and `GOALS.md`
-remain authoritative.
+changes, and keep its §11 document cross-reference in sync when a requirement,
+design, plan, or goal section is added, moved, or removed. Do not record secrets
+or message content. The register is a supporting record; `REQUIREMENTS.md`,
+`DESIGN.md`, `IMPLEMENTATION_PLAN.md`, and `GOALS.md` remain authoritative.
 
 ### Non-negotiable mode gates
 

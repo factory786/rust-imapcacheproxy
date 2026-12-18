@@ -3,6 +3,9 @@
 **Status:** Initial authoritative requirements  
 **Document:** `REQUIREMENTS.md`
 
+Material decisions that constrain these requirements are tracked in
+`DECISIONS.md`; the reverse index is `DECISIONS.md` §11.1.
+
 ---
 
 ## 1. Project Objective
@@ -68,6 +71,8 @@ front-facing session layer on a Rust IMAP codec. The evaluation and decision
 must be documented in `IMPLEMENTATION_PLAN.md`.
 
 
+**Decision references:** D001, D002, D003, D004, D005, D006, D013, D014, D050, D051.
+
 ### 2.1 IMAP Proxy / Local IMAP Interface
 
 The proxy exposes a local IMAP endpoint to email clients.
@@ -89,6 +94,8 @@ It must:
 - Maintain correct UID, UIDVALIDITY, sequence number, and mailbox state semantics.
 
 The local interface must not assume that every client connection corresponds to a single upstream connection.
+
+**Decision references:** D003, D011, D012, D028, D033, D048, D059.
 
 ### 2.2 Persistent Mailbox Database
 
@@ -125,6 +132,8 @@ The database must survive process restarts and system reboots.
 
 The database must maintain account isolation. Data from one account must not be visible through another account's namespace.
 
+**Decision references:** D004, D005, D007, D024, D025, D035, D049.
+
 ### 2.3 Persistent Message Storage
 
 Actual message content must be stored locally.
@@ -146,6 +155,8 @@ Messages should be stored in a form that allows efficient retrieval without requ
 The system must avoid unnecessary duplication of message content.
 
 Message content must be associated with the account that owns the message. Storage references must not allow cross-account access.
+
+**Decision references:** D005.
 
 ### 2.4 Upstream Synchronization Engine
 
@@ -186,6 +197,8 @@ UID-based synchronization must be preferred over message sequence numbers.
 
 Each account has its own connection lifecycle, credentials, TLS settings, synchronization state, and error status. One account's authentication or network failure must not terminate the local service or stop synchronization of other accounts.
 
+**Decision references:** D006, D013, D014, D015.
+
 ### 2.5 Local Search and Indexing Engine
 
 The system should maintain local indexes for efficient message searches.
@@ -210,6 +223,8 @@ The implementation must distinguish between:
 - Results that may be incomplete because some message content has not yet been downloaded.
 
 When online, the system may retrieve missing information to complete a search, subject to configuration.
+
+**Decision references:** D016.
 
 ## 3. Caching Strategy
 
@@ -308,6 +323,8 @@ remains global.
 
 The system must distinguish between an uncached message and a nonexistent message.
 
+**Decision references:** D028, D038, D043, D060, D064.
+
 ## 4. Configuration and Default Behaviour
 
 The system must be configurable through a configuration file.
@@ -375,6 +392,8 @@ When a limit is configured, the system should use an eviction policy that priori
 
 The default must not impose an arbitrary storage limit.
 
+**Decision references:** D064.
+
 ### 4.3 Multiple Upstream Accounts
 
 The system must support multiple upstream IMAP accounts concurrently.
@@ -413,6 +432,8 @@ username = "alice@personal.example"
 auth = "personal-credentials"
 tls = "implicit"
 ```
+
+**Decision references:** D007, D009, D010, D019, D024, D025.
 
 ### 4.4 Account Management and Lifecycle
 
@@ -455,6 +476,8 @@ Requirements:
 13. A server with zero active accounts must start, expose its control socket,
     and report that no account is authenticated.
 
+**Decision references:** D007, D008, D009, D010, D021, D022, D025.
+
 ### 4.5 Cached-Only Account Access
 
 An account that is removed from active management may retain cached data. It
@@ -480,6 +503,8 @@ Requirements:
 9. Cached-only accounts and their storage usage must be visible in account,
    health, policy, and cache reports.
 10. Purging a cached-only account must remove its data permanently.
+
+**Decision references:** D029, D036, D037, D038, D043, D044, D060.
 
 ## 5. Online, Offline and Degraded Operation
 
@@ -524,6 +549,8 @@ When upstream connectivity is slow or intermittent:
 - Avoid repeatedly downloading content already stored locally.
 - Maintain per-account synchronization progress.
 - Resume incomplete operations safely.
+
+**Decision references:** D028, D060.
 
 ## 6. IMAP Protocol Requirements
 
@@ -592,6 +619,8 @@ The implementation must advertise only capabilities that it actually supports.
 
 The upstream server's capabilities must not be blindly exposed if the local endpoint cannot implement the corresponding semantics.
 
+**Decision references:** D003, D028, D059.
+
 ## 7. Message Synchronization and Consistency
 
 The local mailbox must maintain a consistent representation of the upstream mailbox.
@@ -633,6 +662,8 @@ After a process crash or system reboot, the engine must recover from persisted s
 
 Operations must be idempotent wherever possible.
 
+**Decision references:** D015, D028.
+
 ## 8. Client Operations and Offline Changes
 
 The local interface should support mailbox operations and preserve their intended semantics.
@@ -652,6 +683,8 @@ Each queued operation must have a persistent state and retry strategy.
 The system must handle conflicts between local pending changes and remote changes.
 
 The initial implementation may prioritize reliable read-only offline access, but the architecture must not prevent later implementation of fully synchronized offline modifications.
+
+**Decision references:** D001, D018.
 
 ## 9. SMTP and Outbox Support
 
@@ -679,6 +712,8 @@ The Outbox is local-only and is skipped by upstream synchronization. Submitted
 messages remain in the Outbox mailbox with status `submitted`; automatic filing
 into a Sent mailbox is not required.
 
+**Decision references:** D020, D034, D063.
+
 ## 10. Process and Module Architecture
 
 The implementation should be modular.
@@ -705,6 +740,8 @@ These are logical boundaries, not mandatory Rust filenames or a requirement to c
 The implementation should avoid unnecessary process boundaries.
 
 Where a subsystem benefits from independent lifecycle management, it may be implemented as a separate service behind a well-defined interface.
+
+**Decision references:** D013, D014, D058.
 
 ### M1-service ownership boundary
 
@@ -784,6 +821,8 @@ trusted TLS terminator or SSH tunnel. SMTP must use TLS by default; plaintext
 SMTP is allowed only with explicit configuration for isolated test networks. Outbox content and envelope metadata
 are protected by filesystem and database permissions, not application-level
 encryption.
+
+**Decision references:** D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057.
 
 ## 11.1 Command-line interface structure
 
@@ -877,6 +916,8 @@ Command rules:
 11. Secret values are never accepted in command-line arguments. Use a terminal
     prompt, standard input, or a secret file.
 
+**Decision references:** D019, D055.
+
 ## 11.2 Credential Vault and Authentication
 
 The system must support encrypted credential storage and dynamic
@@ -921,6 +962,8 @@ Requirements:
 14. Encrypting cached message content is out of scope. The vault protects
     credential material only.
 
+**Decision references:** D023, D030, D031, D041, D045, D046, D047, D052, D057.
+
 ## 12. Reliability and Performance
 
 The system must:
@@ -939,6 +982,8 @@ The system must:
 - Bound concurrent FETCH commands with an explicit concurrency limit.
 - Keep local cache-hit responses independent of upstream latency.
 - Support graceful shutdown and recovery.
+
+**Decision references:** D013, D014, D017, D026.
 
 ## 13. Observability and Diagnostics
 

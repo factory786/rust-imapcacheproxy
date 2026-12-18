@@ -1,6 +1,8 @@
 # Changelog
 
-All notable changes to this project are documented in this file.
+All notable changes to this project are documented in this file. Material
+decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, and D064.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -9,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decision register (`DECISIONS.md`) with stable decision IDs, status,
+  rationale, blockers, and document cross-references.
 - Modular mailbox foundation: validated configuration, account/mailbox/message
   models, a protocol-independent `MailboxBackend`, and atomic filesystem
   message storage.

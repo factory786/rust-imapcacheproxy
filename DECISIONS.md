@@ -8,7 +8,8 @@
 This register records material project decisions and their current state. It is
 a supporting record. `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`,
 and `GOALS.md` remain authoritative for required behavior, architecture,
-implementation order, and progress.
+implementation order, and progress. Section 11 maps those documents back to the
+decision IDs used here.
 
 ## 1. Purpose
 
@@ -97,6 +98,7 @@ All milestones before 23 are complete according to `GOALS.md` and
 | D026 | The project does not invent crate APIs; external APIs and feature flags are verified before use. | Prevents false assumptions about libraries and keeps the build reproducible. | `AGENTS.md` §3.4, §10 |
 | D027 | One goal per branch and commit is the default delivery rule. Coupled goals require an explicit documented exception. | Keeps review and rollback scoped. | `WORKFLOW.md` |
 | D028 | A cache miss must never be reported as a nonexistent message. | The local cache is incomplete by design; `NO [UNAVAILABLE]` is the current response. | G61, G117; `src/server/session.rs` |
+| D064 | Per-mailbox storage limits are independent of the global limit; zero disables the mailbox limit; the mailbox limit is enforced before the global limit. | Operators need bounded storage for one mailbox without changing global retention, and enforcement order must be predictable. | G112, Milestone 21; `DESIGN.md` §11.1.2 |
 
 ## 6. Partially decided
 
@@ -205,7 +207,7 @@ in locked mode and does not start upstream synchronization.
 | D052 | Storing plaintext credentials or OAuth refresh tokens in the database or TOML. | Violates the credential-protection requirement and creates an immediate leak on backup or file disclosure. | Never. | G82, G118 |
 | D053 | Automatic TLS downgrade or silent plaintext fallback. | Exposes credentials and mail; security failures must be visible. | Never. | G81, `AGENTS.md` §8 |
 | D054 | Using CAPABILITY alone to choose implicit TLS versus STARTTLS. | CAPABILITY does not describe the transport expected by the port, and pre-TLS capabilities are not trustworthy for credential decisions. | An explicit, standard transport-discovery mechanism is adopted. | G119, D039, D040 |
-| D055 | Reusing `--auth` for both authentication timing and mechanism. | `--auth now|later` already exists; overloading it would be ambiguous and break automation. | A versioned CLI migration replaces the flag. | G119 |
+| D055 | Reusing `--auth` for both authentication timing and mechanism. | `--auth now` and `--auth later` already exist; overloading the flag would be ambiguous and break automation. | A versioned CLI migration replaces the flag. | G119 |
 | D056 | Passing passwords or tokens in command-line arguments. | Process arguments are visible to other local users and commonly logged. | Never. | G119 |
 | D057 | Implementing cryptographic primitives or constructions in-house. | Violates `AGENTS.md` §8; established libraries and reviewed constructions are required. | Never. | G118; `AGENTS.md` §8 |
 | D058 | Letting an external synchronizer access mailbox tables or message files directly. | Breaks the M1-service ownership boundary and risks corruption and policy bypass. | Never without a new architecture decision. | G98, G99, G100, G101 |
@@ -228,3 +230,117 @@ in locked mode and does not start upstream synchronization.
 7. Should `--security auto` and `--auth-method auto` be added together, or
    should mechanism selection wait until explicit security modes are settled?
    (D039, D040)
+
+## 11. Document cross-reference
+
+This section is the reverse index. It maps authoritative document sections to
+the decisions that constrain them. The individual decision entries above link
+back to goals and milestones; this table links them to requirements, design,
+plan, and process documents.
+
+### 11.1 REQUIREMENTS.md
+
+| Requirement area | Decision IDs |
+|---|---|
+| §1 Project objective; §2 core architecture | D001, D002, D003, D004, D005, D006, D050 |
+| §2.1 local IMAP interface | D003, D011, D012, D028, D059 |
+| §2.2 mailbox database | D004, D005, D007, D024, D025, D035, D049 |
+| §2.3 message storage | D005 |
+| §2.4 synchronization engine | D006, D013, D014, D015 |
+| §2.5 search and indexing | D016 |
+| §3 caching strategy; §3.5 cache miss; §3.6 retention | D028, D038, D043, D060, D064 |
+| §4.2 storage limits | D064 |
+| §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
+| §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
+| §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| §5 online, offline, and degraded operation | D028, D060 |
+| §6 IMAP protocol requirements | D003, D028, D059 |
+| §7 synchronization consistency | D015, D028 |
+| §8 offline changes | D001, D018 |
+| §9 SMTP and Outbox | D020, D034, D063 |
+| §10 process and module architecture | D013, D014, D058 |
+| §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
+| §11.1 CLI structure | D019, D055 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057 |
+| §12 reliability and performance | D013, D014, D017, D026 |
+
+### 11.2 DESIGN.md
+
+| Design area | Decision IDs |
+|---|---|
+| §1 design overview and principles | D001, D002, D003, D006, D050 |
+| §2.1 front-facing IMAP server | D003, D011, D012 |
+| §2.1.3 account-scoped namespace | D007, D024 |
+| §2.2 M1-service and adapters | D013, D014, D058 |
+| §2.3 mailbox database | D004, D007, D024, D025, D035, D049 |
+| §2.4 message storage | D005 |
+| §2.5 synchronization engine | D006, D015 |
+| §2.7 search and indexing | D016 |
+| §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
+| §3.5 cache miss behaviour | D028, D038, D060 |
+| §5.1 UID and sequence numbers | D059 |
+| §5.4 capabilities | D039, D040, D054 |
+| §7 process architecture | D013, D014 |
+| §10.1 plaintext listener and SMTP boundary | D012, D023, D033, D034 |
+| §10.2 local TLS review | D012, D048 |
+| §10.3 control socket security | D008, D021, D022 |
+| §10.4 credential vault | D023, D030, D031, D041, D047 |
+| §11.1 SMTP and Outbox | D020, D034, D063 |
+| §11.1.1 policy hot reload | D017 |
+| §11.1.2 per-mailbox storage limits | D064 |
+| §11.1.3 local-destination move policy | D018 |
+| §11.1.4 policy editing | D017, D019 |
+| §11.1.5 CLI architecture | D019, D055 |
+| §12 architectural decisions | D001–D064 |
+
+### 11.3 GOALS.md
+
+| Goal area | Decision IDs |
+|---|---|
+| G1–G9 foundation, architecture, server evaluation | D001, D002, D003, D050, D051 |
+| G13–G19 models, identity, consistency | D004, D005, D025, D059 |
+| G20–G27 database, storage, retention | D004, D005, D064 |
+| G28–G42 upstream connectivity and synchronization | D006, D011, D015, D023, D032 |
+| G43–G49 caching and download policy | D028, D038, D064 |
+| G50–G57 front-facing IMAP | D003, D028, D059 |
+| G58–G64 offline operation | D001, D028, D060 |
+| G65–G69 search | D016 |
+| G70–G74 offline modifications | D018 |
+| G75–G80 reliability and recovery | D013, D014, D017 |
+| G81–G85 security | D011, D012, D021, D022, D023, D052, D053 |
+| G93 SMTP and Outbox | D020, D034, D063 |
+| G94, G110–G114 policies and CLI | D017, D018, D019, D055, D064 |
+| G98–G101 service ownership and adapters | D013, D014, D058 |
+| G102, G36 QRESYNC | D015 |
+| G109 local TLS | D012, D033, D048 |
+| G115–G116 accounts and control plane | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
+| G117 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| G118 credential vault | D030, D031, D041, D047, D052, D057 |
+| G119 dynamic authentication | D032, D039, D040, D045, D046, D054, D055, D056 |
+| G120 multi-user vault | D042 |
+
+### 11.4 IMPLEMENTATION_PLAN.md
+
+| Plan area | Decision IDs |
+|---|---|
+| §2 confirmed direction | D001, D002, D003, D004, D005, D006, D050 |
+| §3.5 server selection | D003, D051 |
+| §16.1 active milestone registry | D007–D064 as mapped by goal and milestone |
+| Milestone 11 SMTP and Outbox | D020, D034, D063 |
+| Milestone 13 security | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
+| Milestones 16–18 internal adapters | D013, D014, D058 |
+| Milestone 20 QRESYNC | D015 |
+| Milestone 21 backlog completion | D017, D018, D019, D033, D048, D055, D064 |
+| Milestone 22 accounts and control plane | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
+| Milestone 23 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| Milestone 24 vault and authentication | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D054, D057 |
+| Milestone 25 multi-user vault | D042 |
+
+### 11.5 Process and overview documents
+
+| Document | Decision IDs |
+|---|---|
+| `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059 |
+| `WORKFLOW.md` | D027 |
+| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064 |

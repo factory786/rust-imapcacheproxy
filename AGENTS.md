@@ -25,6 +25,8 @@ The authoritative project documents are:
 
 These documents must remain consistent. If they conflict, stop and resolve the conflict rather than silently choosing whichever instruction is convenient.
 
+Material decisions that constrain these rules are tracked in `DECISIONS.md`; the reverse index for this document is `DECISIONS.md` §11.5, including D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, and D059.
+
 ---
 
 # 1. Mission and Responsibilities
@@ -980,8 +982,10 @@ Each entry must have:
 - The information or approval needed to resolve an open decision.
 - A revisit condition for a ruled-out option.
 
-Update the register when a decision changes. Do not record secrets, passwords,
-tokens, private keys, or message content.
+Update the register when a decision changes. Keep its document cross-reference
+in sync when a requirement, design, plan, or goal section is added, moved, or
+removed. Do not record secrets, passwords, tokens, private keys, or message
+content.
 
 ## 15.5 Goal and milestone structure
 

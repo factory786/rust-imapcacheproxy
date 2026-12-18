@@ -4,6 +4,9 @@
 **Status:** Proposed Architecture  
 **Parent document:** `REQUIREMENTS.md`
 
+Material decisions that constrain this design are tracked in `DECISIONS.md`; the
+reverse index is `DECISIONS.md` §11.2.
+
 ---
 
 # 1. Design Overview
@@ -75,6 +78,8 @@ The diagram represents logical components, not mandatory operating-system proces
 
 ---
 
+**Decision references:** D001, D002, D003, D004, D005, D006, D050.
+
 # 2. Major Components
 
 ## 2.1 Front-facing IMAP Server
@@ -110,9 +115,13 @@ non-synchronizing forms. Text command arguments are reconstructed after literal
 decoding; APPEND content remains raw bytes. Multiple literals per command are
 supported.
 
-Known limitations: local client TLS is not implemented. Cache misses for
-body content trigger authenticated upstream retrieval when online; when offline
-they are reported as unavailable rather than as a missing message.
+Local client TLS is optional. The listener is plaintext loopback by default;
+operators can configure a certificate chain and private key to require TLS
+before the IMAP greeting. Cache misses for body content trigger authenticated
+upstream retrieval when online; when offline they are reported as unavailable
+rather than as a missing message.
+
+**Decision references:** D003, D011, D012, D033, D048.
 
 ### 2.1.1 Backend Integration
 
@@ -196,9 +205,11 @@ The front-facing adapter must:
 - Return account-scoped names in LIST, LSUB, STATUS, and related responses.
 - Reject attempts to access an account the authenticated client is not authorized to use.
 
-The exact namespace syntax is a design decision recorded in `IMPLEMENTATION_PLAN.md` D5. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.
+The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.
 
 ---
+
+**Decision references:** D007, D024.
 
 ## 2.2 M1-service: Local Mailbox Backend
 
@@ -242,6 +253,8 @@ The API must distinguish **remote-state application** from **client mutation**. 
 The API must be batch-oriented and streaming where appropriate. It must not require one database transaction or one full-message copy per message.
 
 These are conceptual operations, not finalized Rust function signatures.
+
+**Decision references:** D013, D014, D058.
 
 ### Transport-neutral contract and future adapters
 
@@ -477,6 +490,8 @@ The database references the corresponding stored content and describes its avail
 
 ---
 
+**Decision references:** D004, D007, D024, D025, D035, D049.
+
 ## 2.4 Message Storage
 
 **Responsibility:** Persist message content independently of mailbox metadata.
@@ -544,6 +559,8 @@ This preserves the original message representation and simplifies serving differ
 Additional indexes and derived MIME metadata may be maintained separately.
 
 ---
+
+**Decision references:** D005.
 
 ## 2.5 Synchronization Engine
 
@@ -646,6 +663,8 @@ state remains the responsibility of the synchronization engine.
 
 ---
 
+**Decision references:** D006, D015.
+
 ## 2.6 Synchronization Scheduler
 
 The scheduler determines when synchronization tasks execute.
@@ -736,6 +755,8 @@ because the protocol layer depends on the project-owned search API rather than
 on SQLite details.
 
 ---
+
+**Decision references:** D016.
 
 ## 2.8 Persistent Operation Queue
 
@@ -856,6 +877,8 @@ explicit confirmation.
 
 ---
 
+**Decision references:** D007, D008, D009, D010, D021, D022, D025.
+
 # 3. Caching and Download Policy
 
 The system must implement a multi-level caching strategy.
@@ -943,6 +966,8 @@ When a client requests content:
 7. If upstream is unavailable, return an appropriate IMAP response indicating that the requested content cannot currently be provided.
 
 The system must not report an uncached message as nonexistent.
+
+**Decision references:** D028, D038, D060.
 
 ### Large-message and FETCH memory management
 
@@ -1092,6 +1117,8 @@ Sequence numbers must be calculated according to the current selected mailbox st
 
 They must not be persisted as permanent message identities because they can change when messages are added or removed.
 
+**Decision references:** D059.
+
 ## 5.2 UIDVALIDITY
 
 Each mailbox must maintain its current UIDVALIDITY.
@@ -1129,6 +1156,8 @@ an operation would require an upstream identity that does not exist, the
 M1-service rejects it rather than queueing an invalid operation.
 
 ---
+
+**Decision references:** D039, D040, D054.
 
 # 6. Concurrency and Consistency
 
@@ -1202,6 +1231,8 @@ If S1 is later moved into a separate process, it must use a dedicated typed inte
 This is a future deployment decision, not a requirement for the initial implementation.
 
 ---
+
+**Decision references:** D013, D014.
 
 # 8. Suggested Rust Module Boundaries
 
@@ -1406,6 +1437,8 @@ Required handling:
    cached mail and queued Outbox messages. The application does not defend
    against a compromised host.
 
+**Decision references:** D012, D023, D033, D034.
+
 ## 10.2 Local TLS security review (G109)
 
 **Existing model.** The local listener bound to loopback by default and spoke
@@ -1445,6 +1478,8 @@ validation.
 
 ---
 
+**Decision references:** D012, D048.
+
 ## 10.3 Control socket security problem and handling
 
 The local control socket is a privileged local interface. It can add, disable,
@@ -1483,6 +1518,8 @@ Residual risk: the service account and root can control the socket. A local
 process running as the service account can also replace the socket while the
 server is stopped. The design does not defend against a compromised service
 account or host; filesystem and runtime isolation remain the outer boundary.
+
+**Decision references:** D008, D021, D022.
 
 ## 10.4 Credential Vault
 
@@ -1527,6 +1564,8 @@ not part of the normal export path.
 Cached message content and account metadata are not encrypted by this vault.
 Encrypting message content is out of scope.
 
+**Decision references:** D023, D030, D031, D041, D047.
+
 # 11. Future Extensions
 
 The architecture should accommodate the following without major redesign.
@@ -1549,6 +1588,8 @@ The SMTP submission interface and persistent Outbox are implemented.
 The worker does not share mailbox state ownership with the IMAP server. It
 loads content through the mailbox service and updates only Outbox status.
 
+**Decision references:** D020, D034, D063.
+
 ## 11.1.1 Policy hot reload
 
 `MailboxService` stores the `PolicyRegistry` behind a shared read-write lock.
@@ -1563,6 +1604,8 @@ local control socket and the registry is replaced in the same way. A parse or
 validation failure leaves the previous registry in place. Listener, storage,
 database, and credential settings require a restart.
 
+**Decision references:** D017.
+
 ## 11.1.2 Per-mailbox storage limits
 
 Each mailbox policy may set `storage_limit_bytes`. The effective policy carries
@@ -1572,6 +1615,8 @@ evicted oldest-access first, and already-selected content is not counted twice.
 A zero or omitted mailbox limit disables only that mailbox limit; the global
 limit still applies. Health output reports the configured limit and the current
 complete-content usage for each configured mailbox.
+
+**Decision references:** D064.
 
 ## 11.1.3 Local-destination move policy
 
@@ -1583,6 +1628,8 @@ source. Replay marks the upstream messages `\Deleted` and expunges them. If
 that replay fails, the existing conflict path records the failure and the local
 copy is untouched. The policy is part of the effective account policy, so
 `policy show` and `--health` report it.
+
+**Decision references:** D018.
 
 ## 11.1.4 Policy editing
 
@@ -1597,6 +1644,8 @@ unknown accounts, and missing overrides fail without changing the file.
 After G115, policy overrides are stored with the account record in the metadata
 database. The same validation and atomicity rules apply, and changes are
 delivered to the running server through the control socket.
+
+**Decision references:** D017, D019.
 
 ## 11.1.5 Command-line interface architecture
 
@@ -1614,6 +1663,8 @@ It must not duplicate mailbox, policy, Outbox, or storage logic.
 - Read-only commands never open a listener and never mutate state.
 - Command output must be safe for logs: no credentials, tokens, or message
   bodies.
+
+**Decision references:** D019, D055.
 
 ## 11.2 Multiple Accounts
 
@@ -1664,38 +1715,43 @@ Their logical interfaces should make this possible without requiring it initiall
 
 ## 12.1 Decisions Established
 
-| Area | Decision |
-|---|---|
-| Overall architecture | Persistent synchronized local mailbox |
-| Client interface | Local IMAP server |
-| Front-facing protocol implementation | Project-owned session layer in `src/server`; no suitable embeddable server was found. `imap-codec` is dev-only for protocol smoke tests. |
-| Local storage | Persistent metadata database and message storage |
-| Synchronization | Independent background synchronization engine |
-| Caching | Metadata-first, recent-message body download, lazy older content |
-| Offline operation | Serve locally available mailbox data |
-| Search | Local search index |
-| Message identity | Account + Mailbox + UIDVALIDITY + UID |
-| Client independence | No dependency on a specific mail client |
-| Future sending | Persistent Outbox and SMTP support |
-| Process architecture | Logical modularity; process separation optional |
+| Area | Decision | Decision IDs |
+|---|---|---|
+| Overall architecture | Persistent synchronized local mailbox | D001 |
+| Client interface | Local IMAP server | D001, D003 |
+| Front-facing protocol implementation | Project-owned session layer in `src/server`; no suitable embeddable server was found. `imap-codec` is dev-only for protocol smoke tests. | D003, D051 |
+| Local storage | Persistent metadata database and message storage | D004, D005 |
+| Storage limits | Global and per-mailbox limits; zero disables the mailbox limit | D064 |
+| Synchronization | Independent background synchronization engine | D006 |
+| Caching | Metadata-first, recent-message body download, lazy older content | D028, D043 |
+| Offline operation | Serve locally available mailbox data | D001, D028 |
+| Search | Local search index | D016 |
+| Message identity | Account + Mailbox + UIDVALIDITY + UID | D059 |
+| Client independence | No dependency on a specific mail client | D001 |
+| Account identity and lifecycle | Immutable UUID, mutable local alias, explicit lifecycle | D007, D024, D025 |
+| Security boundary | Verified upstream TLS, loopback default, local control socket | D011, D012, D021, D022 |
+| Future sending | Persistent Outbox and SMTP support | D020, D034, D063 |
+| Process architecture | Logical modularity; process separation optional | D013, D014 |
 
-## 12.2 Decisions Recorded in IMPLEMENTATION_PLAN.md
+## 12.2 Decisions Recorded in IMPLEMENTATION_PLAN.md and DECISIONS.md
 
-The following are recorded in `IMPLEMENTATION_PLAN.md` rather than duplicated here:
+The following are recorded in `IMPLEMENTATION_PLAN.md` and tracked in
+`DECISIONS.md` rather than duplicated here:
 
-- Front-facing protocol implementation details (resolved: project-owned
-  session layer; see `IMPLEMENTATION_PLAN.md` §3.5 and D1).
-- Database technology.
-- Message storage format and directory layout.
-- Search engine technology.
-- Exact Rust traits and function signatures.
-- Async runtime and task organization.
-- Internal communication protocol.
-- Configuration file format.
-- Credential encryption mechanism.
-- Exact crate dependencies and versions.
+- Front-facing protocol implementation details: D003, D051.
+- Database technology and multi-database scope: D004, D035, D049.
+- Message storage format and directory layout: D005.
+- Search engine technology: D016.
+- Exact Rust traits and function signatures: D026.
+- Async runtime and task organization: D006.
+- Internal communication protocol and adapter ownership: D013, D014, D058.
+- Configuration file format and account import/export: D007, D010.
+- Credential encryption mechanism and unlock policy: D030, D031, D041, D047.
+- Exact crate dependencies and versions: D026.
+- Per-mailbox storage limits: D064.
 
-These choices must be evaluated against the requirements and architecture before implementation.
+`DECISIONS.md` is the authoritative status register for these choices. Its §11
+maps this document's sections back to decision IDs.
 
 ---
 

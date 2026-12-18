@@ -35,7 +35,8 @@ It allows a developer or autonomous coding agent to understand the project's pro
 
 Open questions, blockers, and ruled-out options are recorded in
 `DECISIONS.md`. A pending goal may depend on an open decision; check the decision
-register before starting that goal.
+register before starting that goal. The reverse index from goal area to decision
+IDs is in `DECISIONS.md` §11.3.
 
 ### Status legend
 
@@ -118,12 +119,12 @@ was found. The production front-facing layer is therefore project-owned in
 `src/server/`; `imap-codec` remains a development dependency for protocol smoke
 tests. The initial plan selected `imap-codec` + `imap-types` + `imap-next`, but
 the production implementation did not adopt their alpha API. The full evaluation
-and decision are in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and D1.
+and decision are in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and `DECISIONS.md` D003, D051.
 
 `tests/imap_codec_smoke.rs` verifies the pinned crate on the project toolchain:
 command decode/encode round trip, UID FETCH decoding, binary-safe literal
 handling in a FETCH response, and rejection of incomplete input. All 4 tests
-pass. Configuration format TOML was also selected (decision D3).
+pass. Configuration format TOML was also selected (`DECISIONS.md` D007, D010).
 
 ### Milestone 2 delivery — 2026-12-15
 
@@ -353,6 +354,7 @@ Implement centralized configuration with sensible defaults.
   adapters, and `[[accounts]]`.
 - `--accounts-file` remains available for account-only configuration; CLI flags
   cover single-account and global overrides when no full config file is used.
+  (Superseded by G115: account import is the migration path; see D061.)
 - The scheduler receives the configured polling and full-reconciliation
   intervals; `log_level` supplies the default `env_logger` filter while
   `RUST_LOG` can still override it.
@@ -392,7 +394,7 @@ local IMAP endpoint.
 **Implementation evidence (2026-12-15, Milestone 3):**
 - `AccountConfig` and `Config.accounts` in `src/config/settings.rs` define independent host, port, username, auth reference, TLS, connection limit, backoff, local users, and sync-policy overrides.
 - `Config::validate` rejects duplicate account names, incomplete accounts, plaintext without opt-in, zero connection limits, zero backoff, and duplicate local users.
-- `src/config/accounts_file.rs` loads multiple accounts from TOML via `--accounts-file`; CLI flags still configure one account.
+- `src/config/accounts_file.rs` loads multiple accounts from TOML via `--accounts-file`; CLI flags still configure one account. (Superseded by G115: accounts are database-authoritative; see D007 and D061.)
 - `src/database/accounts.rs` provides `Database::sync_accounts`, which inserts or updates accounts without duplicates and preserves runtime status.
 - `src/mailbox/namespace.rs` builds and parses account-scoped mailbox names (`account/mailbox`), preventing cross-account collisions.
 - `src/sync/mod.rs` provides `synchronize_accounts`, which runs accounts concurrently and returns per-account outcomes; one account's error does not stop the others.
@@ -419,6 +421,8 @@ local IMAP endpoint.
   runtime limits and status transitions).
 
 ### G98 — Enforce the M1-service ownership boundary ✅
+
+**Decision links:** D013, D014, D058.
 
 Make M1-service the sole owner of local mailbox data and expose a typed internal
 API to the front-facing server and S1.
@@ -495,7 +499,7 @@ Identify a suitable existing Rust IMAP server to provide the front-facing protoc
 
 **Implementation evidence (2026-12-15):**
 - Candidate metadata and sources verified from crates.io and crate tarballs: `rusmes-imap` 0.0.1 (BUSL-1.1, no code), `elektromail` 0.1.1 (EUPL-1.2 test server), `lightmail` (does not exist), `stalwart` 0.16.0 (AGPL-3.0-only wrapper), `imap-codec` 2.0.0-alpha.10 and `imap-types` 2.0.0-alpha.8 (MIT OR Apache-2.0), `imap-next` 0.3.4 (MIT OR Apache-2.0), `imap-proto` 0.17.0 (MIT OR Apache-2.0 fallback).
-- Evaluation matrix, constraints, and rationale recorded in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and decision D1.
+- Evaluation matrix, constraints, and rationale recorded in `IMPLEMENTATION_PLAN.md` §3.2–§3.5 and `DECISIONS.md` D003, D051.
 - No suitable embeddable server with a pluggable mailbox backend was found. The production front-facing layer is project-owned in `src/server/`; `imap-codec` is retained only as a development dependency for protocol smoke tests.
 - Verification: `tests/imap_codec_smoke.rs` compiles and passes (4 tests) with the pinned crate.
 
@@ -881,7 +885,7 @@ Evaluate and select a suitable embedded database.
 - `src/database/migrations/` contains the `Migrator` and the initial `app_metadata` migration.
 - `src/main.rs` opens the database, applies migrations, runs a health check, and closes the pool during startup.
 - Tests: `sqlite_database_opens_and_migrates`, `migrations_are_idempotent`, `migrated_database_survives_reopen`, `sqlite_database_file_is_private`, `config_rejects_invalid_pool_settings`, `from_url_defers_postgres_and_mysql`.
-- PostgreSQL and MySQL URLs are recognized but deferred; domain schema is pending G21, and directory permissions remain G83.
+- PostgreSQL and MySQL URLs are recognized but deferred (D035, D049); the domain schema and directory permissions were implemented in later goals.
 - Commit: `faa369a` (merge of G20 database integration).
 
 ### G21 — Implement database schema and migrations ✅
@@ -907,7 +911,7 @@ Persist:
 - Tests: `core_schema_tables_exist`, `foreign_keys_are_enforced`, `unique_account_name_is_enforced`, `unique_message_identity_is_enforced`, `core_records_survive_reopen`.
 - Migration `m20261215_000003_fix_app_metadata_timestamps` repairs legacy SQLite `app_metadata` tables whose timestamp columns were created as TEXT, preserving rows and converting timestamps to INTEGER.
 - Test `legacy_app_metadata_timestamps_are_migrated` reproduces the legacy schema and verifies the repair.
-- Message content-state persistence is added by G23; remaining repository operations are pending G97.
+- Message content-state persistence was added by G23; repository operations were completed by G97.
 - Commit: `daf0369` (merge of G21 core schema); legacy timestamp repair: `97b3277`.
 
 ### G22 — Implement filesystem message storage ✅
@@ -1103,7 +1107,7 @@ Evaluate existing Rust IMAP client libraries.
 
 **Implementation evidence (2026-12-15, Milestone 4):**
 - Selected `async-imap` 0.12.0 with the `runtime-tokio` feature; decision
-  recorded in `IMPLEMENTATION_PLAN.md` §4.2 and D7.
+  recorded in `IMPLEMENTATION_PLAN.md` §4.2 and `DECISIONS.md` D006, D032.
 - Added `async-imap`, `tokio-rustls`, `rustls`, `rustls-native-certs`,
   `rustls-pemfile`, `futures-util`, and `secrecy` to `Cargo.toml`.
 - Verified the 0.12.0 source APIs for LOGIN, CAPABILITY, LIST, EXAMINE,
@@ -1515,14 +1519,14 @@ upstream IMAP source.
 **Acceptance criteria:**
 - The interfaces compile and have unit tests.
 - The upstream boundary is read-only at this milestone.
-- Local modification replay remains deferred to the offline-modification goals.
+- Local modification replay was delivered by the offline-modification goals G70–G74.
 
 **Implementation evidence (2026-12-15, Milestone 2):**
 - `src/upstream/mod.rs`: `UpstreamSource` trait and `UpstreamCapabilities`, `RemoteMailbox`, `RemoteMessageMetadata`, `RemoteMessageContent`.
 - `src/sync/mod.rs`: `SynchronizationEngine` trait and `SyncReport`, `SynchronizationStatus`.
 - Both boundaries use project-owned mailbox models and have no IMAP client dependency.
 - Tests: `upstream_capabilities_default_to_disabled`, `upstream_source_is_object_safe`, `sync_report_defaults_to_empty`, `synchronization_engine_is_object_safe`.
-- The upstream boundary is read-only; local modification replay remains deferred to G70–G74.
+- The upstream boundary was read-only at this milestone; local modification replay was implemented by G70–G74.
 - Commit: `fb22fc0` (merge of `feature/G96-sync-interfaces`).
 
 ---
@@ -2305,6 +2309,8 @@ Keep FETCH memory bounded while supporting large messages.
 
 ### G81 — Implement secure upstream TLS ✅
 
+**Decision links:** D011, D012, D053.
+
 **Implementation evidence (2026-12-15, Milestone 13):**
 - `TlsConnectorFactory` builds rustls client configuration with safe protocol
   versions and root certificates from the operating-system store plus optional
@@ -2638,6 +2644,8 @@ served simultaneously from one local IMAP server.
 # 15. Future extensions and client compatibility
 
 ### G93 — Implement SMTP submission and persistent Outbox ✅
+
+**Decision links:** D020, D034, D063.
 
 **Status:** Achieved (2026-12-16, Milestone 11). The operator promoted the
 previously deferred milestone.
@@ -3298,6 +3306,8 @@ the queued operation for the next synchronization.
 
 ### G109 — Implement local client TLS ✅
 
+**Decision links:** D012, D033, D048.
+
 Add optional TLS for the local IMAP listener.
 
 **Acceptance criteria:**
@@ -3415,6 +3425,8 @@ one reload interval. Editing the single-account CLI configuration is not
 supported because it has no backing file.
 
 ### G112 — Implement per-mailbox storage limits ✅
+
+**Decision links:** D064.
 
 Add storage limits scoped to one mailbox.
 
@@ -3559,6 +3571,8 @@ final multi-user vault support. They are planned after Milestone 21.
 
 ### G115 — Make the account database authoritative and add account management CLI ✅
 
+**Decision links:** D007, D009, D010, D024, D025, D061.
+
 Replace runtime account configuration with database-owned account records and
 add lifecycle management through the `account` command group.
 
@@ -3630,6 +3644,8 @@ authoritative runtime source.
 
 ### G116 — Add a runtime account control plane and zero-account startup ✅
 
+**Decision links:** D008, D021, D022, D062.
+
 Allow account lifecycle changes against a running server without restart, and
 allow the server to start with no accounts.
 
@@ -3688,6 +3704,8 @@ trusted.
 
 ### G117 — Implement cached-only account lifecycle and access 🟡
 
+**Decision links:** D029, D036, D037, D038, D043, D044, D060.
+
 Retain removed accounts and optionally serve their cached data under a strict
 read-only policy.
 
@@ -3736,6 +3754,8 @@ read-only policy.
 
 ### G118 — Implement encrypted credential vault for one local user ⬜
 
+**Decision links:** D030, D031, D041, D047, D052, D057.
+
 Encrypt upstream credentials at rest using envelope encryption and a separate
 vault passphrase.
 
@@ -3759,6 +3779,8 @@ vault passphrase.
   passphrase rotation, secret-file unlock, and secret non-disclosure.
 
 ### G119 — Add dynamic authentication CLI and secret providers ⬜
+
+**Decision links:** D032, D039, D040, D045, D046, D054, D055, D056.
 
 Provide operator and container-friendly authentication without restarting the
 server.
@@ -3786,6 +3808,8 @@ server.
   notification, and secret non-disclosure.
 
 ### G120 — Add multi-user vault key wrapping ⬜
+
+**Decision links:** D042.
 
 Support multiple local vault users with per-user wrapped account keys. This is
 the final goal and must be implemented last.

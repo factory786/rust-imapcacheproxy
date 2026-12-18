@@ -69,7 +69,7 @@ Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
 project therefore implements a project-owned front-facing session layer.
 `imap-codec` remains a development dependency for protocol smoke tests. See
-[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) §3.5 and decision D1.
+[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) §3.5 and `DECISIONS.md` D003, D051.
 
 Milestone 2 defined the project-owned core models and interfaces: account
 authentication/TLS/status, message MIME structure, the full mailbox backend
@@ -98,6 +98,28 @@ detailed status and implementation evidence.
 | [`GOALS.md`](GOALS.md) | Goal register, progress, and implementation evidence |
 | [`DECISIONS.md`](DECISIONS.md) | Decision register: decided, partial, undecided, blocked, and ruled-out decisions |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history in Keep a Changelog format |
+
+## Decisions
+
+Material architecture, security, data, interface, and delivery decisions are
+tracked in [`DECISIONS.md`](DECISIONS.md) with stable `D<n>` IDs. The register
+records decided, partially decided, undecided, blocked, and ruled-out options.
+Its §11 cross-reference maps each project document section to the decisions that
+constrain it.
+
+The remaining milestones depend on these open decisions:
+
+| Milestone | Goal | Open decision IDs |
+|---|---|---|
+| 23 — Cached-only account access | G117 | D036, D037, D038, D043, D044 |
+| 24 — Credential vault | G118 | D030, D031, D041, D047 |
+| 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
+| 25 — Multi-user vault | G120 | D042 |
+
+Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
+transparent proxy, embedding an existing IMAP server, plaintext credential
+storage, TLS downgrade, CAPABILITY-only TLS selection, secrets in command-line
+arguments, and custom cryptography.
 
 ## Building
 
@@ -338,8 +360,8 @@ overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
 account fields inherit from global defaults. `download_recent_days = 0` means
 all bodies; `content_retention_days = 0` disables age-based retention for that
-scope. `storage_limit_bytes` sets a per-mailbox complete-content limit; zero or
-omitted disables it. Eviction enforces both the mailbox limit and the global
+scope. `storage_limit_bytes` sets a per-mailbox complete-content limit (D064);
+zero or omitted disables it. Eviction enforces both the mailbox limit and the global
 `--storage-limit-bytes`. `server health` reports each configured mailbox limit
 and its current complete-content usage. Local mailboxes use the
 `<account>/<remote-mailbox>` namespace.
@@ -347,7 +369,7 @@ Configuration, persistence, namespace routing, local authentication, and
 failure-isolated synchronization are implemented. The runtime scheduler starts
 one independent synchronization loop for accounts whose credential environment
 variable is present; otherwise the listener stays in cache-only mode. Persisted
-per-account status transitions remain pending.
+per-account status transitions and connection-limit enforcement are implemented.
 
 ### Moving to a local-only mailbox
 
@@ -510,13 +532,14 @@ as unavailable until their content is downloaded again.
   do not expose it through a network proxy. See `DESIGN.md` §10.3.
 - Upstream credentials are referenced opaquely and are never logged. Upstream
   password material is read from the environment through the credential
-  provider.
+  provider (D023).
 - Local client authentication uses `IMAPCACHEPROXY_LOCAL_PASSWORD` and maps the
   authenticated user to allowed accounts. The local listener is plaintext and
-  loopback-only by default; local TLS is not implemented yet. Do not expose it
-  with `--allow-external-listener` without a trusted TLS terminator or SSH
-  tunnel. A local process or user can otherwise read the local password and
-  message content. See `DESIGN.md` §10.1 and G109.
+  loopback-only by default. Optional local TLS is implemented through a
+  configured certificate chain and private key. Do not expose a plaintext
+  listener with `--allow-external-listener` without a trusted TLS terminator or
+  SSH tunnel. A local process or user can otherwise read the local password and
+  message content. See `DESIGN.md` §10.1, §10.2, D033, D048, and G109.
 - SMTP uses TLS by default. `allow_plaintext = true` sends AUTH credentials and
   mail in clear text and must be limited to isolated test networks.
 - Outbox messages and envelope metadata are stored unencrypted. Protect the
