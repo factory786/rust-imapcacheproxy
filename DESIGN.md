@@ -1579,6 +1579,16 @@ Implementation details:
 - Password credentials use IMAP `LOGIN`. OAuth refresh tokens use
   `AUTHENTICATE XOAUTH2`. Client certificates use mutual TLS plus
   `AUTHENTICATE EXTERNAL`. Kerberos uses the system credential cache.
+- `--auth-method auto` stores `auto` in `account_auth` and resolves the
+  mechanism per connection. After TLS, the unauthenticated client issues
+  `CAPABILITY` and selects in this order: configured client certificate ->
+  `EXTERNAL`; stored OAuth token and `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` ->
+  `XOAUTH2`; stored password and no `LOGINDISABLED` -> `LOGIN`. If OAuth is
+  stored but not advertised, a stored password is used. Missing candidates fail
+  with an authentication error. Explicit methods bypass this selection.
+- Password auto selection uses `LOGIN`; password SASL mechanisms (`SCRAM`,
+  `CRAM-MD5`, `PLAIN`) are not implemented. OAuth auto selection sends
+  `XOAUTH2` even when the server advertises only `OAUTHBEARER`.
 - The OAuth implementation is a provider-neutral device flow: the operator
   supplies the device authorization endpoint, token endpoint, client ID, and
   scope. The vault stores the refresh token and the non-secret endpoint, client

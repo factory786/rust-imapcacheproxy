@@ -950,7 +950,11 @@ Requirements:
    locked. State reports never include secret material.
 10. Supported authentication mechanisms are password, OAuth refresh token, and
     client certificate with a protected private key. Kerberos support uses the
-    system credential cache and must not copy tickets into the vault.
+    system credential cache and must not copy tickets into the vault. An `auto`
+    method selects `EXTERNAL` for a configured client certificate, `XOAUTH2`
+    for OAuth when `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` is advertised, and
+    `LOGIN` for a password only when `LOGINDISABLED` is absent. Explicit methods
+    override `auto`.
 11. Password or passphrase changes re-wrap account keys rather than re-encrypt
     every secret.
 12. Removing a local vault user removes that user's key wraps. Losing all key

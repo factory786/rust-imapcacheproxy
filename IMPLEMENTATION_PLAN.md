@@ -1532,8 +1532,14 @@ TLS.
 
 **Dependencies:** G118, G119.
 
-**Status:** ⬜ Not started. Post-release backlog; not required for Milestones
-1–25.
+**Status:** 🟡 Partial. G122 is achieved. G121 is not started. Post-release
+backlog; not required for Milestones 1–25.
+
+**Implementation evidence (G122):** `AuthMethod::Auto` persists the method;
+`auth start --method auto` stores a password, OAuth refresh token, or client
+certificate. After TLS, the unauthenticated client issues `CAPABILITY` and
+selects EXTERNAL, XOAUTH2, or LOGIN with `LOGINDISABLED` enforcement. Explicit
+methods bypass auto selection. See `GOALS.md` G122 for tests.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 

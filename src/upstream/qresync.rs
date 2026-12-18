@@ -12,8 +12,9 @@ use async_imap::imap_proto::{Response, Status};
 use secrecy::ExposeSecret;
 use tokio::io::AsyncWriteExt;
 
+use super::client::discover_capabilities;
 use super::connection::{connect, ImapClient, UpstreamConnectionConfig};
-use super::credentials::CredentialProvider;
+use super::credentials::{CredentialProvider, UpstreamCredential};
 use super::tls::TlsConnectorFactory;
 
 /// Result of a QRESYNC mailbox selection.
@@ -62,19 +63,22 @@ pub async fn select_qresync(request: &QresyncRequest<'_>) -> Result<QresyncSelec
     }
 
     let credential = credentials.credential(auth_reference).await?;
-    let client_tls = match &credential {
-        crate::upstream::UpstreamCredential::ClientCertificate {
-            certificate,
-            private_key,
-        } => tls.with_client_certificate(
+    let client_tls = match credential.client_certificate() {
+        Some((certificate, private_key)) => tls.with_client_certificate(
             certificate.expose_secret().as_bytes(),
             private_key.expose_secret().as_bytes(),
         )?,
-        _ => tls.clone(),
+        None => tls.clone(),
     };
     let mut client = connect(config, &client_tls).await?;
+    let credential = if matches!(credential, UpstreamCredential::Auto { .. }) {
+        let capabilities = discover_capabilities(&mut client).await?;
+        credential.select_auto(&capabilities)?
+    } else {
+        credential
+    };
     match credential {
-        crate::upstream::UpstreamCredential::Password(password) => {
+        UpstreamCredential::Password(password) => {
             let login = format!(
                 "LOGIN {} {}",
                 quote_atom(username)?,
@@ -83,11 +87,16 @@ pub async fn select_qresync(request: &QresyncRequest<'_>) -> Result<QresyncSelec
             send_command(&mut client, "A0001", &login).await?;
             finish_command(&mut client, "LOGIN").await?;
         }
-        crate::upstream::UpstreamCredential::OAuthAccessToken(token) => {
+        UpstreamCredential::OAuthAccessToken(token) => {
             authenticate_xoauth2(&mut client, username, &token).await?;
         }
-        crate::upstream::UpstreamCredential::ClientCertificate { .. } => {
+        UpstreamCredential::ClientCertificate { .. } => {
             authenticate_external(&mut client).await?;
+        }
+        UpstreamCredential::Auto { .. } => {
+            return Err(Error::InvalidData(
+                "auto authentication was not resolved before login".to_string(),
+            ))
         }
     }
 

@@ -63,7 +63,7 @@ scheduling.
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, APPEND, DELETE, and RENAME (persistent queue, replay, retry, permanent failures, conflict handling, UID reconciliation for appended messages, and rename rollback) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, optional metadata-only account export, and post-restore health check) |
-| Security controls | ✅ Implemented (verified upstream TLS, encrypted multi-user credential vault with per-account key wrapping and locked/unlocked states, password/OAuth/client-certificate/Kerberos authentication, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
+| Security controls | ✅ Implemented (verified upstream TLS, encrypted multi-user credential vault with per-account key wrapping and locked/unlocked states, password/OAuth/client-certificate/Kerberos authentication, CAPABILITY-based `auto` selection, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
@@ -107,8 +107,9 @@ records decided, partially decided, undecided, blocked, and ruled-out options.
 Its §11 cross-reference maps each project document section to the decisions that
 constrain it.
 
-Milestones 10–25 are complete. Milestone 26 is post-release hardening backlog
-(G121–G122). The final required milestones were governed by these decisions:
+Milestones 10–25 are complete. G122 (capability-based auto authentication) is
+achieved; G121 (vault-unlock throttling and audit) remains post-release
+backlog. The final required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
 |---|---|---|
@@ -116,7 +117,7 @@ Milestones 10–25 are complete. Milestone 26 is post-release hardening backlog
 | 24 — Credential vault | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
 | 25 — Multi-user vault | G120 | D042 |
-| 26 — Post-release hardening (backlog) | G121, G122 | D030, D039, D041, D057 |
+| 26 — Post-release hardening (backlog) | G121 (G122 ✅) | D030, D041, D057 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
 transparent proxy, embedding an existing IMAP server, plaintext credential
@@ -164,6 +165,22 @@ cargo run -- auth start work \
   --vault-passphrase-file ./vault.pass
 cargo run -- server run --vault-user alice --vault-passphrase-file ./vault.pass
 ```
+
+To let the proxy choose the upstream mechanism from `CAPABILITY`, use
+`--method auto`:
+
+```sh
+cargo run -- auth start work \
+  --method auto \
+  --secret-file ./upstream.pass \
+  --vault-passphrase-file ./vault.pass
+```
+
+Auto selects mutual-TLS `EXTERNAL` for a stored client certificate, `XOAUTH2`
+for a stored OAuth refresh token when the server advertises `AUTH=XOAUTH2` or
+`AUTH=OAUTHBEARER`, and `LOGIN` for a stored password when `LOGINDISABLED` is
+absent. Explicit `--method password`, `oauth`, or `client-certificate` overrides
+auto. Auto never downgrades TLS.
 
 Add another vault user and manage per-account access:
 
