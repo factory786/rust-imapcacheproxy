@@ -1622,9 +1622,12 @@ account gui / auth gui
 ```
 
 The web GUI binds to a loopback address only. At launch it generates a random
-session token, prints a URL containing the token, and validates the token once
-at `/`. A successful launch sets an `HttpOnly`, `SameSite=Strict` session
-cookie. API requests require that cookie and an `X-GUI-Request: 1` header.
+session token, prints a URL containing the token, and validates the token at
+`/`. A successful launch sets an `HttpOnly`, `SameSite=Strict` session cookie.
+The operator opens the printed URL; the browser is not auto-opened, so the
+token does not enter another process's argv. Reloads authenticate with the
+session cookie. API requests require that cookie and an `X-GUI-Request: 1`
+header.
 Responses use a strict content security policy, `Cache-Control: no-store`,
 `Referrer-Policy: no-referrer`, and embedded first-party assets only.
 

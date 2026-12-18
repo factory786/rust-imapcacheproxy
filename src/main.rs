@@ -16,6 +16,7 @@ use imapcacheproxy::config::{
 use imapcacheproxy::control::{self, AccountSpec, ControlRequest, ControlResponse, ControlRuntime};
 use imapcacheproxy::database::{Database, DatabaseConfig};
 use imapcacheproxy::error::Error;
+use imapcacheproxy::gui::{self, GuiPage};
 use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
@@ -1503,6 +1504,7 @@ async fn main() -> Result<()> {
             AccountCommand::Purge(args) => account_purge(&args).await,
             AccountCommand::Import(args) => account_import(&args).await,
             AccountCommand::Export(args) => account_export(&args).await,
+            AccountCommand::Gui(args) => gui::run(GuiPage::Accounts, &args).await,
         },
         Some(Command::Policy { command }) => match command {
             PolicyCommand::Show(args) => policy_show(&args).await,
@@ -1531,6 +1533,7 @@ async fn main() -> Result<()> {
             AuthCommand::Revoke(args) => auth_revoke(&args).await,
             AuthCommand::Import(args) => auth_import(&args).await,
             AuthCommand::User(args) => auth_user(&args).await,
+            AuthCommand::Gui(args) => gui::run(GuiPage::Auth, &args).await,
         },
         Some(Command::Internal { command }) => match command {
             InternalCommand::Sync(args) => run_server(args.load()?, RunMode::InternalSync).await,

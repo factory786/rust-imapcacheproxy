@@ -64,6 +64,7 @@ scheduling.
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, optional metadata-only account export, and post-restore health check) |
 | Security controls | ✅ Implemented (verified upstream TLS, encrypted multi-user credential vault with per-account key wrapping and locked/unlocked states, password/OAuth/client-certificate/Kerberos authentication, CAPABILITY-based `auto` selection, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
+| Operator GUI | ✅ Implemented (loopback web GUI and native desktop GUI for account and authentication management, token-protected web API, inherited-FD secret transport on Unix) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
@@ -107,9 +108,9 @@ records decided, partially decided, undecided, blocked, and ruled-out options.
 Its §11 cross-reference maps each project document section to the decisions that
 constrain it.
 
-Milestones 10–25 are complete. G122 (capability-based auto authentication) is
-achieved; G121 (vault-unlock throttling and audit) remains post-release
-backlog. The final required milestones were governed by these decisions:
+Milestones 10–25 are complete. G122 (capability-based auto authentication) and
+G123 (operator web and native GUI) are achieved; G121 (vault-unlock throttling
+and audit) remains post-release backlog. The final required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
 |---|---|---|
@@ -117,7 +118,7 @@ backlog. The final required milestones were governed by these decisions:
 | 24 — Credential vault | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
 | 25 — Multi-user vault | G120 | D042 |
-| 26 — Post-release hardening (backlog) | G121 (G122 ✅) | D030, D041, D057 |
+| 26 — Post-release hardening and operator GUI | G121 (G122, G123 ✅) | D030, D041, D057, D065 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
 transparent proxy, embedding an existing IMAP server, plaintext credential
@@ -210,6 +211,40 @@ fallback. A configured vault that is locked starts the server, serves cached
 data, and performs no upstream authentication. Use `auth unlock` and
 `auth lock` against the control socket to change state without a restart.
 
+### Operator GUI
+
+The `account` and `auth` command groups provide a loopback web GUI and a native
+desktop GUI. Both use the existing CLI operations and do not create a second
+account or vault model.
+
+```sh
+# Web GUI; open the printed URL in a browser.
+cargo run -- account gui
+cargo run -- auth gui
+
+# Native desktop GUI; requires a graphical session.
+cargo run -- account gui --native
+cargo run -- auth gui --native
+```
+
+The web GUI binds to `127.0.0.1` only. It prints a URL containing a random
+per-launch token, then sets an `HttpOnly`, `SameSite=Strict` session cookie.
+After the first load the token is removed from the address bar; reloads use the
+cookie. API requests require that cookie and an `X-GUI-Request: 1` header. The
+page has a strict content security policy and loads only embedded first-party
+assets.
+
+Secrets and passphrases are submitted only to the loopback listener. The
+backend passes them to operator subprocesses through inherited file descriptors
+on Unix; they are never placed in process arguments, URLs, HTML, JavaScript,
+browser storage, or logs. On non-Unix platforms, secret-bearing GUI actions
+report that file-descriptor transport is unavailable.
+
+The GUI covers account lifecycle, account authentication, vault status and
+unlock/lock/verify, and vault-user management. OAuth device-code enrollment
+remains a CLI operation; the GUI accepts an existing refresh token or client
+certificate. Purge requires explicit confirmation.
+
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
 address with username `alice` and the configured local password. The account
 database is authoritative; a server with zero accounts starts and exposes its
@@ -237,6 +272,7 @@ imapcacheproxy
 │   ├── lock
 │   ├── revoke
 │   ├── import
+│   ├── gui
 │   └── user
 │       ├── add
 │       ├── list
@@ -253,7 +289,8 @@ imapcacheproxy
 │   ├── remove
 │   ├── purge
 │   ├── import
-│   └── export
+│   ├── export
+│   └── gui
 ├── policy
 │   ├── show
 │   ├── set
@@ -284,6 +321,8 @@ cargo run -- policy show --json
 cargo run -- sync status --json
 cargo run -- outbox list --json
 cargo run -- cache stats --json
+cargo run -- account gui
+cargo run -- auth gui --native
 ```
 
 `--health` remains a compatibility alias for `server health`. Read-only

@@ -307,6 +307,8 @@ pub enum AuthCommand {
     Import(AuthImportArgs),
     /// Manage local vault users.
     User(AuthUserArgs),
+    /// Open the authentication GUI.
+    Gui(GuiArgs),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -696,6 +698,18 @@ pub struct AccountExportArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+pub struct GuiArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Loopback address for the web GUI. Use port 0 for an ephemeral port.
+    #[arg(long, default_value = "127.0.0.1:0")]
+    pub listen: SocketAddr,
+    /// Start the native desktop GUI instead of the web GUI.
+    #[arg(long)]
+    pub native: bool,
+}
+
+#[derive(Args, Debug, Clone)]
 pub struct AccountListArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
@@ -858,6 +872,8 @@ pub enum AccountCommand {
     Import(AccountImportArgs),
     /// Export account metadata to TOML.
     Export(AccountExportArgs),
+    /// Open the account-management GUI.
+    Gui(GuiArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -1318,6 +1334,35 @@ mod tests {
                 assert_eq!(args.name, "work");
                 assert!(args.yes);
             }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn parses_account_and_auth_gui_commands() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "account",
+            "gui",
+            "--listen",
+            "127.0.0.1:9000",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Account {
+                command: AccountCommand::Gui(args),
+            }) => {
+                assert_eq!(args.listen, "127.0.0.1:9000".parse().unwrap());
+                assert!(!args.native);
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from(["imapcacheproxy", "auth", "gui", "--native"]).unwrap();
+        match cli.command {
+            Some(Command::Auth {
+                command: AuthCommand::Gui(args),
+            }) => assert!(args.native),
             _ => panic!("unexpected command"),
         }
     }
