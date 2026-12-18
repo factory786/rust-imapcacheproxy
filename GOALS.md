@@ -3837,7 +3837,7 @@ rate limiting is not implemented. Runtime unlock sends the passphrase over the
 owner-only Unix control socket; it is never logged, but it does cross process
 memory. Multi-user key wrapping is implemented in G120.
 
-**Commit:** pending implementation commit.
+**Commit:** `f41a080`.
 
 ### G119 — Add dynamic authentication CLI and secret providers ✅
 
@@ -3916,7 +3916,7 @@ not implemented; the stored credential type selects the mechanism. SMTP
 submission still supports only `AUTH PLAIN`/`AUTH LOGIN`. OAuth provider
 defaults and OS key-store integration remain operator decisions (D045, D046).
 
-**Commit:** pending implementation commit.
+**Commit:** `f41a080`.
 
 ### G120 — Add multi-user vault key wrapping ✅
 
@@ -3984,7 +3984,7 @@ per-account changes. Changing the currently running server user's passphrase
 requires a subsequent unlock with the new passphrase. Failed-unlock rate
 limiting and cached-content encryption remain out of scope.
 
-**Commit:** pending implementation commit.
+**Commit:** `f41a080`.
 
 ---
 
