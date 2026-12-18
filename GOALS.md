@@ -4141,8 +4141,9 @@ passing (371 passed total); the real-client test remains ignored by design.
 **Manual verification:** The web GUI was opened in a browser against a temporary
 database. The accounts and authentication views rendered, the launch token was
 removed from the address bar after load, a reload authenticated with the cookie,
-adding an account closed the dialog and refreshed the table, and the account
-detail view returned account JSON without secret material.
+adding an account closed the dialog and refreshed the table, the account
+detail view returned account JSON without secret material, and the selected
+authentication view survived a reload at `/#auth`.
 
 **Known limitation:** The native window was compiled and its shared backend was
 exercised through the web integration test, but the native event loop was not

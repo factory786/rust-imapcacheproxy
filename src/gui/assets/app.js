@@ -478,7 +478,10 @@ for (const nav of $$(".nav-button")) {
 }
 window.addEventListener("hashchange", () => switchPage(location.hash.slice(1)));
 
-const initial = document.body.dataset.page === "auth" ? "auth" : "accounts";
+const hashPage = window.location.hash.replace(/^#/, "");
+const initial = hashPage === "auth" || hashPage === "accounts"
+  ? hashPage
+  : (document.body.dataset.page === "auth" ? "auth" : "accounts");
 history.replaceState(null, "", `/#${initial}`);
 switchPage(initial);
 refreshAll();
