@@ -22,7 +22,7 @@ It translates the requirements and architecture into an engineering plan coverin
 - Testing and validation.
 - Development milestones.
 
-This document is also the place to record concrete technology decisions as they are evaluated and approved.
+This document is also the place to record concrete technology decisions as they are evaluated and approved. Material decisions, open questions, blockers, and ruled-out options are tracked with stable IDs in `DECISIONS.md`.
 
 A technology mentioned as a candidate is not considered selected.
 
@@ -1550,6 +1550,7 @@ Document ownership:
 | `DESIGN.md` | Architecture, interfaces, and design decisions |
 | `IMPLEMENTATION_PLAN.md` | Milestone order, scope, exit conditions, goal-to-milestone mapping, and milestone decision records |
 | `GOALS.md` | Stable goal definitions, status, acceptance evidence, tests, and commit references |
+| `DECISIONS.md` | Decision status, rationale, blockers, ruled-out options, and revisit conditions |
 | `WORKFLOW.md` | How agents select, plan, implement, validate, merge, and report work |
 
 `GOALS.md` area numbers are not milestone numbers and do not define milestone
@@ -1572,14 +1573,15 @@ for context and are not eligible for selection. The active registry is:
 | 19 | IMAP client compatibility completion | G103, G104, G105, G106 | Complete |
 | 20 | QRESYNC/VANISHED synchronization | G102 | Complete |
 | 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete |
-| 22 | Account management and runtime control plane | G115, G116 | ⬜ Not started |
-| 23 | Cached-only account access | G117 | ⬜ Not started |
+| 22 | Account management and runtime control plane | G115, G116 | Complete |
+| 23 | Cached-only account access | G117 | 🟡 Partial |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ⬜ Not started |
 | 25 | Multi-user vault access | G120 | ⬜ Not started |
 
-Milestones 10–21 are complete. Milestone 22 is the next valid milestone.
-Milestones 22–24 build the account, cached-only, and vault foundation. Milestone
-25 implements multi-user vault key wrapping and must be the final milestone.
+Milestones 10–22 are complete. Milestone 23 is the next valid milestone and
+must be completed before Milestone 24. Milestones 23–25 build the cached-only,
+vault, and multi-user foundation. Milestone 25 implements multi-user vault key
+wrapping and must be the final milestone.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
@@ -1629,8 +1631,9 @@ implementation.
   deliberately last. Cached message content encryption is out of scope.
 - **Validation commands and limits:** Documentation-only planning. No
   implementation branch was created and no code validation was required.
-- **Outcome:** Milestones 22–25 are assigned. Milestone 22 is the next valid
-  milestone.
+- **Outcome:** Milestones 22–25 are assigned. At the time of this planning
+  record, Milestone 22 was the next valid milestone. Milestone 22 is now
+  complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
 
@@ -1659,6 +1662,34 @@ correction, the earliest incomplete non-deferred milestone is Milestone 10
 (Offline modifications), with G74 `🟡 Partial`. Milestones 12–14 contain work
 performed before the correction; Milestone 14 evidence is preserved on
 `wip/testing-milestone-evidence` and is not merged.
+
+### 2026-12-15 — Milestone 22 complete; Milestone 23 partial
+
+- **Operator request:** Finish and merge the account management and runtime
+  control-plane work, document the control-socket security problem, and create
+  a register for remaining decisions and goals.
+- **Milestone and exit condition:** Milestone 22 (G115, G116) is complete:
+  accounts are database-authoritative, the account CLI manages lifecycle, the
+  server starts with zero accounts, and the Unix control socket applies changes
+  without restart. Milestone 23 (G117) is partial: lifecycle retention and purge
+  exist, but cached-only serving and read-only enforcement do not.
+- **Questions asked (with recommendations):** None. The operator delegated the
+  implementation to the documented account decisions and requested the
+  remaining work be tracked as goals.
+- **Operator answers or explicit delegation:** Proceed with the documented
+  decisions, merge the validated work, and record remaining goals and
+  decisions.
+- **Deferrals and partial-goal treatment:** G117 remains partial with explicit
+  remaining work. G118, G119, and G120 remain not achieved in Milestones 24 and
+  25. No later milestone was started.
+- **Validation commands and limits:** `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`.
+  Result: 294 library tests, 1 control-plane integration test, 4 codec tests,
+  18 IMAP integration tests, 3 RPC adapter tests, and 3 sync adapter tests
+  passed; 1 real-client test ignored by design.
+- **Outcome:** Milestone 22 complete and merged as `67fb0ed`; G115/G116
+  implementation commit `07a629a`. Milestone 23 is the next valid milestone.
+  `DECISIONS.md` is the new decision register.
 
 ### 2026-12-16 — Milestone 18 — Durable event log or outbox (G101)
 

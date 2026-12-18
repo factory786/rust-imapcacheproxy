@@ -29,8 +29,13 @@ It allows a developer or autonomous coding agent to understand the project's pro
 | `DESIGN.md` | System architecture and component interactions |
 | `IMPLEMENTATION_PLAN.md` | Implementation strategy and technology decisions |
 | `GOALS.md` | Goal register, progress and completion evidence |
+| `DECISIONS.md` | Decision register: decided, partial, undecided, blocked, and ruled-out decisions |
 
 `REQUIREMENTS.md`, `DESIGN.md`, and `IMPLEMENTATION_PLAN.md` define the intended system. This document tracks progress toward building it.
+
+Open questions, blockers, and ruled-out options are recorded in
+`DECISIONS.md`. A pending goal may depend on an open decision; check the decision
+register before starting that goal.
 
 ### Status legend
 

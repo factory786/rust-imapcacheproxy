@@ -20,6 +20,7 @@ The authoritative project documents are:
 | `DESIGN.md` | System architecture and how its components work together |
 | `IMPLEMENTATION_PLAN.md` | Technical implementation strategy and milestones |
 | `GOALS.md` | Goal register, implementation status, and progress evidence |
+| `DECISIONS.md` | Decision register: decided, partial, undecided, blocked, and ruled-out decisions |
 | `README.md` | Project overview, setup, configuration, and usage |
 
 These documents must remain consistent. If they conflict, stop and resolve the conflict rather than silently choosing whichever instruction is convenient.
@@ -75,6 +76,10 @@ Defines the proposed technical implementation, dependency choices, module organi
 **`GOALS.md`**
 
 Tracks implementation progress using stable goal identifiers. It must provide enough evidence for another agent to understand what has already been implemented and what remains.
+
+**`DECISIONS.md`**
+
+Records material decisions with a stable decision ID and one of five states: decided, partially decided, undecided, cannot decide, or ruled out. Each entry links the affected goal or milestone and records the rationale, evidence, and revisit condition. It is a supporting record; it does not override the authoritative documents.
 
 **`WORKFLOW.md`**
 
@@ -958,7 +963,27 @@ Do not leave documentation claiming functionality that the implementation does n
 
 When implementation reveals that the original design is unsuitable, stop and reconcile the design and implementation plan before continuing with a materially different architecture.
 
-## 15.4 Goal and milestone structure
+## 15.4 DECISIONS.md
+
+`DECISIONS.md` is the decision register. Record a decision when it affects
+architecture, security, persistent data, public interfaces, dependencies,
+operations, or delivery process.
+
+Each entry must have:
+
+- A stable `D<n>` ID that is never reused.
+- One status: decided, partially decided, undecided, cannot decide, or ruled
+  out.
+- The decision or question.
+- The rationale, evidence, and consequences.
+- The affected goal and milestone, unless the option is ruled out.
+- The information or approval needed to resolve an open decision.
+- A revisit condition for a ruled-out option.
+
+Update the register when a decision changes. Do not record secrets, passwords,
+tokens, private keys, or message content.
+
+## 15.5 Goal and milestone structure
 
 Goal and milestone structure is maintained during implementation, not only
 during initial planning. The agent may add, edit, delete, retire, move, or
@@ -1036,6 +1061,7 @@ The division of responsibilities is:
 - `DESIGN.md`: architecture.
 - `IMPLEMENTATION_PLAN.md`: implementation strategy.
 - `GOALS.md`: progress and evidence.
+- `DECISIONS.md`: decision status, rationale, blockers, and ruled-out options.
 
 The workflow must operate within the engineering and security constraints defined by `AGENTS.md`.
 
@@ -1050,10 +1076,10 @@ Include:
 3. Important implementation details.
 4. Tests and validation commands executed.
 5. Actual test results.
-6. Documentation updated.
+6. Documentation updated, including `DECISIONS.md` changes.
 7. Commit hash and branch, if applicable.
 8. Remaining limitations or incomplete work.
-9. Any decisions requiring user input.
+9. Any decisions requiring user input, with their decision IDs.
 
 Do not report success for work that is only partially implemented.
 

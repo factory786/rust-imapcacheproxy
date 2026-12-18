@@ -28,6 +28,18 @@ The project supports four development modes. All are bound by `AGENTS.md`.
   milestone in order. It does not bypass the per-milestone questions or stop
   conditions.
 
+### Decision register
+
+Material decisions are recorded in `DECISIONS.md` with a stable `D<n>` ID and
+one status: decided, partially decided, undecided, cannot decide, or ruled out.
+Each entry links the affected goal or milestone and records the rationale,
+evidence, and revisit condition.
+
+Record a decision before relying on it. Update the register when a decision
+changes. Do not record secrets or message content. The register is a supporting
+record; `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`, and `GOALS.md`
+remain authoritative.
+
 ### Non-negotiable mode gates
 
 These gates apply even when the operator invokes a bulk mode. They exist because
@@ -198,6 +210,9 @@ For any feature request, update the documentation **before** writing code:
    status `⬜ Not achieved` (or `🟡 Partial` if some work exists). Link the goal
    to the requirement/design sections it implements. Never renumber existing
    goals; append new ones.
+5. **`DECISIONS.md`** — record any material decision, open question, blocker, or
+   ruled-out option introduced by the request. Link it to the goal or
+   milestone.
 
 Commit these documentation changes to `agent/master` before branching, so the
 new goal is visible to every branch and to future agents.
@@ -495,7 +510,8 @@ At the end of the run, report:
 - validation commands and actual results;
 - branches merged into `agent/master`;
 - blocked, partial, or reverted goals and why;
-- documentation updated;
+- documentation updated, including `DECISIONS.md` entries for material
+  decisions, blockers, and ruled-out options;
 - the next recommended goal or milestone.
 
 ### B7. Bulk-mode checklist
@@ -508,7 +524,7 @@ At the end of the run, report:
 - [ ] Branch created from current `agent/master`.
 - [ ] Implementation and tests complete.
 - [ ] Full validation suite passes.
-- [ ] `GOALS.md` and affected docs updated.
+- [ ] `GOALS.md`, `DECISIONS.md`, and affected docs updated.
 - [ ] Goal and milestone structure reconciled; structural changes recorded in
       `IMPLEMENTATION_PLAN.md` §16.2 before the branch.
 - [ ] Commit references the goal ID.
@@ -649,7 +665,8 @@ At the end of the run, report:
 - validation commands and actual results;
 - branches merged into `agent/master`;
 - blocked, partial, or reverted goals and why;
-- documentation updated;
+- documentation updated, including `DECISIONS.md` entries for material
+  decisions, blockers, and ruled-out options;
 - the next recommended milestone.
 
 ### M7. Milestone-mode checklist
@@ -665,6 +682,8 @@ At the end of the run, report:
       branch was created.
 - [ ] Goal and milestone structure reconciled in `GOALS.md` and
       `IMPLEMENTATION_PLAN.md` §16.1 if scope changed.
+- [ ] `DECISIONS.md` records the milestone questions, answers, and open
+      decisions.
 - [ ] One milestone in scope.
 - [ ] Goals implemented through Bulk Goal Stack Mode, one goal per branch and
       commit.
@@ -745,7 +764,8 @@ At the end of the run, report:
 - validation commands and actual results;
 - branches merged into `agent/master`;
 - blocked, partial, or reverted work and why;
-- documentation updated;
+- documentation updated, including `DECISIONS.md` entries for material
+  decisions, blockers, and ruled-out options;
 - the next recommended milestone or goal.
 
 ### S5. Bulk-milestone checklist
@@ -755,7 +775,7 @@ At the end of the run, report:
       milestones marked Deferred.
 - [ ] Each milestone started with the M3 question batch and a hard stop.
 - [ ] Each milestone has a decision record in `IMPLEMENTATION_PLAN.md` §16.2
-      before its first branch.
+      and `DECISIONS.md` before its first branch.
 - [ ] Goal and milestone structure reconciled whenever goals were added,
       edited, deleted, moved, or reassigned.
 - [ ] No later milestone started while an earlier non-deferred milestone was

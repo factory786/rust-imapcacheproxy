@@ -42,8 +42,8 @@ scheduling.
 | Capability | Status |
 |---|---|
 | Central configuration with validation | ✅ Implemented (CLI flags, TOML global settings, database-authoritative accounts, account and mailbox policy validation, defaults) |
-| Account / mailbox / message models | 🟡 Partial (account auth/TLS/status, MIME structure, identity rules; repositories pending) |
-| Content availability model | 🟡 Partial (states, predicates, complete-content persistence; partial/uncached transitions pending) |
+| Account / mailbox / message models | ✅ Implemented (account auth/TLS/status, MIME structure, identity rules, persistence, repositories) |
+| Content availability model | ✅ Implemented (states, predicates, complete-content persistence, and content-status transitions) |
 | Protocol-independent mailbox backend interface | ✅ Implemented (listing, status, selection, search, fetch, flag changes, copy, move, expunge, and content publication) |
 | Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
@@ -57,7 +57,7 @@ scheduling.
 | Internal synchronization adapters | ✅ Implemented (loopback-only, token-authenticated `X-IMAPCACHE-SYNC` listener and Unix-domain RPC socket with versioning, batch requests, streaming content, idempotency keys, timeouts, and shared contract execution) |
 | Durable event log | ✅ Implemented (per-mailbox ordered events, at-least-once reads, in-order acknowledgement, duplicate suppression, checkpoints, and replay) |
 | Front-facing IMAP server | 🟡 Partial (LOGIN, LIST, SELECT, EXAMINE, STATUS, SEARCH, FETCH, HEADER.FIELDS, UID FETCH/SEARCH, STORE, COPY, MOVE, EXPUNGE, IDLE, CREATE/DELETE/RENAME with queued upstream replay, APPEND with queued upstream replay, SPECIAL-USE, lazy body retrieval; verified with Mutt, Alpine, and Gnus; optional local TLS) |
-| Upstream connectivity and synchronization | 🟡 Partial (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler; persisted status transitions and connection limits pending) |
+| Upstream connectivity and synchronization | ✅ Implemented (connection, authentication, discovery, sync, checkpoints, retries, body caching, runtime scheduler, persisted status transitions, and per-account connection limits) |
 | Search and indexing | ✅ Implemented (SQLite FTS5 trigram index for metadata and cached body text; IMAP SEARCH reports incomplete local results) |
 | Per-mailbox download and retention policies | ✅ Implemented (account defaults, mailbox overrides, inheritance, validation, health reporting) |
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, APPEND, DELETE, and RENAME (persistent queue, replay, retry, permanent failures, conflict handling, UID reconciliation for appended messages, and rename rollback) |
@@ -81,9 +81,7 @@ Multi-account support is database-authoritative. Account identity is an
 immutable UUID, the local name is a mutable alias, and re-adding an account
 reattaches its cached data. The `account` command group manages lifecycle
 without restart through the local control socket. Removed accounts retain data
-as `cached_only`; `account purge` is the only destructive operation. Persisted
-per-account status transitions and connection-limit enforcement remain
-pending.
+as `cached_only`; `account purge` is the only destructive operation.
 
 The goal register in [`GOALS.md`](GOALS.md) is the single source of truth for
 detailed status and implementation evidence.
@@ -98,6 +96,7 @@ detailed status and implementation evidence.
 | [`DESIGN.md`](DESIGN.md) | System architecture and component interactions |
 | [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) | Implementation strategy, technology decisions, and milestones |
 | [`GOALS.md`](GOALS.md) | Goal register, progress, and implementation evidence |
+| [`DECISIONS.md`](DECISIONS.md) | Decision register: decided, partial, undecided, blocked, and ruled-out decisions |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history in Keep a Changelog format |
 
 ## Building
