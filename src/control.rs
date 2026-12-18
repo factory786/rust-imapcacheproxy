@@ -117,6 +117,7 @@ pub enum ControlRequest {
     Reload,
     AddAccount { account: AccountSpec },
     SetLifecycle { name: String, lifecycle: String },
+    SetCachedOnlyServing { name: String, enabled: bool },
     PurgeAccount { name: String },
 }
 
@@ -137,6 +138,7 @@ pub struct ControlStatus {
     pub running: bool,
     pub pid: u32,
     pub local_user: String,
+    pub cached_only_serving: bool,
     pub accounts: Vec<AccountStatus>,
 }
 
@@ -177,26 +179,32 @@ pub struct ControlRuntime {
     policies: Arc<RwLock<PolicyRegistry>>,
     local_user: String,
     global_retention: Option<Duration>,
+    cached_only_serving_allowed: bool,
+}
+
+/// Dependencies supplied to the runtime control plane.
+pub struct ControlRuntimeConfig {
+    pub database: Arc<Database>,
+    pub store: Arc<dyn MessageStore>,
+    pub auth: Arc<EnvPasswordAuthenticator>,
+    pub scheduler: Option<Arc<SyncScheduler>>,
+    pub policies: Arc<RwLock<PolicyRegistry>>,
+    pub local_user: String,
+    pub global_retention: Option<Duration>,
+    pub cached_only_serving_allowed: bool,
 }
 
 impl ControlRuntime {
-    pub fn new(
-        database: Arc<Database>,
-        store: Arc<dyn MessageStore>,
-        auth: Arc<EnvPasswordAuthenticator>,
-        scheduler: Option<Arc<SyncScheduler>>,
-        policies: Arc<RwLock<PolicyRegistry>>,
-        local_user: String,
-        global_retention: Option<Duration>,
-    ) -> Self {
+    pub fn new(config: ControlRuntimeConfig) -> Self {
         Self {
-            database,
-            store,
-            auth,
-            scheduler,
-            policies,
-            local_user,
-            global_retention,
+            database: config.database,
+            store: config.store,
+            auth: config.auth,
+            scheduler: config.scheduler,
+            policies: config.policies,
+            local_user: config.local_user,
+            global_retention: config.global_retention,
+            cached_only_serving_allowed: config.cached_only_serving_allowed,
         }
     }
 
@@ -224,6 +232,12 @@ impl ControlRuntime {
                     .await?;
                 self.reload().await
             }
+            ControlRequest::SetCachedOnlyServing { name, enabled } => {
+                self.database
+                    .set_cached_only_serving(&name, enabled)
+                    .await?;
+                self.reload().await
+            }
             ControlRequest::PurgeAccount { name } => {
                 self.database.purge_account(&name).await?;
                 recover_storage(self.store.as_ref(), self.database.as_ref()).await?;
@@ -238,6 +252,7 @@ impl ControlRuntime {
             running: true,
             pid: std::process::id(),
             local_user: self.local_user.clone(),
+            cached_only_serving: self.cached_only_serving_allowed,
             accounts: models
                 .into_iter()
                 .map(|model| AccountStatus {
@@ -261,13 +276,20 @@ impl ControlRuntime {
             .collect();
         let allowed = configs
             .iter()
-            .filter(|config| matches!(config.lifecycle, AccountLifecycle::Active))
             .filter(|config| {
-                config.local_users.is_empty()
+                let user_allowed = config.local_users.is_empty()
                     || config
                         .local_users
                         .iter()
-                        .any(|user| user.eq_ignore_ascii_case(&self.local_user))
+                        .any(|user| user.eq_ignore_ascii_case(&self.local_user));
+                let lifecycle_allowed = match config.lifecycle {
+                    AccountLifecycle::Active => true,
+                    AccountLifecycle::CachedOnly => {
+                        self.cached_only_serving_allowed && config.cached_only_serving
+                    }
+                    AccountLifecycle::PendingAuth | AccountLifecycle::Disabled => false,
+                };
+                user_allowed && lifecycle_allowed
             })
             .filter_map(|config| {
                 account_ids
@@ -524,15 +546,16 @@ mod tests {
         let policies = Arc::new(RwLock::new(
             PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
         ));
-        Arc::new(ControlRuntime::new(
+        Arc::new(ControlRuntime::new(ControlRuntimeConfig {
             database,
             store,
             auth,
-            Some(scheduler),
+            scheduler: Some(scheduler),
             policies,
-            "local".to_string(),
-            None,
-        ))
+            local_user: "local".to_string(),
+            global_retention: None,
+            cached_only_serving_allowed: false,
+        }))
     }
 
     fn spec(name: &str) -> AccountSpec {

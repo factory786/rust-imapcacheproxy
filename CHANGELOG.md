@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cached-only account serving with a default-off global permission, a
+  per-account opt-in, read-only IMAP command enforcement, upstream isolation,
+  and lifecycle/usage reporting (G117; D029, D036, D037, D038, D043).
 - Decision register (`DECISIONS.md`) with stable decision IDs, status,
   rationale, blockers, and document cross-references.
 - Modular mailbox foundation: validated configuration, account/mailbox/message

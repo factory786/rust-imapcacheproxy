@@ -217,6 +217,21 @@ impl Database {
         Ok(())
     }
 
+    /// Set the per-account cached-only serving opt-in.
+    pub async fn set_cached_only_serving(&self, name: &str, enabled: bool) -> Result<()> {
+        let row = account::Entity::find()
+            .filter(account::Column::LocalName.eq(name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        let mut active: account::ActiveModel = row.into();
+        active.cached_only_serving = Set(enabled);
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
     /// Delete an account and all dependent rows through cascading foreign keys.
     pub async fn purge_account(&self, name: &str) -> Result<()> {
         let result = account::Entity::delete_many()

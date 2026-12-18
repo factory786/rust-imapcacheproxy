@@ -722,3 +722,60 @@ async fn invalid_and_oversized_command_literals_keep_the_session_usable() {
     let noop = client.command("U3", "U3 NOOP").await;
     assert!(noop.contains("U3 OK"), "session after errors: {noop}");
 }
+
+#[tokio::test]
+async fn cached_only_accounts_are_hidden_by_default_and_read_only_when_enabled() {
+    let fixture = Fixture::new().await;
+    fixture.enable_cached_only_serving().await;
+
+    let default_server = fixture.start_server().await;
+    let mut default_client = TestClient::connect(default_server.local_addr).await;
+    default_client.line().await;
+    let denied = default_client
+        .command("CO1", "CO1 LOGIN alice secret")
+        .await;
+    assert!(
+        denied.contains("CO1 NO [AUTHENTICATIONFAILED]"),
+        "default denial response: {denied}"
+    );
+
+    let server = fixture.start_cached_only_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("CO2", "CO2 LOGIN alice secret").await;
+    assert!(login.contains("CO2 OK"), "login response: {login}");
+
+    let list = client.command("CO3", "CO3 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/INBOX\""), "list response: {list}");
+
+    let select = client.command("CO4", "CO4 SELECT \"work/INBOX\"").await;
+    assert!(select.contains("* 1 EXISTS"), "select response: {select}");
+
+    let fetch = client
+        .command("CO5", "CO5 UID FETCH 1 (BODY.PEEK[HEADER])")
+        .await;
+    assert!(
+        fetch.contains("Subject: integration test"),
+        "fetch: {fetch}"
+    );
+
+    let store = client
+        .command("CO6", "CO6 UID STORE 1 +FLAGS (\\Seen)")
+        .await;
+    assert!(
+        store.contains("NO [CANNOT]") && store.contains("cached-only"),
+        "store response: {store}"
+    );
+
+    let create = client.command("CO7", "CO7 CREATE \"work/Local\"").await;
+    assert!(
+        create.contains("NO [CANNOT]") && create.contains("cached-only"),
+        "create response: {create}"
+    );
+
+    let delete = client.command("CO8", "CO8 DELETE \"work/INBOX\"").await;
+    assert!(
+        delete.contains("NO [CANNOT]") && delete.contains("cached-only"),
+        "delete response: {delete}"
+    );
+}

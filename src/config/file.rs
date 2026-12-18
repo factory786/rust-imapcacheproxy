@@ -31,6 +31,8 @@ struct ConfigFile {
     #[serde(default)]
     reload_interval_seconds: Option<u64>,
     #[serde(default)]
+    cached_only_serving: Option<bool>,
+    #[serde(default)]
     log_level: Option<String>,
     #[serde(default)]
     database_path: Option<PathBuf>,
@@ -105,6 +107,9 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
             .unwrap_or(defaults.full_reconciliation_interval),
         reload_source: Some(path.to_path_buf()),
         reload_source_is_config: true,
+        cached_only_serving: file
+            .cached_only_serving
+            .unwrap_or(defaults.cached_only_serving),
         reload_interval: file
             .reload_interval_seconds
             .map(Duration::from_secs)

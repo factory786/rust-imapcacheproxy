@@ -222,6 +222,37 @@ impl Fixture {
         .await
     }
 
+    pub async fn enable_cached_only_serving(&self) {
+        self.database
+            .set_account_lifecycle("work", imapcacheproxy::config::AccountLifecycle::CachedOnly)
+            .await
+            .unwrap();
+        self.database
+            .set_cached_only_serving("work", true)
+            .await
+            .unwrap();
+    }
+
+    pub async fn start_cached_only_server(&self) -> imapcacheproxy::server::ServerHandle {
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![self.account_id])
+            .unwrap();
+        let backend = Arc::new(
+            LocalBackend::new(Arc::clone(&self.database), Arc::clone(&self.store))
+                .with_cached_only_serving(true),
+        );
+        bind(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+            backend,
+            Arc::new(auth),
+        )
+        .await
+        .unwrap()
+    }
+
     pub async fn start_server_with_source(
         &self,
         source: Arc<dyn UpstreamContentSource>,

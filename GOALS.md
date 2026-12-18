@@ -3702,7 +3702,7 @@ trusted.
 
 **Commit:** `07a629a`.
 
-### G117 — Implement cached-only account lifecycle and access 🟡
+### G117 — Implement cached-only account lifecycle and access ✅
 
 **Decision links:** D029, D036, D037, D038, D043, D044, D060.
 
@@ -3726,31 +3726,42 @@ read-only policy.
 - Tests cover default denial, opt-in serving, read-only enforcement, ACL
   persistence, cache misses, retention, and purge.
 
-**Partial implementation evidence (2026-12-15, Milestone 23):**
-- `src/config/settings.rs` defines `AccountLifecycle` with `active`,
-  `pending_auth`, `disabled`, `cached_only`, and `error`.
-- `src/database/migrations/m20261218_000009_add_account_lifecycle.rs` persists
-  `lifecycle`, `local_users`, and `cached_only_serving`.
-- `account remove` transitions an account to `cached_only` and retains data;
-  `account purge` is the only destructive operation.
-- `account show`, `server status`, and account export report lifecycle and the
-  cached-only opt-in.
+**Implementation evidence (2026-12-15, Milestone 23):**
+- `Config::cached_only_serving` and the `--cached-only-serving` server flag are
+  the global permission. Both default to false.
+- `AccountConfig::cached_only_serving` and `account cached-only` are the
+  per-account opt-in. `Database::set_cached_only_serving` persists it.
+- `MailboxService::accessible_accounts` exposes active accounts and only those
+  cached-only accounts for which both permissions are enabled. The IMAP login
+  path applies this filter, so default denial is enforced before any mailbox is
+  visible.
+- `MailboxService::ensure_writable` rejects mutations for cached-only accounts
+  in the service layer. `src/server/session.rs` also enforces the read-only
+  command allowlist at the session boundary, including `UID STORE`, `UID COPY`,
+  `UID MOVE`, and `UID EXPUNGE`.
+- `MailboxService::ensure_message_content` returns the cached message unchanged
+  for cached-only accounts, so a cache miss cannot trigger an upstream fetch.
+  The existing `NO [UNAVAILABLE]` response remains the cache-miss result.
+- Account list/show, server status, health, sync status, policy show, and cache
+  stats report lifecycle, cached-only opt-in, and per-account usage.
+- Tests:
+  - `service::tests::cached_only_access_requires_global_and_per_account_permission`
+  - `service::tests::cached_only_accounts_reject_writes_and_do_not_contact_upstream`
+  - `tests/imap_integration.rs::cached_only_accounts_are_hidden_by_default_and_read_only_when_enabled`
+  - Existing lifecycle, retention, cache-miss, ACL, and purge tests continue to
+    pass.
 
-**Remaining work:**
-- Add the global cached-only serving permission and enforce the per-account
-  opt-in together.
-- Enforce the read-only command allowlist in the front-facing session.
-- Prevent cached-only accounts from contacting upstream.
-- Report cached-only status and usage in health, policy, and cache reports.
-- Add default-denial, opt-in, read-only, ACL persistence, cache-miss, retention,
-  and purge tests.
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite has 296 library tests, 19 IMAP integration tests, and the
+existing control, codec, RPC, and synchronization adapter tests passing. The
+real-client test remains ignored by design.
 
-**Tests already covering lifecycle retention:**
-- `database::accounts::tests::lifecycle_and_purge_are_persisted`
-- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
-  covers remove-to-cached-only and re-enable.
+**Known limitation:** Cached-only serving is an operator privacy decision
+(D044). The global permission and per-account opt-in must both be enabled; the
+default remains denial.
 
-**Commit:** `07a629a` (lifecycle foundation only).
+**Commit:** `01ad864`.
 
 ### G118 — Implement encrypted credential vault for one local user ⬜
 
