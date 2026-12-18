@@ -19,6 +19,7 @@ use crate::error::{Error, Result};
 #[derive(Clone)]
 pub struct TlsConnectorFactory {
     connector: TlsConnector,
+    roots: Arc<RootCertStore>,
 }
 
 impl fmt::Debug for TlsConnectorFactory {
@@ -83,14 +84,47 @@ impl TlsConnectorFactory {
             ));
         }
 
+        let roots = Arc::new(roots);
         let config = ClientConfig::builder_with_provider(crypto_provider())
             .with_safe_default_protocol_versions()
             .map_err(|error| Error::Tls(format!("configure TLS protocol versions: {error}")))?
-            .with_root_certificates(roots)
+            .with_root_certificates((*roots).clone())
             .with_no_client_auth();
 
         Ok(Self {
             connector: TlsConnector::from(Arc::new(config)),
+            roots,
+        })
+    }
+
+    /// Add a client certificate and private key for mutual TLS.
+    pub fn with_client_certificate(
+        &self,
+        certificate_pem: &[u8],
+        private_key_pem: &[u8],
+    ) -> Result<Self> {
+        let mut certificate_reader = BufReader::new(certificate_pem);
+        let certificates = rustls_pemfile::certs(&mut certificate_reader)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| Error::Tls(format!("read client certificate: {error}")))?;
+        if certificates.is_empty() {
+            return Err(Error::Tls(
+                "client certificate file contains no certificates".to_string(),
+            ));
+        }
+        let mut key_reader = BufReader::new(private_key_pem);
+        let key = rustls_pemfile::private_key(&mut key_reader)
+            .map_err(|error| Error::Tls(format!("read client private key: {error}")))?
+            .ok_or_else(|| Error::Tls("client private key file contains no key".to_string()))?;
+        let config = ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| Error::Tls(format!("configure TLS protocol versions: {error}")))?
+            .with_root_certificates((*self.roots).clone())
+            .with_client_auth_cert(certificates, key)
+            .map_err(|error| Error::Tls(format!("configure client certificate: {error}")))?;
+        Ok(Self {
+            connector: TlsConnector::from(Arc::new(config)),
+            roots: Arc::clone(&self.roots),
         })
     }
 
@@ -146,5 +180,23 @@ mod tests {
     fn rejects_missing_ca_file() {
         let result = TlsConnectorFactory::from_system(Some(Path::new("/missing/ca.pem")));
         assert!(matches!(result, Err(Error::Tls(_))));
+    }
+
+    #[test]
+    fn configures_client_certificate_and_rejects_invalid_material() {
+        let certificate =
+            rcgen::generate_simple_self_signed(vec!["example.com".to_string()]).unwrap();
+        let roots = vec![certificate.cert.der().clone()];
+        let factory = TlsConnectorFactory::with_extra_roots(None, roots).unwrap();
+        assert!(factory
+            .with_client_certificate(
+                certificate.cert.pem().as_bytes(),
+                certificate.signing_key.serialize_pem().as_bytes()
+            )
+            .is_ok());
+        assert!(matches!(
+            factory.with_client_certificate(b"not a certificate", b"not a key"),
+            Err(Error::Tls(_))
+        ));
     }
 }

@@ -7,6 +7,7 @@ mod m20261215_000006_add_account_runtime_settings;
 mod m20261216_000007_create_outbox;
 mod m20261217_000008_add_pending_append;
 mod m20261218_000009_add_account_lifecycle;
+mod m20261219_000010_create_vault;
 
 use sea_orm_migration::prelude::*;
 
@@ -25,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000007_create_outbox::Migration),
             Box::new(m20261217_000008_add_pending_append::Migration),
             Box::new(m20261218_000009_add_account_lifecycle::Migration),
+            Box::new(m20261219_000010_create_vault::Migration),
         ]
     }
 }

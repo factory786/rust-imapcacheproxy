@@ -63,7 +63,7 @@ scheduling.
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, APPEND, DELETE, and RENAME (persistent queue, replay, retry, permanent failures, conflict handling, UID reconciliation for appended messages, and rename rollback) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, optional metadata-only account export, and post-restore health check) |
-| Security controls | ✅ Implemented (verified upstream TLS, environment credentials, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
+| Security controls | ✅ Implemented (verified upstream TLS, encrypted multi-user credential vault with per-account key wrapping and locked/unlocked states, password/OAuth/client-certificate/Kerberos authentication, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
 can be embedded with a custom mailbox backend under a compatible license. The
@@ -107,9 +107,10 @@ records decided, partially decided, undecided, blocked, and ruled-out options.
 Its §11 cross-reference maps each project document section to the decisions that
 constrain it.
 
-The remaining milestones depend on these open decisions:
+Milestones 10–25 are complete. The final milestones were governed by these
+decisions:
 
-| Milestone | Goal | Open decision IDs |
+| Milestone | Goal | Decision IDs |
 |---|---|---|
 | 23 — Cached-only account access | G117 | D036, D037, D038, D043, D044 |
 | 24 — Credential vault | G118 | D030, D031, D041, D047 |
@@ -143,18 +144,53 @@ cargo test
 
 The binary validates configuration, opens the SQLite metadata database, applies
 migrations, prepares message storage, and starts the local IMAP listener. Local
-authentication requires a password supplied through the environment:
+authentication requires a password supplied through the environment. Upstream
+credentials can be stored in the encrypted vault:
 
 ```sh
 export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
 export IMAPCACHEPROXY_LOCAL_USER='alice'   # optional; defaults to the first configured local user
+
+# The passphrase and upstream secret files must not be group/world writable.
+cargo run -- auth init --username alice --vault-passphrase-file ./vault.pass
 cargo run -- account add work \
   --host imap.example.com \
   --username alice@example.com \
   --local-user alice \
-  --auth now
-cargo run -- server run
+  --auth later
+cargo run -- auth start work \
+  --secret-file ./upstream.pass \
+  --vault-passphrase-file ./vault.pass
+cargo run -- server run --vault-user alice --vault-passphrase-file ./vault.pass
 ```
+
+Add another vault user and manage per-account access:
+
+```sh
+cargo run -- auth user add bob \
+  --new-passphrase-file ./bob-vault.pass \
+  --vault-passphrase-file ./vault.pass
+cargo run -- auth user list --json
+cargo run -- auth user grant bob work \
+  --user-passphrase-file ./bob-vault.pass \
+  --vault-passphrase-file ./vault.pass
+cargo run -- auth user revoke bob work --vault-passphrase-file ./vault.pass
+cargo run -- auth user passwd bob \
+  --old-passphrase-file ./bob-vault.pass \
+  --new-passphrase-file ./bob-vault-new.pass
+cargo run -- auth user remove bob --vault-passphrase-file ./vault.pass
+```
+
+Each vault user has a separate key-encryption key. Account data keys are wrapped
+separately for each authorized user. A user without a wrapped key cannot read,
+replace, or delete that account's secrets. Use `--vault-user` or the
+`vault_username` TOML key to select the user for server startup and runtime
+unlock.
+
+Without a vault, `IMAPCACHEPROXY_PASSWORD_<REFERENCE>` remains a compatibility
+fallback. A configured vault that is locked starts the server, serves cached
+data, and performs no upstream authentication. Use `auth unlock` and
+`auth lock` against the control socket to change state without a restart.
 
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
 address with username `alice` and the configured local password. The account
@@ -173,6 +209,23 @@ imapcacheproxy
 ├── config
 │   ├── show
 │   └── validate
+├── auth
+│   ├── init
+│   ├── status
+│   ├── verify
+│   ├── list
+│   ├── start
+│   ├── unlock
+│   ├── lock
+│   ├── revoke
+│   ├── import
+│   └── user
+│       ├── add
+│       ├── list
+│       ├── remove
+│       ├── passwd
+│       ├── grant
+│       └── revoke
 ├── account
 │   ├── add
 │   ├── list
@@ -501,8 +554,10 @@ service owns ordering, durability, checkpoints, and replay state.
 The authoritative state is the metadata database (`--database-path`) and the
 message content directory (`--storage-path`). Account definitions and policy
 overrides live in the database. `account export` produces a metadata-only TOML
-file for declarative redeployment. Credentials referenced by `auth_reference`
-are environment variables and are not part of the backup.
+file for declarative redeployment. Vault-encrypted credentials live in the
+database and are included in a database backup; they are unreadable without the
+vault passphrase. Environment credential references are not part of the
+backup.
 
 1. Stop the service cleanly so SQLite checkpoints its WAL and queued operations
    are no longer being written. Do not copy a live SQLite database file alone.

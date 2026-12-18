@@ -1,4 +1,6 @@
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -10,6 +12,17 @@ use crate::mailbox::{Account, AccountId, AccountStatus, AuthReference, TlsConfig
 
 use super::entities::account;
 use super::{db_error, now_epoch, Database};
+
+/// Authentication metadata safe to print.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountAuthRecord {
+    pub name: String,
+    pub uuid: String,
+    pub lifecycle: String,
+    pub method: String,
+    pub state: String,
+    pub has_secret: bool,
+}
 
 impl Database {
     /// Insert or update account definitions, preserving runtime status.
@@ -157,6 +170,148 @@ impl Database {
             .into_iter()
             .map(account_config_from_model)
             .collect()
+    }
+
+    /// List account authentication records without secret material.
+    pub async fn list_account_auth(&self) -> Result<Vec<AccountAuthRecord>> {
+        let rows = self
+            .connection()
+            .query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DatabaseBackend::Sqlite,
+                "SELECT a.local_name, a.uuid, a.lifecycle,
+                        COALESCE(aa.auth_method, 'password') AS auth_method,
+                        COALESCE(aa.auth_state, 'pending') AS auth_state,
+                        EXISTS(SELECT 1 FROM vault_credentials vc
+                               WHERE vc.account_uuid = a.uuid) AS has_secret
+                 FROM accounts a
+                 LEFT JOIN account_auth aa ON aa.account_uuid = a.uuid
+                 ORDER BY a.local_name",
+            ))
+            .await
+            .map_err(db_error)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(AccountAuthRecord {
+                    name: row.try_get("", "local_name").map_err(|error| {
+                        Error::Database(format!("decode account name: {error}"))
+                    })?,
+                    uuid: row.try_get("", "uuid").map_err(|error| {
+                        Error::Database(format!("decode account UUID: {error}"))
+                    })?,
+                    lifecycle: row
+                        .try_get("", "lifecycle")
+                        .map_err(|error| Error::Database(format!("decode lifecycle: {error}")))?,
+                    method: row
+                        .try_get("", "auth_method")
+                        .map_err(|error| Error::Database(format!("decode auth method: {error}")))?,
+                    state: row
+                        .try_get("", "auth_state")
+                        .map_err(|error| Error::Database(format!("decode auth state: {error}")))?,
+                    has_secret: row
+                        .try_get::<i64>("", "has_secret")
+                        .map(|value| value != 0)
+                        .map_err(|error| {
+                            Error::Database(format!("decode secret state: {error}"))
+                        })?,
+                })
+            })
+            .collect()
+    }
+
+    /// Mark every account as locked when the vault locks.
+    pub async fn mark_all_account_auth_locked(&self) -> Result<()> {
+        self.connection()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Sqlite,
+                "INSERT INTO account_auth (account_uuid, auth_method, auth_state, updated_at)
+                 SELECT uuid, 'password', 'locked', ? FROM accounts
+                 WHERE true
+                 ON CONFLICT(account_uuid) DO UPDATE SET
+                   auth_state = 'locked',
+                   updated_at = excluded.updated_at",
+                vec![now_epoch().into()],
+            ))
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Restore per-account states after the vault unlocks.
+    pub async fn restore_account_auth_states(&self) -> Result<()> {
+        self.connection()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Sqlite,
+                "INSERT INTO account_auth (account_uuid, auth_method, auth_state, updated_at)
+                 SELECT a.uuid, COALESCE(aa.auth_method, 'password'),
+                        CASE
+                          WHEN COALESCE(aa.auth_state, 'pending') IN ('expired', 'failed')
+                            THEN aa.auth_state
+                          WHEN COALESCE(aa.auth_method, 'password') = 'kerberos'
+                            OR EXISTS(
+                              SELECT 1 FROM vault_credentials vc
+                              WHERE vc.account_uuid = a.uuid
+                            )
+                            THEN 'authenticated'
+                          ELSE 'pending'
+                        END,
+                        ?
+                 FROM accounts a
+                 LEFT JOIN account_auth aa ON aa.account_uuid = a.uuid
+                 WHERE true
+                 ON CONFLICT(account_uuid) DO UPDATE SET
+                   auth_state = excluded.auth_state,
+                   updated_at = excluded.updated_at",
+                vec![now_epoch().into()],
+            ))
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Find one account row by its credential reference.
+    pub async fn find_account_model_by_auth_reference(
+        &self,
+        auth_reference: &str,
+    ) -> Result<Option<account::Model>> {
+        account::Entity::find()
+            .filter(account::Column::AuthReference.eq(auth_reference))
+            .one(self.connection())
+            .await
+            .map_err(db_error)
+    }
+
+    /// Set an account's authentication method and state.
+    pub async fn set_account_auth(
+        &self,
+        name: &str,
+        method: crate::vault::AuthMethod,
+        state: crate::vault::AuthState,
+    ) -> Result<()> {
+        let row = account::Entity::find()
+            .filter(account::Column::LocalName.eq(name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        self.connection()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Sqlite,
+                "INSERT INTO account_auth (account_uuid, auth_method, auth_state, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(account_uuid) DO UPDATE SET
+                   auth_method = excluded.auth_method,
+                   auth_state = excluded.auth_state,
+                   updated_at = excluded.updated_at",
+                vec![
+                    row.uuid.into(),
+                    method.as_str().into(),
+                    state.as_str().into(),
+                    now_epoch().into(),
+                ],
+            ))
+            .await
+            .map_err(db_error)?;
+        Ok(())
     }
 
     /// Load one account definition by local name.

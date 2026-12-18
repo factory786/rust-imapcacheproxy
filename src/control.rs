@@ -19,7 +19,8 @@ use crate::server::EnvPasswordAuthenticator;
 use crate::storage::{recover_storage, MessageStore};
 use crate::sync::epoch_seconds;
 use crate::upstream::scheduler::SyncScheduler;
-use crate::upstream::{CredentialProvider, EnvironmentCredentialProvider};
+use crate::upstream::CredentialProvider;
+use crate::vault::Vault;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -110,15 +111,53 @@ fn parse_security(value: &str) -> Result<SecurityMode> {
 }
 
 /// Request accepted by the control socket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ControlRequest {
     Status,
     Reload,
-    AddAccount { account: AccountSpec },
-    SetLifecycle { name: String, lifecycle: String },
-    SetCachedOnlyServing { name: String, enabled: bool },
-    PurgeAccount { name: String },
+    AddAccount {
+        account: AccountSpec,
+    },
+    SetLifecycle {
+        name: String,
+        lifecycle: String,
+    },
+    SetCachedOnlyServing {
+        name: String,
+        enabled: bool,
+    },
+    PurgeAccount {
+        name: String,
+    },
+    UnlockVault {
+        passphrase: String,
+    },
+    LockVault,
+    RefreshVault,
+    SetAccountAuth {
+        name: String,
+        method: String,
+        state: String,
+    },
+}
+
+impl std::fmt::Debug for ControlRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Status => "Status",
+            Self::Reload => "Reload",
+            Self::AddAccount { .. } => "AddAccount",
+            Self::SetLifecycle { .. } => "SetLifecycle",
+            Self::SetCachedOnlyServing { .. } => "SetCachedOnlyServing",
+            Self::PurgeAccount { .. } => "PurgeAccount",
+            Self::UnlockVault { .. } => "UnlockVault(<redacted>)",
+            Self::LockVault => "LockVault",
+            Self::RefreshVault => "RefreshVault",
+            Self::SetAccountAuth { .. } => "SetAccountAuth",
+        };
+        formatter.write_str(name)
+    }
 }
 
 /// Account state returned by a status request.
@@ -139,6 +178,8 @@ pub struct ControlStatus {
     pub pid: u32,
     pub local_user: String,
     pub cached_only_serving: bool,
+    pub vault_configured: bool,
+    pub vault_unlocked: bool,
     pub accounts: Vec<AccountStatus>,
 }
 
@@ -180,6 +221,9 @@ pub struct ControlRuntime {
     local_user: String,
     global_retention: Option<Duration>,
     cached_only_serving_allowed: bool,
+    credentials: Arc<dyn CredentialProvider>,
+    vault: Arc<Vault>,
+    vault_username: Option<String>,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -192,6 +236,9 @@ pub struct ControlRuntimeConfig {
     pub local_user: String,
     pub global_retention: Option<Duration>,
     pub cached_only_serving_allowed: bool,
+    pub credentials: Arc<dyn CredentialProvider>,
+    pub vault: Arc<Vault>,
+    pub vault_username: Option<String>,
 }
 
 impl ControlRuntime {
@@ -205,6 +252,9 @@ impl ControlRuntime {
             local_user: config.local_user,
             global_retention: config.global_retention,
             cached_only_serving_allowed: config.cached_only_serving_allowed,
+            credentials: config.credentials,
+            vault: config.vault,
+            vault_username: config.vault_username,
         }
     }
 
@@ -238,6 +288,44 @@ impl ControlRuntime {
                     .await?;
                 self.reload().await
             }
+            ControlRequest::UnlockVault { passphrase } => {
+                let passphrase = secrecy::SecretString::from(passphrase);
+                self.vault
+                    .unlock_as(self.vault_username.as_deref(), &passphrase)
+                    .await?;
+                self.vault.refresh().await?;
+                self.credentials.invalidate().await;
+                self.database.restore_account_auth_states().await?;
+                self.reload().await
+            }
+            ControlRequest::LockVault => {
+                self.vault.lock();
+                self.credentials.invalidate().await;
+                if self.vault.is_configured_cached() {
+                    self.database.mark_all_account_auth_locked().await?;
+                }
+                self.reload().await
+            }
+            ControlRequest::RefreshVault => {
+                if !self.vault.is_unlocked() {
+                    return Err(Error::Authentication(
+                        "credential vault is locked".to_string(),
+                    ));
+                }
+                self.vault.refresh().await?;
+                self.credentials.invalidate().await;
+                self.reload().await
+            }
+            ControlRequest::SetAccountAuth {
+                name,
+                method,
+                state,
+            } => {
+                self.database
+                    .set_account_auth(&name, method.parse()?, state.parse()?)
+                    .await?;
+                self.reload().await
+            }
             ControlRequest::PurgeAccount { name } => {
                 self.database.purge_account(&name).await?;
                 recover_storage(self.store.as_ref(), self.database.as_ref()).await?;
@@ -253,6 +341,8 @@ impl ControlRuntime {
             pid: std::process::id(),
             local_user: self.local_user.clone(),
             cached_only_serving: self.cached_only_serving_allowed,
+            vault_configured: self.vault.is_configured_cached(),
+            vault_unlocked: self.vault.is_unlocked(),
             accounts: models
                 .into_iter()
                 .map(|model| AccountStatus {
@@ -304,7 +394,6 @@ impl ControlRuntime {
             for account in scheduler.registered_accounts() {
                 scheduler.unregister_account(account);
             }
-            let credentials = EnvironmentCredentialProvider;
             for config in &configs {
                 if !matches!(config.lifecycle, AccountLifecycle::Active) {
                     continue;
@@ -316,7 +405,7 @@ impl ControlRuntime {
                 let Ok(reference) = AuthReference::new(&config.auth_reference) else {
                     continue;
                 };
-                if credentials.password(&reference).is_err() {
+                if !self.credentials.is_available(&reference).await {
                     continue;
                 }
                 scheduler.register_account_with_backoff(
@@ -327,6 +416,9 @@ impl ControlRuntime {
             }
         }
 
+        if self.vault.is_unlocked() {
+            self.vault.refresh().await?;
+        }
         let updated =
             PolicyRegistry::from_account_configs(&configs, &account_ids, self.global_retention)?;
         *self
@@ -506,6 +598,7 @@ mod tests {
     use crate::database::DatabaseConfig;
     use crate::server::LocalAuthenticator;
     use crate::upstream::scheduler::SchedulerConfig;
+    use crate::vault::VaultKdfParams;
 
     use super::*;
 
@@ -547,7 +640,7 @@ mod tests {
             PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
         ));
         Arc::new(ControlRuntime::new(ControlRuntimeConfig {
-            database,
+            database: Arc::clone(&database),
             store,
             auth,
             scheduler: Some(scheduler),
@@ -555,6 +648,9 @@ mod tests {
             local_user: "local".to_string(),
             global_retention: None,
             cached_only_serving_allowed: false,
+            credentials: Arc::new(crate::upstream::EnvironmentCredentialProvider),
+            vault: Arc::new(Vault::new(Arc::clone(&database))),
+            vault_username: None,
         }))
     }
 
@@ -736,5 +832,77 @@ mod tests {
         assert_eq!(config.name, "work");
         assert_eq!(config.connection_limit, 2);
         assert_eq!(config.lifecycle, AccountLifecycle::Active);
+    }
+
+    #[tokio::test]
+    async fn control_unlocks_and_locks_the_vault() {
+        let dir = TestDir::new();
+        let database =
+            Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
+                .await
+                .unwrap();
+        database.run_migrations().await.unwrap();
+        let database = Arc::new(database);
+        let vault =
+            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
+        vault.detect().await.unwrap();
+        vault
+            .initialize(&secrecy::SecretString::from("passphrase"))
+            .await
+            .unwrap();
+        let auth = Arc::new(EnvPasswordAuthenticator::new("local", "secret", Vec::new()).unwrap());
+        let store: Arc<dyn MessageStore> =
+            Arc::new(crate::storage::FilesystemMessageStore::open(dir.0.join("messages")).unwrap());
+        let runtime = Arc::new(ControlRuntime::new(ControlRuntimeConfig {
+            database: Arc::clone(&database),
+            store,
+            auth,
+            scheduler: None,
+            policies: Arc::new(RwLock::new(
+                PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
+            )),
+            local_user: "local".to_string(),
+            global_retention: None,
+            cached_only_serving_allowed: false,
+            credentials: Arc::new(crate::upstream::VaultCredentialProvider::new(Arc::clone(
+                &vault,
+            ))),
+            vault: Arc::clone(&vault),
+            vault_username: None,
+        }));
+
+        let status = runtime.handle(ControlRequest::Status).await;
+        assert!(status.ok);
+        let status = status.status.unwrap();
+        assert!(status.vault_configured);
+        assert!(status.vault_unlocked);
+
+        let wrong = runtime
+            .handle(ControlRequest::UnlockVault {
+                passphrase: "wrong".to_string(),
+            })
+            .await;
+        assert!(!wrong.ok);
+        let locked = runtime.handle(ControlRequest::LockVault).await;
+        assert!(locked.ok);
+        assert!(!locked.status.unwrap().vault_unlocked);
+        let denied = runtime.handle(ControlRequest::RefreshVault).await;
+        assert!(!denied.ok);
+
+        let unlocked = runtime
+            .handle(ControlRequest::UnlockVault {
+                passphrase: "passphrase".to_string(),
+            })
+            .await;
+        assert!(unlocked.ok, "{:?}", unlocked.error);
+        assert!(unlocked.status.unwrap().vault_unlocked);
+        assert!(!format!(
+            "{:?}",
+            ControlRequest::UnlockVault {
+                passphrase: "passphrase".to_string()
+            }
+        )
+        .contains("passphrase"));
+        database.close().await.unwrap();
     }
 }

@@ -58,13 +58,13 @@ goal status is `GOALS.md`.
 
 | Milestone | Goal | Status | Open decision IDs |
 |---|---|---|---|
-| 23 — Cached-Only Account Access | G117 | 🟡 Partial | D036, D037, D038, D043, D044 |
-| 24 — Credential Vault and Dynamic Authentication | G118 | ⬜ Not achieved | D030, D031, D041, D047 |
-| 24 — Credential Vault and Dynamic Authentication | G119 | ⬜ Not achieved | D032, D039, D040, D045, D046 |
-| 25 — Multi-User Vault Access | G120 | ⬜ Not achieved | D042 |
+| 23 — Cached-Only Account Access | G117 | ✅ Achieved | D036, D037, D038, D043, D044 |
+| 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
+| 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
+| 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
 
-All milestones before 23 are complete according to `GOALS.md` and
-`IMPLEMENTATION_PLAN.md` §16. Milestone 22 (G115, G116) is complete.
+All milestones 1–25 are complete according to `GOALS.md` and
+`IMPLEMENTATION_PLAN.md` §16.
 
 ## 5. Decided
 
@@ -92,7 +92,7 @@ All milestones before 23 are complete according to `GOALS.md` and
 | D020 | SMTP submission uses a persistent, account-scoped Outbox with retry and status tracking. | Offline composition must survive restarts; a submitted message is not automatically moved to Sent. | G93 |
 | D021 | The control socket uses mode `0600`, same-user peer credential checks, bounded requests, and a local-only path. | The control plane can add, disable, and purge accounts, so it must not be remotely reachable or usable by another local user. | G116; `DESIGN.md` §10.3 |
 | D022 | The control socket trusts the service account and root on the same host. | Host compromise is outside the local control-plane boundary; this is a documented residual risk, not a remote trust boundary. | G116; `DESIGN.md` §10.3 |
-| D023 | Credentials are supplied through environment variables in the current implementation; the encrypted vault is the planned replacement. | Environment injection works with current deployment and avoids plaintext database columns. | G82, G118 |
+| D023 | The encrypted vault is the primary credential store. Environment variables remain a compatibility fallback only when no vault is initialized. | Avoids plaintext database columns while preserving existing deployments. | G82, G118 |
 | D024 | Account UUIDs are preserved across TOML import and re-add; missing UUIDs are generated once. | Re-import must reattach data instead of creating a new account identity. | G115 |
 | D025 | Account lifecycle values are `active`, `pending_auth`, `disabled`, `cached_only`, and `error`. | The lifecycle must be explicit so synchronization, authentication, and serving can make separate decisions. | G115, G117 |
 | D026 | The project does not invent crate APIs; external APIs and feature flags are verified before use. | Prevents false assumptions about libraries and keeps the build reproducible. | `AGENTS.md` §3.4, §10 |
@@ -105,9 +105,9 @@ All milestones before 23 are complete according to `GOALS.md` and
 | ID | Settled part | Open part | Links |
 |---|---|---|---|
 | D029 | Account removal retains data as `cached_only`; purge is explicit; lifecycle and per-account opt-in columns exist. | Global serving permission, read-only enforcement, upstream isolation, cache-miss behavior, and reporting. | G117, Milestone 23 |
-| D030 | Envelope encryption is the intended vault shape: per-account data key wrapped by a passphrase-derived key; Argon2id and an AEAD are required. | Exact AEAD, KDF parameters, serialized format, key-version encoding, rotation procedure, and failure semantics. | G118, Milestone 24 |
-| D031 | The vault must support locked and unlocked server states, and the passphrase must be separate from the local IMAP password. | Unlock channel details, locked-mode command surface, retry/lockout policy, and operator UX. | G118, Milestone 24 |
-| D032 | Upstream authentication currently uses the IMAP `LOGIN` command with a password from the credential provider. | Capability-based SASL selection, OAuth, client certificates, and runtime authentication state. | G30, G119, Milestone 24 |
+| D030 | Envelope encryption is implemented with a per-account XChaCha20-Poly1305 data key wrapped by an Argon2id-derived key-encryption key. AAD binds account UUID, secret type, and key version. | Key-version rotation is implemented for passphrase changes; changing the AEAD or serialized format requires a migration. | G118, Milestone 24 |
+| D031 | The server supports locked and unlocked states. A locked server starts, serves cached data, and does not synchronize or authenticate upstream. The vault passphrase is separate from the local IMAP password. | Retry and lockout policy is not implemented; repeated failed unlocks are not rate-limited. | G118, Milestone 24 |
+| D032 | Upstream authentication selects the mechanism from the stored credential type: password uses `LOGIN`, OAuth uses `AUTHENTICATE XOAUTH2`, and client certificates use mutual TLS plus `AUTHENTICATE EXTERNAL`. | Capability-based `auto` selection remains D039. | G30, G119, Milestone 24 |
 | D033 | Local listener is loopback-only by default and TLS is optional. | Whether a future deployment profile should require local TLS by default, and how to warn on plaintext local access. | G84, G109 |
 | D034 | SMTP transport uses implicit TLS or STARTTLS by default; plaintext requires explicit opt-in. | At-rest protection for queued outgoing messages and whether Sent-mail movement should be automatic. | G93, Milestone 11 |
 | D035 | SQLite is the selected metadata database. | Whether PostgreSQL or MySQL support is ever required; current code recognizes URLs but does not implement them. | G20, G21 |
@@ -121,7 +121,8 @@ All milestones before 23 are complete according to `GOALS.md` and
 | D038 | Cached-only cache-miss response. | `NO [UNAVAILABLE]`; `NO [NOTCACHED]`; another extension response. | Keep the existing `NO [UNAVAILABLE]` behavior and document it. | G117, Milestone 23 |
 | D039 | Authentication mechanism negotiation. | `--auth-method auto` from CAPABILITY; explicit method only; keep LOGIN only. | Add `auto` with a safe preference order and explicit override; keep LOGIN fallback only when `LOGINDISABLED` is absent. | G119, Milestone 24 |
 | D040 | Security-mode negotiation. | Explicit `tls`/`starttls`/`plaintext`; add `auto`; infer from port. | Add `auto` as a convenience, but never downgrade TLS and never send credentials before TLS. | G119, Milestone 24 |
-| D041 | Vault unlock channels. | Terminal prompt; inherited file descriptor; protected secret file; all three. | Support all three, with no passphrase in argv or logs. | G118, Milestone 24 |
+| D041 | Vault unlock accepts a terminal prompt, inherited file descriptor, or read-only secret file. No passphrase is accepted in argv. | Docker and Kubernetes can mount read-only secret files. | G118, Milestone 24 |
+| D047 | Default Argon2id parameters are 19 MiB memory, 2 iterations, and 1 lane. | Matches the OWASP Argon2id baseline; operators may raise cost in a future configuration surface. | G118, Milestone 24 |
 | D042 | Multi-user vault key wrapping. | Per-user wrapped account keys; shared data key; group keys. | Per-user wrapping with explicit per-account authorization and revocation. | G120, Milestone 25 |
 | D043 | Cached-only data retention policy. | Existing retention only; separate cached-only retention; indefinite retention until purge. | Keep existing retention and storage limits visible; do not create an unbounded hidden store. | G117, Milestone 23 |
 
@@ -192,9 +193,8 @@ in locked mode and does not start upstream synchronization.
 | ID | Decision | Missing information or blocker | Who can unblock | Links |
 |---|---|---|---|---|
 | D044 | Whether cached-only serving is acceptable for a given deployment. | It is an operator privacy and data-retention policy, not only a technical choice. | Operator / deployment owner | G117, Milestone 23 |
-| D045 | OAuth provider matrix and flow. | The project has not named required providers, redirect constraints, or device-code support. | Operator | G119, Milestone 24 |
-| D046 | Client-certificate private-key storage. | Depends on target platforms, OS key-store availability, and whether keys may leave the host. | Operator / platform owner | G119, Milestone 24 |
-| D047 | Vault KDF cost parameters. | Requires a target hardware profile, latency budget, and security review. | Operator / security review | G118, Milestone 24 |
+| D045 | OAuth provider matrix and flow. | A provider-neutral device flow is implemented. The operator still selects endpoints, client ID, and scope; provider-specific defaults are not defined. | Operator | G119, Milestone 24 |
+| D046 | Client-certificate private-key storage. | Private keys are encrypted in the vault and loaded only into the TLS client. OS key-store integration is not implemented. | Operator / platform owner | G119, Milestone 24 |
 | D048 | Whether local TLS must become mandatory by default. | Depends on the threat model for local users and the supported deployment profiles. | Operator / security review | G84, G109, Milestone 13 |
 | D049 | Whether PostgreSQL or MySQL support is required. | No deployment requirement has been stated; the current target is a single-host SQLite service. | Operator | G20, G21 |
 
@@ -221,11 +221,10 @@ in locked mode and does not start upstream synchronization.
 
 1. Is cached-only serving required at all, and if so, should it be disabled by
    default? (D036, D044)
-2. Which OAuth providers and flow must G119 support? (D045)
+2. Which provider-specific OAuth defaults should be shipped? (D045)
 3. Which platforms and OS key stores must client-certificate authentication
    support? (D046)
-4. What hardware and latency budget should set the vault KDF parameters? (D047)
-5. Should local IMAP TLS become mandatory in any deployment profile? (D048)
+4. Should local IMAP TLS become mandatory in any deployment profile? (D048)
 6. Is PostgreSQL or MySQL support required? (D049)
 7. Should `--security auto` and `--auth-method auto` be added together, or
    should mechanism selection wait until explicit security modes are settled?

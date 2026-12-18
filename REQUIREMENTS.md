@@ -956,9 +956,11 @@ Requirements:
 12. Removing a local vault user removes that user's key wraps. Losing all key
     wraps makes the affected secrets unrecoverable and requires
     re-authentication.
-13. The initial implementation supports one local vault user. Multiple local
-    users with per-user key wrapping are required by G120 and must be the final
-    milestone.
+13. The vault supports multiple local users. Each user has a separate
+    key-encryption key, and each account data key is wrapped separately for
+    every authorized user. Per-account authorization can be granted and
+    revoked. A user who is not authorized for an account cannot read, replace,
+    or delete that account's secrets.
 14. Encrypting cached message content is out of scope. The vault protects
     credential material only.
 

@@ -5,8 +5,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use imapcacheproxy::cli::{
-    AccountCommand, CacheCommand, Command, ConfigCommand, HealthArgs, InternalCommand,
-    OutboxCommand, PolicyCommand, ServerCommand, SyncCommand,
+    AccountCommand, AuthCommand, AuthFilterArg, AuthMethodArg, AuthUserCommand, CacheCommand,
+    Command, ConfigCommand, HealthArgs, InternalCommand, OutboxCommand, PolicyCommand,
+    ServerCommand, SyncCommand,
 };
 use imapcacheproxy::config::{
     load_accounts_file, validate_policy_file, AccountConfig, AccountLifecycle, Config,
@@ -19,6 +20,7 @@ use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
+use imapcacheproxy::secrets::SecretInput;
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
 use imapcacheproxy::smtp::{start_outbox_worker, OutboxAccount};
@@ -29,14 +31,15 @@ use imapcacheproxy::storage::{
 use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
-    sync_configured_accounts_with_limiter, ConnectionLimiter, CredentialProvider,
-    EnvironmentCredentialProvider, ImapUpstream, TlsConnectorFactory, UpstreamConnectionConfig,
+    sync_configured_accounts_with_limiter, ConnectionLimiter, CredentialProvider, ImapUpstream,
+    TlsConnectorFactory, UpstreamConnectionConfig, VaultCredentialProvider,
     DEFAULT_CONNECTION_TIMEOUT,
 };
+use imapcacheproxy::vault::{AuthMethod, AuthState, SecretType, Vault};
 
 struct LazyContentSource {
     tls: TlsConnectorFactory,
-    credentials: EnvironmentCredentialProvider,
+    credentials: Arc<dyn CredentialProvider>,
 }
 
 #[async_trait::async_trait]
@@ -59,7 +62,7 @@ impl UpstreamContentSource for LazyContentSource {
             &config,
             &account.username,
             &account.auth,
-            &self.credentials,
+            self.credentials.as_ref(),
             &self.tls,
         )
         .await?;
@@ -90,6 +93,7 @@ impl Drop for SyncSchedulerRuntime {
 
 async fn start_sync_scheduler(
     service: Arc<MailboxService>,
+    credentials: Arc<dyn CredentialProvider>,
     polling_interval: Duration,
     full_reconciliation_interval: Duration,
 ) -> Result<Option<SyncSchedulerRuntime>> {
@@ -97,7 +101,6 @@ async fn start_sync_scheduler(
         .list_accounts()
         .await
         .context("failed to load accounts for synchronization")?;
-    let credentials = EnvironmentCredentialProvider;
     let scheduler = SyncScheduler::new(SchedulerConfig {
         polling_interval,
         full_reconciliation_interval,
@@ -105,7 +108,7 @@ async fn start_sync_scheduler(
     });
     let mut enabled = 0;
     for account in &accounts {
-        if credentials.password(&account.auth).is_ok() {
+        if credentials.is_available(&account.auth).await {
             scheduler.register_account_with_backoff(
                 account.id,
                 epoch_seconds(),
@@ -138,6 +141,7 @@ async fn start_sync_scheduler(
         scheduler,
         move |job| {
             let service = Arc::clone(&service);
+            let credentials = Arc::clone(&credentials);
             let tls = tls.clone();
             let limiter = Arc::clone(&limiter);
             async move {
@@ -149,7 +153,7 @@ async fn start_sync_scheduler(
                     .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
                 let outcomes = sync_configured_accounts_with_limiter(
                     service.as_ref(),
-                    &EnvironmentCredentialProvider,
+                    credentials.as_ref(),
                     &tls,
                     std::slice::from_ref(&account),
                     limiter.as_ref(),
@@ -673,6 +677,9 @@ async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
         control_request(&config, &ControlRequest::AddAccount { account: spec }).await?
     {
         ensure_control_ok(&response)?;
+        if matches!(args.auth, imapcacheproxy::cli::AuthModeArg::Now) {
+            start_account_auth_from_add(args).await?;
+        }
         if let Some(status) = &response.status {
             if args.output.json {
                 println!("{}", serde_json::to_value(status)?);
@@ -710,6 +717,12 @@ async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
     let row = stored
         .first()
         .ok_or_else(|| anyhow::anyhow!("account was not stored"))?;
+    if matches!(args.auth, imapcacheproxy::cli::AuthModeArg::Now) {
+        database.close().await?;
+        start_account_auth_from_add(args).await?;
+    } else {
+        database.close().await?;
+    }
     if args.output.json {
         println!(
             "{}",
@@ -725,8 +738,39 @@ async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
             row.local_name, row.uuid, row.lifecycle
         );
     }
-    database.close().await?;
     Ok(())
+}
+
+async fn start_account_auth_from_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
+    if args.secret_file.is_none()
+        && args.secret_fd.is_none()
+        && !args.secret_prompt
+        && !matches!(args.auth_method, AuthMethodArg::Kerberos)
+    {
+        log::warn!(
+            "account {} remains pending authentication: no secret source was provided",
+            args.name
+        );
+        return Ok(());
+    }
+    auth_start(&imapcacheproxy::cli::AuthStartArgs {
+        config: args.config.clone(),
+        name: args.name.clone(),
+        method: args.auth_method,
+        secret_file: args.secret_file.clone(),
+        secret_fd: args.secret_fd,
+        secret_prompt: args.secret_prompt,
+        certificate_file: args.certificate_file.clone(),
+        oauth_device_endpoint: args.oauth_device_endpoint.clone(),
+        oauth_token_endpoint: args.oauth_token_endpoint.clone(),
+        oauth_client_id: args.oauth_client_id.clone(),
+        oauth_scope: args.oauth_scope.clone(),
+        vault_passphrase_file: args.vault_passphrase_file.clone(),
+        vault_passphrase_fd: args.vault_passphrase_fd,
+        vault_passphrase_prompt: args.vault_passphrase_prompt,
+        output: args.output.clone(),
+    })
+    .await
 }
 
 async fn account_show(args: &imapcacheproxy::cli::AccountNameArgs) -> Result<()> {
@@ -1474,11 +1518,800 @@ async fn main() -> Result<()> {
         Some(Command::Cache { command }) => match command {
             CacheCommand::Stats(args) => cache_stats(&args).await,
         },
+        Some(Command::Auth { command }) => match command {
+            AuthCommand::Init(args) => auth_init(&args).await,
+            AuthCommand::Status(args) => auth_status(&args).await,
+            AuthCommand::Verify(args) => auth_verify(&args).await,
+            AuthCommand::List(args) => auth_list(&args).await,
+            AuthCommand::Start(args) => auth_start(&args).await,
+            AuthCommand::Unlock(args) => auth_unlock(&args).await,
+            AuthCommand::Lock(args) => auth_lock(&args).await,
+            AuthCommand::Revoke(args) => auth_revoke(&args).await,
+            AuthCommand::Import(args) => auth_import(&args).await,
+            AuthCommand::User(args) => auth_user(&args).await,
+        },
         Some(Command::Internal { command }) => match command {
             InternalCommand::Sync(args) => run_server(args.load()?, RunMode::InternalSync).await,
             InternalCommand::Rpc(args) => run_server(args.load()?, RunMode::InternalRpc).await,
         },
     }
+}
+
+fn auth_secret_input(
+    file: &Option<PathBuf>,
+    fd: Option<i32>,
+    prompt: bool,
+    kind: &str,
+) -> Result<SecretInput> {
+    let sources = usize::from(file.is_some()) + usize::from(fd.is_some()) + usize::from(prompt);
+    if sources != 1 {
+        anyhow::bail!("choose exactly one {kind} source");
+    }
+    Ok(if let Some(path) = file {
+        SecretInput::File(path.clone())
+    } else if let Some(fd) = fd {
+        SecretInput::FileDescriptor(fd)
+    } else {
+        SecretInput::Prompt
+    })
+}
+
+async fn auth_user(args: &imapcacheproxy::cli::AuthUserArgs) -> Result<()> {
+    match &args.command {
+        AuthUserCommand::Add(args) => auth_user_add(args).await,
+        AuthUserCommand::List(args) => auth_user_list(args).await,
+        AuthUserCommand::Remove(args) => auth_user_remove(args).await,
+        AuthUserCommand::Passwd(args) => auth_user_passwd(args).await,
+        AuthUserCommand::Grant(args) => auth_user_grant(args).await,
+        AuthUserCommand::Revoke(args) => auth_user_revoke(args).await,
+    }
+}
+
+async fn auth_user_add(args: &imapcacheproxy::cli::AuthUserAddArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    let input = auth_secret_input(
+        &args.new_passphrase_file,
+        args.new_passphrase_fd,
+        args.new_passphrase_prompt,
+        "new vault passphrase",
+    )?;
+    let passphrase = input.read_labeled("New vault passphrase")?;
+    vault.add_user(&args.name, &passphrase).await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"user": args.name, "state": "added"})
+        );
+    } else {
+        println!("vault user {} added", args.name);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_user_list(args: &imapcacheproxy::cli::AuthUserListArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_readonly_database(&config.database_path).await?);
+    let vault = Vault::new(Arc::clone(&database));
+    let users = vault.users().await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "users": users.iter().map(|user| serde_json::json!({
+                    "id": user.id,
+                    "username": user.username,
+                    "account_keys": user.account_keys,
+                })).collect::<Vec<_>>()
+            })
+        );
+    } else {
+        for user in users {
+            println!(
+                "{}\t{}\taccount_keys={}",
+                user.id, user.username, user.account_keys
+            );
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_user_remove(args: &imapcacheproxy::cli::AuthUserRemoveArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    vault.remove_user(&args.name).await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"user": args.name, "state": "removed"})
+        );
+    } else {
+        println!("vault user {} removed", args.name);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_user_grant(args: &imapcacheproxy::cli::AuthUserGrantArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    let input = auth_secret_input(
+        &args.user_passphrase_file,
+        args.user_passphrase_fd,
+        args.user_passphrase_prompt,
+        "target vault passphrase",
+    )?;
+    let passphrase = input.read_labeled("Target vault passphrase")?;
+    let account = database.account_config_by_name(&args.account).await?;
+    vault
+        .grant_account(&args.name, &account.uuid, &passphrase)
+        .await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "user": args.name,
+                "account": args.account,
+                "state": "granted",
+            })
+        );
+    } else {
+        println!("granted {} access to {}", args.name, args.account);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_user_revoke(args: &imapcacheproxy::cli::AuthUserRevokeArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    let account = database.account_config_by_name(&args.account).await?;
+    vault.revoke_account(&args.name, &account.uuid).await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "user": args.name,
+                "account": args.account,
+                "state": "revoked",
+            })
+        );
+    } else {
+        println!("revoked {} access to {}", args.name, args.account);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_user_passwd(args: &imapcacheproxy::cli::AuthUserPasswdArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let old_input = auth_secret_input(
+        &args.old_passphrase_file,
+        args.old_passphrase_fd,
+        args.old_passphrase_prompt,
+        "current vault passphrase",
+    )?;
+    let new_input = auth_secret_input(
+        &args.new_passphrase_file,
+        args.new_passphrase_fd,
+        args.new_passphrase_prompt,
+        "new vault passphrase",
+    )?;
+    let old_passphrase = old_input.read_labeled("Current vault passphrase")?;
+    let new_passphrase = new_input.read_labeled("New vault passphrase")?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = Vault::new(Arc::clone(&database));
+    vault
+        .change_user_passphrase(&args.name, &old_passphrase, &new_passphrase)
+        .await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"user": args.name, "state": "passphrase_changed"})
+        );
+    } else {
+        println!("passphrase changed for vault user {}", args.name);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_init(args: &imapcacheproxy::cli::AuthInitArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let input = auth_secret_input(
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+        "vault passphrase",
+    )?;
+    let passphrase = input.read_labeled("Vault passphrase")?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = Vault::new(Arc::clone(&database));
+    if vault.detect().await? {
+        anyhow::bail!("credential vault is already initialized");
+    }
+    vault.initialize_user(&args.username, &passphrase).await?;
+    let status = vault.status().await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "configured": status.configured,
+                "users": status.users,
+                "username": args.username.trim(),
+            })
+        );
+    } else {
+        println!(
+            "credential vault initialized for vault user {}",
+            args.username
+        );
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_status(args: &imapcacheproxy::cli::AuthStatusArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = Vault::new(Arc::clone(&database));
+    vault.detect().await?;
+    let status = vault.status().await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "configured": status.configured,
+                "unlocked": status.unlocked,
+                "users": status.users,
+                "credentials": status.credentials,
+            })
+        );
+    } else {
+        println!("configured={}", status.configured);
+        println!("unlocked={}", status.unlocked);
+        println!("users={}", status.users);
+        println!("credentials={}", status.credentials);
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_verify(args: &imapcacheproxy::cli::AuthVerifyArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let input = auth_secret_input(
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+        "vault passphrase",
+    )?;
+    let passphrase = input.read_labeled("Vault passphrase")?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = Vault::new(Arc::clone(&database));
+    if !vault.detect().await? {
+        anyhow::bail!("credential vault is not initialized; run `auth init`");
+    }
+    vault
+        .unlock_as(config.vault_username.as_deref(), &passphrase)
+        .await?;
+    let status = vault.status().await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"verified": true, "credentials": status.credentials})
+        );
+    } else {
+        println!("vault passphrase verified");
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn unlock_vault_cli(
+    database: &Arc<Database>,
+    username: Option<&str>,
+    file: &Option<PathBuf>,
+    fd: Option<i32>,
+    prompt: bool,
+) -> Result<Vault> {
+    let input = auth_secret_input(file, fd, prompt, "vault passphrase")?;
+    let passphrase = input.read_labeled("Vault passphrase")?;
+    let vault = Vault::new(Arc::clone(database));
+    if !vault.detect().await? {
+        anyhow::bail!("credential vault is not initialized; run `auth init`");
+    }
+    vault.unlock_as(username, &passphrase).await?;
+    Ok(vault)
+}
+
+async fn notify_vault_refresh(config: &Config) -> Result<()> {
+    if let Some(response) = control_request(config, &ControlRequest::RefreshVault).await? {
+        if !response.ok {
+            log::warn!(
+                "running server did not refresh the credential vault: {}",
+                response.error.unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn auth_method(value: AuthMethodArg) -> AuthMethod {
+    match value {
+        AuthMethodArg::Password => AuthMethod::Password,
+        AuthMethodArg::Oauth => AuthMethod::OAuth,
+        AuthMethodArg::ClientCertificate => AuthMethod::ClientCertificate,
+        AuthMethodArg::Kerberos => AuthMethod::Kerberos,
+    }
+}
+
+async fn auth_list(args: &imapcacheproxy::cli::AuthListArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
+    let records = database.list_account_auth().await?;
+    let records = records
+        .into_iter()
+        .filter(|record| match args.filter {
+            AuthFilterArg::All => true,
+            AuthFilterArg::Pending => {
+                record.state == "pending"
+                    || record.state == "failed"
+                    || record.state == "expired"
+                    || record.state == "locked"
+            }
+            AuthFilterArg::Completed => record.state == "authenticated",
+        })
+        .collect::<Vec<_>>();
+    if args.output.json {
+        println!("{}", serde_json::to_value(&records)?);
+    } else {
+        for record in records {
+            println!(
+                "{}\t{}\t{}\t{}\tsecret={}",
+                record.name, record.lifecycle, record.method, record.state, record.has_secret
+            );
+        }
+    }
+    database.close().await?;
+    Ok(())
+}
+
+async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let account = database.account_config_by_name(&args.name).await?;
+    let method = auth_method(args.method);
+    if method == AuthMethod::Kerberos {
+        database
+            .set_account_auth(&args.name, method, AuthState::Authenticated)
+            .await?;
+        database
+            .set_account_lifecycle(&args.name, AccountLifecycle::Active)
+            .await?;
+        database.close().await?;
+        notify_vault_refresh(&config).await?;
+        if args.output.json {
+            println!(
+                "{}",
+                serde_json::json!({"account": args.name, "method": "kerberos", "state": "authenticated"})
+            );
+        } else {
+            println!("account {} uses the Kerberos credential cache", args.name);
+        }
+        return Ok(());
+    }
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    let secret_type = match method {
+        AuthMethod::Password => SecretType::Password,
+        AuthMethod::OAuth => SecretType::OAuthRefreshToken,
+        AuthMethod::ClientCertificate => SecretType::ClientCertificatePrivateKey,
+        AuthMethod::Kerberos => {
+            anyhow::bail!("Kerberos authentication does not use vault secrets")
+        }
+    };
+    let secret = if method == AuthMethod::OAuth && args.oauth_device_endpoint.is_some() {
+        let device_endpoint = args
+            .oauth_device_endpoint
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--oauth-device-endpoint is required"))?;
+        let token_endpoint = args
+            .oauth_token_endpoint
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--oauth-token-endpoint is required"))?;
+        let client_id = args
+            .oauth_client_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--oauth-client-id is required"))?;
+        imapcacheproxy::oauth::run_device_flow(imapcacheproxy::oauth::DeviceFlowConfig {
+            device_authorization_endpoint: device_endpoint,
+            token_endpoint,
+            client_id,
+            scope: args.oauth_scope.clone(),
+        })
+        .await?
+    } else {
+        auth_secret_input(
+            &args.secret_file,
+            args.secret_fd,
+            args.secret_prompt,
+            "upstream secret",
+        )?
+        .read_labeled("Upstream secret")?
+    };
+    let oauth_metadata = if method == AuthMethod::OAuth {
+        let token_endpoint = args
+            .oauth_token_endpoint
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--oauth-token-endpoint is required"))?;
+        let client_id = args
+            .oauth_client_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--oauth-client-id is required"))?;
+        Some((token_endpoint, client_id, args.oauth_scope.clone()))
+    } else {
+        None
+    };
+    let certificate = if method == AuthMethod::ClientCertificate {
+        let certificate_path = args.certificate_file.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("--certificate-file is required for client certificates")
+        })?;
+        Some(SecretInput::File(certificate_path.clone()).read_labeled("Client certificate")?)
+    } else {
+        None
+    };
+
+    let keep = match secret_type {
+        SecretType::ClientCertificatePrivateKey => {
+            vec![
+                SecretType::ClientCertificatePrivateKey,
+                SecretType::ClientCertificate,
+            ]
+        }
+        SecretType::ClientCertificate => {
+            vec![
+                SecretType::ClientCertificate,
+                SecretType::ClientCertificatePrivateKey,
+            ]
+        }
+        SecretType::OAuthRefreshToken => vec![
+            SecretType::OAuthRefreshToken,
+            SecretType::OAuthTokenEndpoint,
+            SecretType::OAuthClientId,
+            SecretType::OAuthScope,
+        ],
+        other => vec![other],
+    };
+    for stale in [
+        SecretType::Password,
+        SecretType::OAuthRefreshToken,
+        SecretType::OAuthTokenEndpoint,
+        SecretType::OAuthClientId,
+        SecretType::OAuthScope,
+        SecretType::ClientCertificatePrivateKey,
+        SecretType::ClientCertificate,
+    ] {
+        if !keep.contains(&stale) {
+            vault.delete_secret(&account.uuid, stale).await?;
+        }
+    }
+
+    vault
+        .store_secret(&account.uuid, secret_type, &secret)
+        .await?;
+    if let Some(certificate) = certificate {
+        vault
+            .store_secret(&account.uuid, SecretType::ClientCertificate, &certificate)
+            .await?;
+    }
+    if let Some((token_endpoint, client_id, scope)) = oauth_metadata {
+        vault
+            .store_secret(
+                &account.uuid,
+                SecretType::OAuthTokenEndpoint,
+                &secrecy::SecretString::from(token_endpoint),
+            )
+            .await?;
+        vault
+            .store_secret(
+                &account.uuid,
+                SecretType::OAuthClientId,
+                &secrecy::SecretString::from(client_id),
+            )
+            .await?;
+        if let Some(scope) = scope {
+            vault
+                .store_secret(
+                    &account.uuid,
+                    SecretType::OAuthScope,
+                    &secrecy::SecretString::from(scope),
+                )
+                .await?;
+        } else {
+            vault
+                .delete_secret(&account.uuid, SecretType::OAuthScope)
+                .await?;
+        }
+    }
+    database
+        .set_account_auth(&args.name, method, AuthState::Authenticated)
+        .await?;
+    database
+        .set_account_lifecycle(&args.name, AccountLifecycle::Active)
+        .await?;
+    database.close().await?;
+    notify_vault_refresh(&config).await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "account": args.name,
+                "method": method.as_str(),
+                "state": "authenticated",
+            })
+        );
+    } else {
+        println!(
+            "account {} authentication stored ({})",
+            args.name,
+            method.as_str()
+        );
+    }
+    Ok(())
+}
+
+async fn auth_unlock(args: &imapcacheproxy::cli::AuthUnlockArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let passphrase = auth_secret_input(
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+        "vault passphrase",
+    )?
+    .read_labeled("Vault passphrase")?;
+    use secrecy::ExposeSecret;
+    let response = control_request(
+        &config,
+        &ControlRequest::UnlockVault {
+            passphrase: passphrase.expose_secret().to_string(),
+        },
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("no running server control socket was found"))?;
+    ensure_control_ok(&response)?;
+    if args.output.json {
+        println!("{}", serde_json::json!({"unlocked": true}));
+    } else {
+        println!("credential vault unlocked");
+    }
+    Ok(())
+}
+
+async fn auth_lock(args: &imapcacheproxy::cli::AuthLockArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let response = control_request(&config, &ControlRequest::LockVault)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no running server control socket was found"))?;
+    ensure_control_ok(&response)?;
+    if args.output.json {
+        println!("{}", serde_json::json!({"locked": true}));
+    } else {
+        println!("credential vault locked");
+    }
+    Ok(())
+}
+
+async fn auth_revoke(args: &imapcacheproxy::cli::AuthRevokeArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let secret_type: SecretType = args.secret_type.parse()?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let account = database.account_config_by_name(&args.name).await?;
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    vault.delete_secret(&account.uuid, secret_type).await?;
+    let method = match secret_type {
+        SecretType::OAuthRefreshToken
+        | SecretType::OAuthTokenEndpoint
+        | SecretType::OAuthClientId
+        | SecretType::OAuthScope => AuthMethod::OAuth,
+        SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
+            AuthMethod::ClientCertificate
+        }
+        SecretType::Password => AuthMethod::Password,
+    };
+    if secret_type == SecretType::OAuthRefreshToken {
+        for metadata in [
+            SecretType::OAuthTokenEndpoint,
+            SecretType::OAuthClientId,
+            SecretType::OAuthScope,
+        ] {
+            vault.delete_secret(&account.uuid, metadata).await?;
+        }
+    }
+    database
+        .set_account_auth(&args.name, method, AuthState::Pending)
+        .await?;
+    database.close().await?;
+    notify_vault_refresh(&config).await?;
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"account": args.name, "secret_type": secret_type.as_str(), "state": "pending"})
+        );
+    } else {
+        println!("revoked {} for account {}", secret_type.as_str(), args.name);
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct ImportedSecret {
+    account: String,
+    secret_type: String,
+    secret: String,
+    #[serde(default)]
+    oauth_token_endpoint: Option<String>,
+    #[serde(default)]
+    oauth_client_id: Option<String>,
+    #[serde(default)]
+    oauth_scope: Option<String>,
+}
+
+async fn auth_import(args: &imapcacheproxy::cli::AuthImportArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let contents = SecretInput::File(args.file.clone()).read()?;
+    use secrecy::ExposeSecret;
+    let entries: Vec<ImportedSecret> =
+        serde_json::from_str(contents.expose_secret()).context("invalid secret import file")?;
+    let database = Arc::new(open_writable_database(&config.database_path).await?);
+    let vault = unlock_vault_cli(
+        &database,
+        config.vault_username.as_deref(),
+        &args.vault_passphrase_file,
+        args.vault_passphrase_fd,
+        args.vault_passphrase_prompt,
+    )
+    .await?;
+    let mut imported = 0usize;
+    for entry in entries {
+        let account = database.account_config_by_name(&entry.account).await?;
+        let secret_type: SecretType = entry.secret_type.parse()?;
+        let oauth_metadata = if secret_type == SecretType::OAuthRefreshToken {
+            let token_endpoint = entry.oauth_token_endpoint.clone().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "OAuth import for {} requires oauth_token_endpoint",
+                    entry.account
+                )
+            })?;
+            let client_id = entry.oauth_client_id.clone().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "OAuth import for {} requires oauth_client_id",
+                    entry.account
+                )
+            })?;
+            Some((token_endpoint, client_id, entry.oauth_scope.clone()))
+        } else {
+            None
+        };
+        vault
+            .store_secret(
+                &account.uuid,
+                secret_type,
+                &secrecy::SecretString::from(entry.secret),
+            )
+            .await?;
+        let method = match secret_type {
+            SecretType::OAuthRefreshToken
+            | SecretType::OAuthTokenEndpoint
+            | SecretType::OAuthClientId
+            | SecretType::OAuthScope => AuthMethod::OAuth,
+            SecretType::ClientCertificatePrivateKey | SecretType::ClientCertificate => {
+                AuthMethod::ClientCertificate
+            }
+            SecretType::Password => AuthMethod::Password,
+        };
+        if let Some((token_endpoint, client_id, scope)) = oauth_metadata {
+            vault
+                .store_secret(
+                    &account.uuid,
+                    SecretType::OAuthTokenEndpoint,
+                    &secrecy::SecretString::from(token_endpoint),
+                )
+                .await?;
+            vault
+                .store_secret(
+                    &account.uuid,
+                    SecretType::OAuthClientId,
+                    &secrecy::SecretString::from(client_id),
+                )
+                .await?;
+            if let Some(scope) = scope {
+                vault
+                    .store_secret(
+                        &account.uuid,
+                        SecretType::OAuthScope,
+                        &secrecy::SecretString::from(scope),
+                    )
+                    .await?;
+            }
+        }
+        database
+            .set_account_auth(&entry.account, method, AuthState::Authenticated)
+            .await?;
+        imported += 1;
+    }
+    database.close().await?;
+    notify_vault_refresh(&config).await?;
+    if args.output.json {
+        println!("{}", serde_json::json!({"imported": imported}));
+    } else {
+        println!("imported {imported} secret(s)");
+    }
+    Ok(())
+}
+
+fn vault_passphrase_input(config: &Config) -> Result<Option<SecretInput>> {
+    let sources = usize::from(config.vault_passphrase_file.is_some())
+        + usize::from(config.vault_passphrase_fd.is_some())
+        + usize::from(config.vault_passphrase_prompt);
+    if sources > 1 {
+        anyhow::bail!("choose only one vault passphrase source");
+    }
+    Ok(if let Some(path) = &config.vault_passphrase_file {
+        Some(SecretInput::File(path.clone()))
+    } else if let Some(fd) = config.vault_passphrase_fd {
+        Some(SecretInput::FileDescriptor(fd))
+    } else if config.vault_passphrase_prompt {
+        Some(SecretInput::Prompt)
+    } else {
+        None
+    })
 }
 
 async fn run_server(config: Config, mode: RunMode) -> Result<()> {
@@ -1620,6 +2453,41 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     );
 
     let database = Arc::new(database);
+    let vault = Arc::new(Vault::new(Arc::clone(&database)));
+    let vault_configured = vault
+        .detect()
+        .await
+        .context("failed to inspect credential vault")?;
+    if vault_configured {
+        match vault_passphrase_input(&config)? {
+            Some(input) => match input.read_labeled("Vault passphrase") {
+                Ok(passphrase) => match vault
+                    .unlock_as(config.vault_username.as_deref(), &passphrase)
+                    .await
+                {
+                    Ok(()) => log::info!("credential vault unlocked"),
+                    Err(error) => log::warn!(
+                        "credential vault is locked; upstream synchronization and credentials are disabled: {error}"
+                    ),
+                },
+                Err(error) => log::warn!(
+                    "credential vault passphrase could not be read; running locked: {error}"
+                ),
+            },
+            None => log::warn!(
+                "credential vault is configured but locked; pass --vault-passphrase-file, --vault-passphrase-fd, or --vault-passphrase-prompt to unlock"
+            ),
+        }
+        if vault.is_unlocked() {
+            database.restore_account_auth_states().await?;
+        } else {
+            database.mark_all_account_auth_locked().await?;
+        }
+    } else {
+        log::info!("credential vault is not initialized; using environment credential references");
+    }
+    let credentials: Arc<dyn CredentialProvider> =
+        Arc::new(VaultCredentialProvider::new(Arc::clone(&vault)));
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
         .with_shared_policies(Arc::clone(&policies))
@@ -1628,7 +2496,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         Ok(tls) => {
             service = service.with_content_source(Arc::new(LazyContentSource {
                 tls,
-                credentials: EnvironmentCredentialProvider,
+                credentials: Arc::clone(&credentials),
             }));
         }
         Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
@@ -1692,7 +2560,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                     Some(start_outbox_worker(
                         Arc::clone(&service),
                         outbox_accounts,
-                        Arc::new(EnvironmentCredentialProvider),
+                        Arc::clone(&credentials),
                         tls,
                         Duration::from_secs(30),
                     ))
@@ -1800,6 +2668,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let backend = Arc::clone(&service);
     let sync_scheduler = start_sync_scheduler(
         Arc::clone(&service),
+        Arc::clone(&credentials),
         config.polling_interval,
         config.full_reconciliation_interval,
     )
@@ -1856,6 +2725,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 local_user: local_user.clone(),
                 global_retention: config.retention.content_retention,
                 cached_only_serving_allowed: config.cached_only_serving,
+                credentials: Arc::clone(&credentials),
+                vault: Arc::clone(&vault),
+                vault_username: config.vault_username.clone(),
             },
         ));
         let control_socket = control::default_socket_path(&config);

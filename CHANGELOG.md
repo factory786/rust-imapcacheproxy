@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Encrypted credential vault with Argon2id key derivation, per-account
+  XChaCha20-Poly1305 data keys, locked/unlocked server states, protected
+  file/descriptor/prompt unlock, and passphrase rotation without re-encrypting
+  secrets (G118; D030, D031, D041, D047, D052, D057).
+- Dynamic authentication CLI with `auth list`, `start`, `unlock`, `lock`,
+  `revoke`, and `import`; password, OAuth device flow, client-certificate, and
+  Kerberos methods; XOAUTH2 and mutual-TLS authentication; runtime notification
+  through the control socket (G119; D032, D039, D040, D045, D046, D054, D055,
+  D056).
+- Multi-user credential vault with per-user Argon2id keys, per-account wrapped
+  data keys, explicit grant/revoke, user removal, and per-user passphrase
+  rotation; `auth user add|list|remove|passwd|grant|revoke` and `--vault-user`
+  select the vault user (G120; D042).
+- OAuth refresh-token exchange with short-lived access-token caching, refresh
+  token rotation, endpoint validation, and cache invalidation on vault
+  lock/unlock/refresh (G119; D032, D045, D046).
+- Vault authorization checks prevent a user without an account key wrap from
+  reading, replacing, or deleting another user's account secrets (G120; D042).
 - Cached-only account serving with a default-off global permission, a
   per-account opt-in, read-only IMAP command enforcement, upstream isolation,
   and lifecycle/usage reporting (G117; D029, D036, D037, D038, D043).

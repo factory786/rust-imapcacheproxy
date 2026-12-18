@@ -7,6 +7,7 @@ use async_imap::imap_proto::{
     Address, BodyStructure, ContentEncoding, Envelope as ImapEnvelope, SectionPath,
 };
 use async_imap::types::{Fetch, Flag, NameAttribute};
+use async_imap::Authenticator;
 use async_imap::Session;
 use futures_util::TryStreamExt;
 use secrecy::{ExposeSecret, SecretString};
@@ -24,7 +25,7 @@ use crate::upstream::{
 };
 
 use super::connection::{connect, map_imap_error, ImapClient, UpstreamConnectionConfig};
-use super::credentials::CredentialProvider;
+use super::credentials::{CredentialProvider, UpstreamCredential};
 use super::tls::TlsConnectorFactory;
 
 /// Default maximum message size accepted from upstream.
@@ -57,9 +58,19 @@ impl ImapUpstream {
             ));
         }
 
-        let password = credentials.password(auth_reference)?;
-        let client = connect(config, tls).await?;
-        let session = login(client, username, &password, config.connection_timeout).await?;
+        let credential = credentials.credential(auth_reference).await?;
+        let client_tls = match &credential {
+            UpstreamCredential::ClientCertificate {
+                certificate,
+                private_key,
+            } => tls.with_client_certificate(
+                certificate.expose_secret().as_bytes(),
+                private_key.expose_secret().as_bytes(),
+            )?,
+            _ => tls.clone(),
+        };
+        let client = connect(config, &client_tls).await?;
+        let session = authenticate(client, username, credential, config.connection_timeout).await?;
         Ok(Self {
             session,
             max_message_size: DEFAULT_MAX_MESSAGE_SIZE_BYTES,
@@ -725,6 +736,67 @@ fn validate_mailbox_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+async fn authenticate(
+    client: ImapClient,
+    username: &str,
+    credential: UpstreamCredential,
+    connection_timeout: Duration,
+) -> Result<ImapSession> {
+    match credential {
+        UpstreamCredential::Password(password) => {
+            login(client, username, &password, connection_timeout).await
+        }
+        UpstreamCredential::OAuthAccessToken(token) => {
+            let authenticator = XOAuth2 {
+                username: username.to_string(),
+                token,
+            };
+            tokio::time::timeout(
+                connection_timeout,
+                client.authenticate("XOAUTH2", authenticator),
+            )
+            .await
+            .map_err(|_| Error::Network("upstream authentication timed out".to_string()))?
+            .map_err(|(error, _)| map_imap_error(error))
+        }
+        UpstreamCredential::ClientCertificate { .. } => tokio::time::timeout(
+            connection_timeout,
+            client.authenticate("EXTERNAL", EmptyAuthenticator),
+        )
+        .await
+        .map_err(|_| Error::Network("upstream authentication timed out".to_string()))?
+        .map_err(|(error, _)| map_imap_error(error)),
+    }
+}
+
+struct EmptyAuthenticator;
+
+impl Authenticator for EmptyAuthenticator {
+    type Response = Vec<u8>;
+
+    fn process(&mut self, _challenge: &[u8]) -> Self::Response {
+        Vec::new()
+    }
+}
+
+struct XOAuth2 {
+    username: String,
+    token: SecretString,
+}
+
+impl Authenticator for XOAuth2 {
+    type Response = Vec<u8>;
+
+    fn process(&mut self, _challenge: &[u8]) -> Self::Response {
+        format!(
+            "user={}\x01auth=Bearer {}\x01\x01",
+            self.username,
+            self.token.expose_secret()
+        )
+        .into_bytes()
+    }
+}
+
 async fn login(
     client: ImapClient,
     username: &str,
@@ -932,5 +1004,17 @@ mod tests {
         assert!(validate_mailbox_name("").is_err());
         assert!(validate_mailbox_name("bad\nname").is_err());
         assert!(validate_mailbox_name("bad\0name").is_err());
+    }
+
+    #[test]
+    fn xoauth2_response_contains_user_and_bearer_token() {
+        let mut auth = XOAuth2 {
+            username: "user@example.com".to_string(),
+            token: SecretString::from("access-token"),
+        };
+        assert_eq!(
+            auth.process(b""),
+            b"user=user@example.com\x01auth=Bearer access-token\x01\x01".to_vec()
+        );
     }
 }
