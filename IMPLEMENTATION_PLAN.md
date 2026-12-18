@@ -1516,7 +1516,24 @@ they are authorized for, with per-user key wrapping and passphrase rotation.
 
 **Dependencies:** G118, G119.
 
-**Status:** ✅ Complete. This was the final milestone.
+**Status:** ✅ Complete. This was the final required milestone.
+
+## Milestone 26 — Post-Release Hardening Backlog
+
+**Goals:** G121, G122.
+
+**Exit condition:** Failed vault unlocks are throttled and audited, and upstream
+authentication can be selected from server capabilities without downgrading
+TLS.
+
+**Scope:**
+- Vault unlock throttling, uniform failure responses, and audit events.
+- CAPABILITY-based `--auth-method auto` selection with explicit override.
+
+**Dependencies:** G118, G119.
+
+**Status:** ⬜ Not started. Post-release backlog; not required for Milestones
+1–25.
 
 ## 16.1 Milestone registry, goal ownership, and mapping
 
@@ -1587,9 +1604,11 @@ and revisit conditions are in `DECISIONS.md`.
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
 | 25 | Multi-user vault access | G120 | ✅ Complete | D042 |
+| 26 | Post-release hardening backlog | G121, G122 | ⬜ Not started | D030, D039, D041, D057 |
 
 Milestones 10–25 are complete. Milestone 25 implemented multi-user vault key
-wrapping as the final milestone.
+wrapping as the final required milestone. Milestone 26 is post-release
+hardening backlog.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.

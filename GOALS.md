@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, and multi-user vault goals G117–G120 achieved
+**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, and multi-user vault goals G117–G120 achieved. Milestone 26 is post-release hardening backlog (G121–G122).
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -75,8 +75,9 @@ _Last updated: 2026-12-15._
 | 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
-| 15.3 Account management and credential vault | 2 | 1 | 3 | 0 |
-| **Total** | **116** | **1** | **3** | **0** |
+| 15.3 Account management and credential vault | 6 | 0 | 0 | 0 |
+| 15.4 Post-release hardening backlog | 0 | 0 | 2 | 0 |
+| **Total** | **120** | **0** | **2** | **0** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3988,6 +3989,42 @@ limiting and cached-content encryption remain out of scope.
 
 **Commit:** `f41a080`.
 
+# 15.4 Post-release hardening goals (Milestone 26)
+
+These goals cover documented limitations of Milestones 24–25. They are not
+required for the Milestone 25 exit condition and are not part of the original
+G117–G120 request. They are recorded so the remaining security and
+compatibility work is explicit.
+
+## G121 — Throttle failed vault unlocks and record authentication audit events ⬜
+
+**Decision links:** D030, D041, D057.
+
+**Acceptance criteria:**
+- Repeated failed vault unlocks are delayed with bounded exponential backoff.
+- Throttling applies to CLI, runtime control-socket unlock, and server startup.
+- Unknown users and wrong passphrases produce indistinguishable responses.
+- Audit events record time, known username (if any), source, and outcome.
+- Audit events never include passphrases, keys, tokens, or secret contents.
+- A successful unlock clears the failure counter for that source.
+- Tests cover throttling, reset after success, concurrent attempts, and
+  non-disclosure.
+
+## G122 — Select upstream authentication from server capabilities ⬜
+
+**Decision links:** D039.
+
+**Acceptance criteria:**
+- `--auth-method auto` selects XOAUTH2 when the server advertises XOAUTH2 or
+  OAUTHBEARER and an OAuth refresh token is stored.
+- `auto` selects EXTERNAL when a client certificate is configured.
+- `auto` selects LOGIN only when the stored credential is a password and
+  `LOGINDISABLED` is absent.
+- Explicit methods override `auto`; TLS is never downgraded and credentials are
+  never sent before TLS.
+- Tests cover capability selection, `LOGINDISABLED`, explicit override, and
+  missing credentials.
+
 ---
 
 # 16. Completion criteria
@@ -4012,7 +4049,9 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 (G102) are achieved. Milestones 15–20 cover G94, G99–G102.
 
 The account management, cached-only access, credential vault, and
-authentication goals G115–G120 are achieved in Milestones 22–25.
+authentication goals G115–G120 are achieved in Milestones 22–25. Milestone 26
+(G121–G122) is post-release hardening backlog and is not required for the
+initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

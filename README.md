@@ -107,8 +107,8 @@ records decided, partially decided, undecided, blocked, and ruled-out options.
 Its §11 cross-reference maps each project document section to the decisions that
 constrain it.
 
-Milestones 10–25 are complete. The final milestones were governed by these
-decisions:
+Milestones 10–25 are complete. Milestone 26 is post-release hardening backlog
+(G121–G122). The final required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
 |---|---|---|
@@ -116,6 +116,7 @@ decisions:
 | 24 — Credential vault | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
 | 25 — Multi-user vault | G120 | D042 |
+| 26 — Post-release hardening (backlog) | G121, G122 | D030, D039, D041, D057 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
 transparent proxy, embedding an existing IMAP server, plaintext credential

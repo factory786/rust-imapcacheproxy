@@ -62,9 +62,10 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
+| 26 — Post-Release Hardening Backlog | G121, G122 | ⬜ Not started | D030, D039, D041, D057 |
 
-All milestones 1–25 are complete according to `GOALS.md` and
-`IMPLEMENTATION_PLAN.md` §16.
+All required milestones 1–25 are complete according to `GOALS.md` and
+`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release hardening backlog.
 
 ## 5. Decided
 
