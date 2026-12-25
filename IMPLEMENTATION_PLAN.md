@@ -1655,8 +1655,14 @@ implementation.
   optional RFC 6154 `SpecialUse`, populated from upstream `LIST` attributes and
   emitted by the local server before the name-based fallback. The fallback now
   normalizes `items`/`elements` and recognizes Exchange localized Sent names.
+- **Follow-up:** The local delimiter is fixed at `/`. Upstream delimiters are
+  translated to `/`; literal `/` and `%` in remote names are percent-encoded as
+  `%2F` and `%25` so names round-trip. `LIST` synthesizes missing ancestor
+  nodes and marks real parents with `\HasChildren`.
 - **Compatibility:** Existing mailbox attribute JSON without `special_use`
-  deserializes to `None`; no database migration is required.
+  deserializes to `None`; no database migration is required. Local mailbox names
+  are generated from remote names and delimiters, so no name migration is
+  stored. Clients should re-list after upgrading.
 
 ### 2026-12-15 — G125 — Dynamic authentication attention and notifications
 

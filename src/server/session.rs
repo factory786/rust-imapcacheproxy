@@ -16,8 +16,8 @@ use tokio::time::interval;
 
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    split_local_mailbox_name, AccountId, FlagUpdate, FlagUpdateMode, Flags, Message,
-    MessageSection, SearchFilter, SearchQuery,
+    AccountId, FlagUpdate, FlagUpdateMode, Flags, Message, MessageSection, SearchFilter,
+    SearchQuery,
 };
 use crate::storage::StoredContent;
 
@@ -481,27 +481,41 @@ impl Session {
             format!("{reference}{}", command.args[1])
         };
         let mailboxes = self.backend.list_mailboxes(self.accounts()).await?;
-        let account_roots = mailboxes
+        let real_names = mailboxes
             .iter()
-            .filter_map(|mailbox| split_local_mailbox_name(&mailbox.local_name).ok())
-            .map(|(account, _)| account.to_string())
+            .map(|mailbox| mailbox.local_name.as_str())
             .collect::<BTreeSet<_>>();
-        for account in account_roots {
-            if list_matches(&pattern, &account) {
+        let mut hierarchy_nodes = BTreeSet::new();
+        for name in &real_names {
+            let components = name.split('/').collect::<Vec<_>>();
+            for end in 1..components.len() {
+                hierarchy_nodes.insert(components[..end].join("/"));
+            }
+        }
+        for name in hierarchy_nodes {
+            if real_names.contains(name.as_str()) {
+                continue;
+            }
+            if list_matches(&pattern, &name) {
                 write_line(
                     writer,
                     &format!(
                         "* LIST (\\Noselect \\HasChildren) {} {}",
                         quote("/"),
-                        quote(&account)
+                        quote(&name)
                     ),
                 )
                 .await?;
             }
         }
-        for mailbox in mailboxes {
+        for mailbox in &mailboxes {
             if list_matches(&pattern, &mailbox.local_name) {
-                let attributes = format_mailbox_attributes(&mailbox);
+                let prefix = format!("{}/", mailbox.local_name);
+                let has_children = real_names
+                    .range(prefix.as_str()..)
+                    .next()
+                    .is_some_and(|name| name.starts_with(&prefix));
+                let attributes = format_mailbox_attributes(mailbox, has_children);
                 write_line(
                     writer,
                     &format!(
@@ -1777,7 +1791,7 @@ fn parse_append_args(args: &[String]) -> std::result::Result<(Flags, Option<i64>
     Ok((flags, internal_date))
 }
 
-fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
+fn format_mailbox_attributes(mailbox: &ScopedMailbox, has_children: bool) -> String {
     let mut attributes = Vec::new();
     if let Some(special_use) = mailbox
         .mailbox
@@ -1794,7 +1808,7 @@ fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
     if mailbox.mailbox.attributes.marked {
         attributes.push("\\Marked");
     }
-    if mailbox.mailbox.attributes.has_children {
+    if mailbox.mailbox.attributes.has_children || has_children {
         attributes.push("\\HasChildren");
     }
     if mailbox.mailbox.attributes.has_no_children {
@@ -1804,85 +1818,83 @@ fn format_mailbox_attributes(mailbox: &ScopedMailbox) -> String {
 }
 
 fn special_use_attribute(local_name: &str) -> Option<&'static str> {
-    let name = local_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(local_name)
-        .trim()
-        .to_lowercase();
-    let normalized = name
-        .split_whitespace()
-        .filter(|token| {
-            !matches!(
-                *token,
-                "item"
-                    | "items"
-                    | "element"
-                    | "elements"
-                    | "elemente"
-                    | "éléments"
-                    | "elementos"
-                    | "elementi"
-                    | "berichten"
-                    | "messages"
-                    | "mail"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    for candidate in [name.as_str(), normalized.as_str()] {
-        let special_use = match candidate {
-            "sent"
-            | "sent items"
-            | "sent mail"
-            | "sent messages"
-            | "sent objects"
-            | "sent elements"
-            | "gesendet"
-            | "gesendete"
-            | "envoyés"
-            | "envoyes"
-            | "éléments envoyés"
-            | "eléments envoyés"
-            | "éléments envoyes"
-            | "eléments envoyes"
-            | "elements envoyes"
-            | "enviados"
-            | "elementos enviados"
-            | "correo enviado"
-            | "posta inviata"
-            | "elementi inviati"
-            | "inviati"
-            | "verzonden"
-            | "verzonden items"
-            | "verzonden berichten"
-            | "verstuurd"
-            | "itens enviados"
-            | "отправленные"
-            | "отправленные элементы"
-            | "送信済み"
-            | "送信済みアイテム"
-            | "已发送"
-            | "已发送邮件"
-            | "已傳送"
-            | "寄件備份"
-            | "보낸편지함"
-            | "보낸 편지함"
-            | "보낸 항목" => "\\Sent",
-            "drafts" | "draft" | "entwürfe" | "entwurf" | "brouillons" | "borradores" | "bozze"
-            | "concepten" | "черновики" | "下書き" | "임시보관함" | "草稿" | "已草稿" => {
-                "\\Drafts"
-            }
-            "trash" | "deleted" | "deleted items" | "papierkorb" | "corbeille" | "papelera"
-            | "cestino" | "prullenbak" | "корзина" | "ゴミ箱" | "휴지통" | "已删除" => {
-                "\\Trash"
-            }
-            "junk" | "spam" | "junk e-mail" | "junk email" | "bulk" | "bulk mail"
-            | "unerwünscht" | "indésirables" | "correo no deseado" | "posta indesiderata"
-            | "ongewenst" | "спам" | "迷惑メール" | "스팸" => "\\Junk",
-            _ => continue,
-        };
-        return Some(special_use);
+    let components = local_name.split('/').collect::<Vec<_>>();
+    let skip = usize::from(components.len() > 1);
+    for component in components[skip..].iter().rev() {
+        let name = component.trim().to_lowercase();
+        let normalized = name
+            .split_whitespace()
+            .filter(|token| {
+                !matches!(
+                    *token,
+                    "item"
+                        | "items"
+                        | "element"
+                        | "elements"
+                        | "elemente"
+                        | "éléments"
+                        | "elementos"
+                        | "elementi"
+                        | "berichten"
+                        | "messages"
+                        | "mail"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for candidate in [name.as_str(), normalized.as_str()] {
+            let special_use = match candidate {
+                "sent"
+                | "sent items"
+                | "sent mail"
+                | "sent messages"
+                | "sent objects"
+                | "sent elements"
+                | "gesendet"
+                | "gesendete"
+                | "envoyés"
+                | "envoyes"
+                | "éléments envoyés"
+                | "eléments envoyés"
+                | "éléments envoyes"
+                | "eléments envoyes"
+                | "elements envoyes"
+                | "enviados"
+                | "elementos enviados"
+                | "correo enviado"
+                | "posta inviata"
+                | "elementi inviati"
+                | "inviati"
+                | "verzonden"
+                | "verzonden items"
+                | "verzonden berichten"
+                | "verstuurd"
+                | "itens enviados"
+                | "отправленные"
+                | "отправленные элементы"
+                | "送信済み"
+                | "送信済みアイテム"
+                | "已发送"
+                | "已发送邮件"
+                | "已傳送"
+                | "寄件備份"
+                | "보낸편지함"
+                | "보낸 편지함"
+                | "보낸 항목" => "\\Sent",
+                "drafts" | "draft" | "entwürfe" | "entwurf" | "brouillons" | "borradores"
+                | "bozze" | "concepten" | "черновики" | "下書き" | "임시보관함" | "草稿"
+                | "已草稿" => "\\Drafts",
+                "trash" | "deleted" | "deleted items" | "papierkorb" | "corbeille" | "papelera"
+                | "cestino" | "prullenbak" | "корзина" | "ゴミ箱" | "휴지통" | "已删除" => {
+                    "\\Trash"
+                }
+                "junk" | "spam" | "junk e-mail" | "junk email" | "bulk" | "bulk mail"
+                | "unerwünscht" | "indésirables" | "correo no deseado" | "posta indesiderata"
+                | "ongewenst" | "спам" | "迷惑メール" | "스팸" => "\\Junk",
+                _ => continue,
+            };
+            return Some(special_use);
+        }
     }
     None
 }
@@ -2363,6 +2375,8 @@ mod tests {
             special_use_attribute("work/Elementos enviados"),
             Some("\\Sent")
         );
+        assert_eq!(special_use_attribute("work/INBOX/Sent"), Some("\\Sent"));
+        assert_eq!(special_use_attribute("work/Sent/Items"), Some("\\Sent"));
         assert_eq!(special_use_attribute("work/DRAFTS"), Some("\\Drafts"));
         assert_eq!(special_use_attribute("work/Brouillons"), Some("\\Drafts"));
         assert_eq!(special_use_attribute("work/Trash"), Some("\\Trash"));

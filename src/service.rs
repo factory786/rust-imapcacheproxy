@@ -10,9 +10,9 @@ use crate::database::{
 };
 use crate::error::{Error, Result};
 use crate::mailbox::{
-    local_mailbox_name, split_local_mailbox_name, Account, AccountId, AccountStatus, Envelope,
-    FlagUpdate, FlagUpdateMode, Flags, Mailbox, MailboxId, Message, MessageId, MessageSection,
-    SearchQuery, SearchResult,
+    local_mailbox_name, local_mailbox_segment, remote_mailbox_name, split_local_mailbox_name,
+    Account, AccountId, AccountStatus, Envelope, FlagUpdate, FlagUpdateMode, Flags, Mailbox,
+    MailboxId, Message, MessageId, MessageSection, SearchQuery, SearchResult,
 };
 use crate::message_parse::parse_message_metadata;
 use crate::storage::{
@@ -478,7 +478,11 @@ impl MailboxService {
         for account_id in account_ids {
             let account = self.database.find_account(*account_id).await?;
             for mailbox in self.database.list_mailboxes(*account_id).await? {
-                let local_name = local_mailbox_name(&account.name, &mailbox.remote_name)?;
+                let local_name = local_mailbox_name(
+                    &account.name,
+                    &mailbox.remote_name,
+                    mailbox.delimiter.as_deref(),
+                )?;
                 result.push(ScopedMailbox {
                     mailbox,
                     local_name,
@@ -494,38 +498,73 @@ impl MailboxService {
         account_ids: &[AccountId],
         local_name: &str,
     ) -> Result<ScopedMailbox> {
-        if let Ok((account_name, remote_name)) = split_local_mailbox_name(local_name) {
+        if let Ok((account_name, local_segment)) = split_local_mailbox_name(local_name) {
             for account_id in account_ids {
                 let account = self.database.find_account(*account_id).await?;
                 if account.name != account_name {
                     continue;
                 }
-                if let Some(mailbox) = self
-                    .database
-                    .list_mailboxes(*account_id)
-                    .await?
+                let mailboxes = self.database.list_mailboxes(*account_id).await?;
+                if let Some(mailbox) = mailboxes.iter().find(|mailbox| {
+                    local_mailbox_name(
+                        &account.name,
+                        &mailbox.remote_name,
+                        mailbox.delimiter.as_deref(),
+                    )
+                    .is_ok_and(|candidate| candidate == local_name)
+                }) {
+                    return Ok(ScopedMailbox {
+                        mailbox: mailbox.clone(),
+                        local_name: local_mailbox_name(
+                            &account.name,
+                            &mailbox.remote_name,
+                            mailbox.delimiter.as_deref(),
+                        )?,
+                    });
+                }
+                if let Some(mailbox) = mailboxes
                     .into_iter()
-                    .find(|mailbox| mailbox.remote_name == remote_name)
+                    .find(|mailbox| mailbox.remote_name == local_segment)
                 {
                     return Ok(ScopedMailbox {
+                        local_name: local_mailbox_name(
+                            &account.name,
+                            &mailbox.remote_name,
+                            mailbox.delimiter.as_deref(),
+                        )?,
                         mailbox,
-                        local_name: local_name.to_string(),
                     });
                 }
             }
         }
         if account_ids.len() == 1 {
             let account_id = account_ids[0];
-            if let Some(mailbox) = self
-                .database
-                .list_mailboxes(account_id)
-                .await?
+            let account = self.database.find_account(account_id).await?;
+            let mailboxes = self.database.list_mailboxes(account_id).await?;
+            if let Some(mailbox) = mailboxes.iter().find(|mailbox| {
+                local_mailbox_segment(&mailbox.remote_name, mailbox.delimiter.as_deref())
+                    .is_ok_and(|candidate| candidate == local_name)
+            }) {
+                return Ok(ScopedMailbox {
+                    mailbox: mailbox.clone(),
+                    local_name: local_mailbox_name(
+                        &account.name,
+                        &mailbox.remote_name,
+                        mailbox.delimiter.as_deref(),
+                    )?,
+                });
+            }
+            if let Some(mailbox) = mailboxes
                 .into_iter()
                 .find(|mailbox| mailbox.remote_name == local_name)
             {
                 return Ok(ScopedMailbox {
+                    local_name: local_mailbox_name(
+                        &account.name,
+                        &mailbox.remote_name,
+                        mailbox.delimiter.as_deref(),
+                    )?,
                     mailbox,
-                    local_name: local_name.to_string(),
                 });
             }
         }
@@ -598,9 +637,10 @@ impl MailboxService {
         let scoped = self.resolve_mailbox(account_ids, local_name).await?;
         self.ensure_writable(scoped.mailbox.account).await?;
         let account = self.database.find_account(scoped.mailbox.account).await?;
+        let delimiter = scoped.mailbox.delimiter.as_deref();
         let remote_name = match split_local_mailbox_name(new_name) {
-            Ok((account_name, remote_name)) if account_name == account.name => {
-                remote_name.to_string()
+            Ok((account_name, local_segment)) if account_name == account.name => {
+                remote_mailbox_name(local_segment, delimiter)?
             }
             Ok(_) if account_ids.len() != 1 => {
                 return Err(Error::Unavailable(
@@ -608,7 +648,7 @@ impl MailboxService {
                         .to_string(),
                 ));
             }
-            _ if account_ids.len() == 1 => new_name.to_string(),
+            _ if account_ids.len() == 1 => remote_mailbox_name(new_name, delimiter)?,
             _ => {
                 return Err(Error::Unavailable(
                     "mailbox name must be account-scoped when multiple accounts are accessible"
@@ -642,7 +682,11 @@ impl MailboxService {
             }
         }
         Ok(ScopedMailbox {
-            local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+            local_name: local_mailbox_name(
+                &account.name,
+                &mailbox.remote_name,
+                mailbox.delimiter.as_deref(),
+            )?,
             mailbox,
         })
     }
@@ -813,7 +857,11 @@ impl MailboxService {
                     .create_local_mailbox(*account_id, remote_name)
                     .await?;
                 return Ok(ScopedMailbox {
-                    local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+                    local_name: local_mailbox_name(
+                        &account.name,
+                        &mailbox.remote_name,
+                        mailbox.delimiter.as_deref(),
+                    )?,
                     mailbox,
                 });
             }
@@ -827,7 +875,11 @@ impl MailboxService {
                 .create_local_mailbox(account_id, local_name)
                 .await?;
             return Ok(ScopedMailbox {
-                local_name: local_mailbox_name(&account.name, &mailbox.remote_name)?,
+                local_name: local_mailbox_name(
+                    &account.name,
+                    &mailbox.remote_name,
+                    mailbox.delimiter.as_deref(),
+                )?,
                 mailbox,
             });
         }

@@ -203,8 +203,13 @@ The front-facing adapter must:
 - Route mailbox operations to the account identified by the namespace prefix.
 - Strip the account prefix before calling the account-scoped mailbox backend.
 - Return account-scoped names in LIST, LSUB, STATUS, and related responses.
-- Return a synthetic `<account>` node with `\Noselect` and `\HasChildren` in
-  LIST so clients that discover hierarchy with `%` can render the account root.
+- Use `/` as the local hierarchy delimiter regardless of the upstream
+  delimiter. Translate an upstream `.` hierarchy to `/`; percent-encode literal
+  `/` and `%` in upstream names as `%2F` and `%25` when translation is needed.
+- Return synthetic ancestor nodes with `\Noselect` and `\HasChildren` in LIST,
+  including the `<account>` root, so clients that discover hierarchy with `%`
+  can render the account root and nested mailboxes. Mark real parents with
+  `\HasChildren` when they have descendants.
 - Reject attempts to access an account the authenticated client is not authorized to use.
 
 The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.

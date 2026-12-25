@@ -8,4 +8,7 @@ pub use model::{
     Mailbox, MailboxAttributes, MailboxId, Message, MessageId, MessageIdentity, MessageSection,
     MimePart, MimeStructure, SpecialUse, SyncState, SyncStatus, TlsConfig, TlsMode,
 };
-pub use namespace::{local_mailbox_name, split_local_mailbox_name, NAMESPACE_SEPARATOR};
+pub use namespace::{
+    local_mailbox_name, local_mailbox_segment, remote_mailbox_name, split_local_mailbox_name,
+    NAMESPACE_SEPARATOR,
+};
