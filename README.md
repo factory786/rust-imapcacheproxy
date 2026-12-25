@@ -26,8 +26,12 @@ are available; without credentials the listener runs in cache-only mode.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
 `DELETE`, and `RENAME` operate on local-only mailboxes, and `COPY` or `MOVE`
-into a local-only mailbox stays local. `SPECIAL-USE` marks recognized Sent,
-Drafts, Trash, and Junk mailboxes in LIST responses. Header sections are served
+into a local-only mailbox stays local. `LIST` exposes a non-selectable
+`<account>` hierarchy root followed by account-scoped mailboxes such as
+`<account>/INBOX`, so clients can discover each account as a folder tree.
+`SPECIAL-USE` marks Sent, Drafts, Trash, and Junk mailboxes in LIST responses,
+preferring upstream RFC 6154 attributes and falling back to common localized
+folder names such as Exchange's `Sent Items` or `Gesendete Elemente`. Header sections are served
 from cached metadata, and are synthesized from the stored envelope when raw
 headers are unavailable. APPEND to an upstream mailbox and deletion or renaming
 of an upstream mailbox remain unsupported and must be performed upstream.

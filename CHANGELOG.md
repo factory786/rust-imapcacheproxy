@@ -45,6 +45,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `LIST` now returns each account's non-selectable hierarchy root so clients
+  discover mailboxes as `<account>/INBOX`, `<account>/Sent`, and so on instead
+  of only seeing flat account-scoped names (G126).
+- Special-use attributes reported by upstream `LIST` are preserved and emitted
+  by the local server. Exchange folders such as `Gesendete Elemente` and
+  `Éléments envoyés` are now recognized as `\Sent` even when the upstream
+  server does not report an RFC 6154 attribute (G126).
+
+- Startup authentication instructions are emitted before the control socket
+  and local listener are announced, so automation observes them reliably
+  (G125 follow-up).
 - Only active accounts are registered with the synchronization scheduler at
   startup. Disabled, pending-authentication, and cached-only accounts no longer
   contact their upstream server.

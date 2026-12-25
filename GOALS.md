@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, and dynamic authentication attention goals G117–G120, G122–G125 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, and account namespace/Exchange special-use fixes G117–G120, G122–G126 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -3195,6 +3195,11 @@ real-client test.
 
 **Commit:** `b24be16`.
 
+**Update (G126):** Upstream RFC 6154 special-use attributes are now stored on
+the mailbox and take precedence over name recognition. The name fallback also
+recognizes Exchange localized Sent folders such as `Gesendete Elemente` and
+`Éléments envoyés`.
+
 Milestone 21 completion commits: G107 `b24be16`, G108 merged before G109,
 G109 merged before G110, G110 `5216f1e`, G111 `d3b7ed8`, G112 `88f3808`,
 G113 `6292203`, G114 already complete.
@@ -4302,6 +4307,53 @@ shared operator backend is covered by existing GUI tests. Desktop notification
 delivery depends on a freedesktop notification daemon in the operator session.
 
 **Commit:** `ea57399`.
+
+---
+
+## G126 — Fix account namespace roots and Exchange special-use ✅
+
+**Decision links:** D007, D024.
+
+**Acceptance criteria:**
+- `LIST "" "%"` returns one non-selectable `<account>` root per account with
+  `\Noselect` and `\HasChildren`.
+- `LIST "" "*"` returns the account root and account-scoped mailbox children.
+- Upstream RFC 6154 special-use attributes are persisted with mailbox state and
+  emitted by local `LIST`.
+- Localized Sent names, including Exchange's `Gesendete Elemente` and
+  `Éléments envoyés`, receive `\Sent` when upstream omits the attribute.
+- Existing mailbox attribute JSON remains readable without a migration.
+- Regression tests cover `%` roots, localized Sent fallback, and upstream
+  special-use parsing.
+
+**Implementation evidence (2026-12-15):**
+- `src/server/session.rs::list` derives unique account prefixes from
+  `ScopedMailbox.local_name` and emits a synthetic root before children.
+- `MailboxAttributes` in `src/mailbox/model.rs` stores
+  `special_use: Option<SpecialUse>`.
+- `src/upstream/client.rs::list_mailboxes` maps `NameAttribute::{All, Archive,
+  Drafts, Flagged, Junk, Sent, Trash}` into `SpecialUse`.
+- `format_mailbox_attributes` prefers the stored upstream special-use value and
+  falls back to a normalized localized-name match.
+- Mailbox attributes are serialized as JSON with `#[serde(default)]`; old rows
+  deserialize with `special_use = None`.
+
+**Tests added/modified:**
+- `server::session::tests::list_patterns_support_star_and_percent`
+- `server::session::tests::special_use_names_are_case_insensitive_and_localized`
+- `upstream::client::tests::list_mailboxes_preserves_special_use_attributes`
+- `tests/imap_integration.rs::list_exposes_account_root_and_exchange_special_use`
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 333 library tests, 3 control-plane tests, 1 GUI test, 4
+codec smoke tests, 22 IMAP integration tests, 3 RPC adapter tests, and 3
+synchronization adapter tests passing (369 passed total). The real-client test
+remains ignored by design.
+
+**Known limitation:** A client that displays only full mailbox names rather
+than a hierarchy tree will still show `<account>/<mailbox>` as a flat name. The
+server now supplies the standard account root for hierarchy-aware clients.
 
 ---
 

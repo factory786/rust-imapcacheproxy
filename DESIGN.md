@@ -203,6 +203,8 @@ The front-facing adapter must:
 - Route mailbox operations to the account identified by the namespace prefix.
 - Strip the account prefix before calling the account-scoped mailbox backend.
 - Return account-scoped names in LIST, LSUB, STATUS, and related responses.
+- Return a synthetic `<account>` node with `\Noselect` and `\HasChildren` in
+  LIST so clients that discover hierarchy with `%` can render the account root.
 - Reject attempts to access an account the authenticated client is not authorized to use.
 
 The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.
@@ -1149,9 +1151,13 @@ Upstream capabilities must not automatically be forwarded to local clients.
 For example, if the upstream server supports QRESYNC but the local server does not, the local server must not advertise QRESYNC merely because upstream supports it.
 
 The server advertises `SPECIAL-USE` and returns `\Sent`, `\Drafts`, `\Trash`,
-and `\Junk` for recognized mailbox names. Special-use recognition is a
-presentation concern; it does not change mailbox identity or synchronization
-state.
+and `\Junk` for recognized mailboxes. The mailbox record stores the upstream
+RFC 6154 designation when the server reports it; this takes precedence over
+name-based recognition. When the upstream omits the attribute, the local
+server recognizes common localized names, including Exchange variants such as
+`Sent Items`, `Gesendete Elemente`, `Éléments envoyés`, and
+`Elementos enviados`. Special-use recognition is a presentation concern; it
+does not change mailbox identity or synchronization state.
 
 Local-only mailboxes are a client-compatibility mechanism. APPEND, DELETE,
 RENAME, and local COPY/MOVE operate on them without an upstream identity. When
