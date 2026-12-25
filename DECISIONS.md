@@ -313,6 +313,8 @@ plan, and process documents.
 | §11.1.5 CLI architecture | D019, D055 |
 | §12 architectural decisions | D001–D072 |
 
+| D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
+
 ### 11.3 GOALS.md
 
 | Goal area | Decision IDs |
@@ -345,6 +347,9 @@ plan, and process documents.
 | G127 runtime authentication and client compatibility | D007, D024, D068, D070 |
 | G128 mailbox visibility and prompt presentation | D071 |
 | G129 per-mailbox synchronization isolation | D072 |
+| G130 notification and sync diagnostics | D068, D072 |
+| G131 mailbox network reconnection | D072 |
+| G132 manual sync and scheduler visibility | D073 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -366,7 +371,7 @@ plan, and process documents.
 | Milestone 27 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 | Milestone 28 dynamic authentication attention | D068 |
 | Milestone 29 runtime authentication and client compatibility | D007, D024, D068, D070 |
-| Milestone 30 mailbox visibility and prompt presentation | D071 |
+| Milestone 30 mailbox visibility, reconnection, and runtime diagnostics | D068, D071, D072, D073 |
 
 ### 11.5 Process and overview documents
 

@@ -908,6 +908,13 @@ Account removal retains data. `account purge` is the only operation that deletes
 an account's mailboxes, messages, content, and wrapped keys, and it requires
 explicit confirmation.
 
+`server status` reports whether the synchronization scheduler is running, the
+number of registered accounts, and queued and active jobs. `sync status` includes
+the per-account credential and scheduler state when the server is running.
+`sync run [--account NAME]` queues an immediate manual synchronization and
+reports whether the job was queued or was already running. A missing scheduler
+or missing credential is reported instead of silently producing an idle server.
+
 ---
 
 **Decision references:** D007, D008, D009, D010, D021, D022, D025.
