@@ -4468,7 +4468,7 @@ exposed.
   passed with 342 library tests, 26 IMAP integration tests, and all other
   configured test targets passing.
 
-**Commit:** pending.
+**Commit:** `3e841e4`; merge commit `b849e5b`.
 
 # 16. Completion criteria
 
