@@ -1627,16 +1627,40 @@ and revisit conditions are in `DECISIONS.md`.
 | 25 | Multi-user vault access | G120 | ✅ Complete, superseded by G124 | D042 |
 | 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
+| 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 
-Milestones 10–25 are complete, but Milestone 24's encrypted vault and
-Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces them
-with runtime-only upstream credentials and one local IMAP login. Milestone 26 is
-post-release work: G122 and G123 are complete, and G121 is obsolete.
+Milestones 10–25, 27, and 28 are complete, but Milestone 24's encrypted vault
+and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
+them with runtime-only upstream credentials and one local IMAP login. Milestone
+26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
+Milestone 28 adds per-account dynamic authentication attention and the generic
+desktop notification layer.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+
+### 2026-12-15 — G125 — Dynamic authentication attention and notifications
+
+- **Operator request:** Add dynamic authentication prompting when credentials
+  are rejected, and a general desktop notification layer separate from
+  authentication. Startup must continue to print instructions only.
+- **Outcome:** Added `src/notifications.rs` with a generic notice contract and
+  a best-effort freedesktop D-Bus backend using `notify-rust`, with logging
+  fallback. Added `src/auth_attention.rs` with per-account `auth_prompt`
+  policies (`ask`, `notify`, `silent`), display detection, a ten-minute
+  cooldown, notification fallback, and a non-blocking native prompt launcher.
+- **Authentication behavior:** An upstream authentication failure now marks the
+  account failed, unregisters its scheduler entry, and emits one prompt or
+  notification according to the account policy. Supplying a credential through
+  the existing control plane reloads and re-registers the account. Startup
+  still prints `auth start` directions without opening a GUI.
+- **CLI:** `account add --auth-prompt <ask|notify|silent>`,
+  `account auth-prompt <name> --mode <mode>`, and `auth prompt <name>`.
+- **Security:** Prompt subprocess arguments contain no secrets. Inherited
+  `IMAPCACHEPROXY_PASSWORD_*` variables are removed from the prompt child.
+  Notifications never contain credentials.
 
 ### 2026-12-15 — G124 — Single-user prompt authentication
 

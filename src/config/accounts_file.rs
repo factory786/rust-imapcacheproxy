@@ -42,6 +42,8 @@ pub(super) struct AccountEntry {
     backoff_seconds: u64,
     #[serde(default)]
     cached_only_serving: bool,
+    #[serde(default = "default_auth_prompt")]
+    auth_prompt: String,
     #[serde(default)]
     sync_policy: SyncPolicyEntry,
     #[serde(default)]
@@ -133,6 +135,10 @@ fn default_backoff_seconds() -> u64 {
     30
 }
 
+fn default_auth_prompt() -> String {
+    "ask".to_string()
+}
+
 /// Load upstream accounts from a TOML file.
 pub fn load_accounts_file(path: &Path) -> Result<Vec<AccountConfig>> {
     let contents = std::fs::read_to_string(path).map_err(|error| {
@@ -173,6 +179,7 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
         connection_limit: entry.connection_limit,
         backoff: Duration::from_secs(entry.backoff_seconds),
         cached_only_serving: entry.cached_only_serving,
+        auth_prompt: entry.auth_prompt.parse()?,
         sync_policy: SyncPolicyConfig {
             download_recent_days: entry.sync_policy.download_recent_days,
             download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),

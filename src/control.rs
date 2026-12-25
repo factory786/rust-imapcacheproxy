@@ -49,6 +49,8 @@ pub struct AccountSpec {
     pub lifecycle: String,
     #[serde(default)]
     pub cached_only_serving: bool,
+    #[serde(default = "default_auth_prompt")]
+    pub auth_prompt: String,
 }
 
 fn default_port() -> u16 {
@@ -71,6 +73,10 @@ fn default_lifecycle() -> String {
     "active".to_string()
 }
 
+fn default_auth_prompt() -> String {
+    "ask".to_string()
+}
+
 impl AccountSpec {
     pub fn into_config(self) -> Result<AccountConfig> {
         Ok(AccountConfig {
@@ -89,6 +95,7 @@ impl AccountSpec {
             connection_limit: self.connection_limit,
             backoff: Duration::from_secs(self.backoff_seconds),
             cached_only_serving: self.cached_only_serving,
+            auth_prompt: self.auth_prompt.parse()?,
             sync_policy: SyncPolicyConfig::default(),
             local_move_policy: Default::default(),
             retention: Default::default(),
@@ -126,6 +133,10 @@ pub enum ControlRequest {
         name: String,
         enabled: bool,
     },
+    SetAuthPrompt {
+        name: String,
+        mode: String,
+    },
     PurgeAccount {
         name: String,
     },
@@ -156,6 +167,7 @@ impl std::fmt::Debug for ControlRequest {
             Self::AddAccount { .. } => "AddAccount",
             Self::SetLifecycle { .. } => "SetLifecycle",
             Self::SetCachedOnlyServing { .. } => "SetCachedOnlyServing",
+            Self::SetAuthPrompt { .. } => "SetAuthPrompt",
             Self::PurgeAccount { .. } => "PurgeAccount",
             Self::SetCredential { .. } => "SetCredential(<redacted>)",
             Self::ClearCredential { .. } => "ClearCredential",
@@ -286,6 +298,10 @@ impl ControlRuntime {
                 self.database
                     .set_cached_only_serving(&name, enabled)
                     .await?;
+                self.reload().await
+            }
+            ControlRequest::SetAuthPrompt { name, mode } => {
+                self.database.set_auth_prompt(&name, mode.parse()?).await?;
                 self.reload().await
             }
             ControlRequest::SetCredential {
@@ -711,6 +727,7 @@ mod tests {
             backoff_seconds: 30,
             lifecycle: "active".to_string(),
             cached_only_serving: false,
+            auth_prompt: "ask".to_string(),
         }
     }
 
@@ -857,11 +874,9 @@ mod tests {
     async fn control_sets_and_clears_runtime_credentials() {
         let dir = TestDir::new();
         let runtime = runtime(&dir).await;
-        let response = runtime
-            .handle(ControlRequest::AddAccount {
-                account: spec("work"),
-            })
-            .await;
+        let mut account = spec("work");
+        account.auth_reference = "runtime-credentials".to_string();
+        let response = runtime.handle(ControlRequest::AddAccount { account }).await;
         assert!(response.ok, "{:?}", response.error);
         assert!(!response.status.unwrap().accounts[0].credential_available);
 
@@ -932,6 +947,7 @@ mod tests {
             backoff_seconds: 10,
             lifecycle: "active".to_string(),
             cached_only_serving: false,
+            auth_prompt: "ask".to_string(),
         };
         let config = spec.into_config().unwrap();
         assert_eq!(config.name, "work");

@@ -188,6 +188,49 @@ descriptor. The environment variable
 `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` remains a non-interactive
 fallback. Runtime credentials disappear when the server exits.
 
+### Dynamic authentication attention
+
+Startup never opens a credential window. It prints the `auth start` command and
+keeps serving cached data. After the server is running, an upstream
+authentication rejection triggers the account's prompt policy:
+
+```sh
+cargo run -- account add work \
+  --host imap.example.com \
+  --username alice@example.com \
+  --auth later \
+  --auth-prompt ask
+
+# Change the policy later.
+cargo run -- account auth-prompt work --mode ask
+cargo run -- account auth-prompt work --mode notify
+cargo run -- account auth-prompt work --mode silent
+```
+
+The policies are:
+
+| Policy | Behavior |
+|---|---|
+| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. |
+| `notify` | Never open the window; send a desktop notification. |
+| `silent` | Log the required `auth start` command only. |
+
+Desktop notifications use the freedesktop D-Bus notification service through
+`notify-rust`. They are best effort: if no session bus or notification daemon is
+available, the server logs the same message and the exact command. Notifications
+never contain credentials.
+
+The server emits at most one notification or prompt per account during a
+ten-minute window. An authentication failure also pauses that account's
+synchronization schedule until a credential is supplied with `auth start` or
+the GUI. A manual native prompt can be opened at any time:
+
+```sh
+cargo run -- auth prompt work
+```
+
+The one-shot prompt is a native eframe window and requires a graphical session.
+
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:
 

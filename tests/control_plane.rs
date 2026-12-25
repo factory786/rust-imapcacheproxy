@@ -113,6 +113,82 @@ fn startup_reports_auth_command_without_prompting() {
 }
 
 #[test]
+fn account_auth_prompt_policy_is_configurable() {
+    let dir = TestDir::new("auth-prompt-policy");
+    let database = dir.0.join("metadata.db");
+    let storage = dir.0.join("messages");
+    let socket = dir.0.join("control.sock");
+    let database_arg = database.to_string_lossy().to_string();
+    let storage_arg = storage.to_string_lossy().to_string();
+    let socket_arg = socket.to_string_lossy().to_string();
+
+    let added = run(&[
+        "account",
+        "add",
+        "office",
+        "--host",
+        "imap.example.com",
+        "--username",
+        "alice@example.com",
+        "--auth-prompt",
+        "notify",
+        "--database-path",
+        &database_arg,
+        "--storage-path",
+        &storage_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    assert!(added.status.success(), "{added:?}");
+
+    let shown = run(&[
+        "account",
+        "show",
+        "office",
+        "--json",
+        "--database-path",
+        &database_arg,
+        "--storage-path",
+        &storage_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    assert!(shown.status.success(), "{shown:?}");
+    let json = String::from_utf8_lossy(&shown.stdout);
+    assert!(json.contains("\"auth_prompt\":\"notify\""), "{json}");
+
+    let updated = run(&[
+        "account",
+        "auth-prompt",
+        "office",
+        "--mode",
+        "silent",
+        "--database-path",
+        &database_arg,
+        "--storage-path",
+        &storage_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    assert!(updated.status.success(), "{updated:?}");
+
+    let shown = run(&[
+        "account",
+        "show",
+        "office",
+        "--json",
+        "--database-path",
+        &database_arg,
+        "--storage-path",
+        &storage_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    let json = String::from_utf8_lossy(&shown.stdout);
+    assert!(json.contains("\"auth_prompt\":\"silent\""), "{json}");
+}
+
+#[test]
 fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     let dir = TestDir::new("runtime");
     let database = dir.0.join("metadata.db");

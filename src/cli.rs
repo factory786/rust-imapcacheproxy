@@ -216,6 +216,9 @@ pub struct AccountAddArgs {
     /// Authenticate through a running server or defer until `auth start`.
     #[arg(long, value_enum, default_value_t = AuthModeArg::Later)]
     pub auth: AuthModeArg,
+    /// Proactive authentication prompt policy.
+    #[arg(long, value_enum, default_value_t = AuthPromptModeArg::Ask)]
+    pub auth_prompt: AuthPromptModeArg,
     /// Authentication method used when `--auth now` is given.
     #[arg(long, value_enum, default_value_t = AuthMethodArg::Password)]
     pub auth_method: AuthMethodArg,
@@ -269,6 +272,25 @@ pub enum AuthCommand {
     Revoke(AuthRevokeArgs),
     /// Open the authentication GUI.
     Gui(GuiArgs),
+    /// Open a one-shot native authentication prompt.
+    Prompt(AuthPromptArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuthPromptModeArg {
+    Ask,
+    Notify,
+    Silent,
+}
+
+impl AuthPromptModeArg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Notify => "notify",
+            Self::Silent => "silent",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -285,6 +307,14 @@ pub enum AuthFilterArg {
     All,
     Pending,
     Completed,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AuthPromptArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -362,6 +392,19 @@ pub struct AccountCachedOnlyArgs {
     /// Enable or disable cached-only serving for this account.
     #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
     pub enabled: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AccountAuthPromptArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
+    /// Prompt when authentication is required.
+    #[arg(long, value_enum)]
+    pub mode: AuthPromptModeArg,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -567,6 +610,8 @@ pub enum AccountCommand {
     Remove(AccountNameArgs),
     /// Set the cached-only serving opt-in for an account.
     CachedOnly(AccountCachedOnlyArgs),
+    /// Set the proactive authentication prompt policy.
+    AuthPrompt(AccountAuthPromptArgs),
     /// Permanently delete an account and its cache.
     Purge(AccountPurgeArgs),
     /// Import account metadata from TOML.

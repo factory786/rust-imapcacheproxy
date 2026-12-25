@@ -85,6 +85,41 @@ impl AccountLifecycle {
     }
 }
 
+/// Whether the server may proactively ask for an account credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthPromptMode {
+    /// Open the GUI prompt when possible, otherwise notify or log.
+    #[default]
+    Ask,
+    /// Never open the GUI prompt; notify or log instead.
+    Notify,
+    /// Do not prompt or notify; log only.
+    Silent,
+}
+
+impl AuthPromptMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Notify => "notify",
+            Self::Silent => "silent",
+        }
+    }
+}
+
+impl std::str::FromStr for AuthPromptMode {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "ask" => Ok(Self::Ask),
+            "notify" => Ok(Self::Notify),
+            "silent" => Ok(Self::Silent),
+            other => Err(Error::Config(format!("unknown auth prompt mode {other}"))),
+        }
+    }
+}
+
 impl std::str::FromStr for AccountLifecycle {
     type Err = Error;
 
@@ -275,6 +310,8 @@ pub struct AccountConfig {
     pub backoff: Duration,
     /// Whether a cached-only account may be served.
     pub cached_only_serving: bool,
+    /// Whether the server may proactively prompt for this account credential.
+    pub auth_prompt: AuthPromptMode,
     pub sync_policy: SyncPolicyConfig,
     /// Policy for moving messages to a local-only mailbox.
     pub local_move_policy: LocalDestinationMovePolicy,
@@ -296,6 +333,7 @@ impl Default for AccountConfig {
             connection_limit: 1,
             backoff: Duration::from_secs(30),
             cached_only_serving: false,
+            auth_prompt: AuthPromptMode::default(),
             sync_policy: SyncPolicyConfig::default(),
             local_move_policy: LocalDestinationMovePolicy::default(),
             retention: AccountRetentionConfig::default(),

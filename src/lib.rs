@@ -6,6 +6,7 @@
 //! backend interface, and atomic filesystem message storage.
 
 pub mod auth;
+pub mod auth_attention;
 pub mod cli;
 pub mod config;
 pub mod control;
@@ -15,6 +16,7 @@ pub mod gui;
 pub mod internal;
 pub mod mailbox;
 mod message_parse;
+pub mod notifications;
 pub mod oauth;
 pub mod secrets;
 pub mod server;

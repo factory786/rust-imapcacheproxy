@@ -363,6 +363,30 @@ impl Database {
         Ok(())
     }
 
+    /// Set the per-account proactive authentication prompt policy.
+    pub async fn set_auth_prompt(
+        &self,
+        name: &str,
+        mode: crate::config::AuthPromptMode,
+    ) -> Result<()> {
+        let row = account::Entity::find()
+            .filter(account::Column::LocalName.eq(name))
+            .one(self.connection())
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| Error::NotFound(format!("account {name}")))?;
+        let mut settings: StoredSettings =
+            serde_json::from_str(&row.settings_json).unwrap_or_default();
+        settings.auth_prompt = mode.as_str().to_string();
+        let mut active: account::ActiveModel = row.into();
+        active.settings_json =
+            Set(serde_json::to_string(&settings)
+                .map_err(|error| Error::Database(error.to_string()))?);
+        active.updated_at = Set(now_epoch());
+        active.update(self.connection()).await.map_err(db_error)?;
+        Ok(())
+    }
+
     /// Delete an account and all dependent rows through cascading foreign keys.
     pub async fn purge_account(&self, name: &str) -> Result<()> {
         let result = account::Entity::delete_many()
@@ -387,6 +411,8 @@ struct StoredSettings {
     sync_policy: StoredSyncPolicy,
     #[serde(default)]
     local_move_policy: String,
+    #[serde(default = "default_auth_prompt")]
+    auth_prompt: String,
     #[serde(default)]
     retention_days: Option<u64>,
     #[serde(default)]
@@ -403,6 +429,7 @@ impl StoredSettings {
                 download_on_demand: config.sync_policy.download_on_demand,
             },
             local_move_policy: config.local_move_policy.as_str().to_string(),
+            auth_prompt: config.auth_prompt.as_str().to_string(),
             retention_days: config.retention.content_retention_days,
             mailbox_policies: config
                 .mailbox_policies
@@ -435,6 +462,7 @@ impl StoredSettings {
     ) -> (
         SyncPolicyConfig,
         LocalDestinationMovePolicy,
+        crate::config::AuthPromptMode,
         AccountRetentionConfig,
         Vec<MailboxPolicyConfig>,
         Option<SmtpConfig>,
@@ -447,6 +475,7 @@ impl StoredSettings {
             .local_move_policy
             .parse()
             .unwrap_or(LocalDestinationMovePolicy::Reject);
+        let auth_prompt = self.auth_prompt.parse().unwrap_or_default();
         let retention = AccountRetentionConfig {
             content_retention_days: self.retention_days,
         };
@@ -476,6 +505,7 @@ impl StoredSettings {
         (
             sync_policy,
             local_move_policy,
+            auth_prompt,
             retention,
             mailbox_policies,
             smtp,
@@ -523,7 +553,7 @@ struct StoredSmtp {
 
 fn account_config_from_model(model: account::Model) -> Result<AccountConfig> {
     let settings: StoredSettings = serde_json::from_str(&model.settings_json).unwrap_or_default();
-    let (sync_policy, local_move_policy, retention, mailbox_policies, smtp) =
+    let (sync_policy, local_move_policy, auth_prompt, retention, mailbox_policies, smtp) =
         settings.into_config();
     Ok(AccountConfig {
         uuid: model.uuid,
@@ -550,6 +580,7 @@ fn account_config_from_model(model: account::Model) -> Result<AccountConfig> {
             |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
         )?),
         cached_only_serving: model.cached_only_serving,
+        auth_prompt,
         sync_policy,
         local_move_policy,
         retention,
@@ -587,6 +618,10 @@ fn account_from_model(model: account::Model) -> Result<Account> {
             |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
         )?),
     })
+}
+
+fn default_auth_prompt() -> String {
+    "ask".to_string()
 }
 
 fn parse_security(value: &str) -> SecurityMode {
@@ -763,6 +798,7 @@ mod tests {
         let database = database(&dir).await;
         let mut config = account("work", "imap.work.example");
         config.cached_only_serving = true;
+        config.auth_prompt = crate::config::AuthPromptMode::Notify;
         config.sync_policy.download_recent_days = Some(14);
         config.local_move_policy = LocalDestinationMovePolicy::CopyOnly;
         config.retention.content_retention_days = Some(7);
@@ -777,6 +813,7 @@ mod tests {
 
         let loaded = database.account_config_by_name("work").await.unwrap();
         assert!(loaded.cached_only_serving);
+        assert_eq!(loaded.auth_prompt, crate::config::AuthPromptMode::Notify);
         assert_eq!(loaded.sync_policy.download_recent_days, Some(14));
         assert_eq!(
             loaded.local_move_policy,
@@ -785,6 +822,13 @@ mod tests {
         assert_eq!(loaded.retention.content_retention_days, Some(7));
         assert_eq!(loaded.mailbox_policies.len(), 1);
         assert_eq!(loaded.mailbox_policies[0].storage_limit_bytes, Some(1024));
+
+        database
+            .set_auth_prompt("work", crate::config::AuthPromptMode::Silent)
+            .await
+            .unwrap();
+        let loaded = database.account_config_by_name("work").await.unwrap();
+        assert_eq!(loaded.auth_prompt, crate::config::AuthPromptMode::Silent);
         database.close().await.unwrap();
     }
 

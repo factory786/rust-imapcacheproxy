@@ -8,10 +8,39 @@ use anyhow::Result;
 use eframe::egui::{self, ComboBox, Grid, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroize;
 
-use crate::cli::GuiArgs;
+use crate::cli::{ConfigArgs, GuiArgs};
 
 use super::operator::{AddAccountRequest, Operator, RevokeRequest, Snapshot, StartAuthRequest};
 use super::GuiPage;
+
+/// Start a one-shot native authentication prompt for one account.
+pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
+    let operator = Operator::new(&GuiArgs {
+        config: config.clone(),
+        listen: "127.0.0.1:0".parse()?,
+        native: true,
+    })?;
+    let account = account.to_string();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([820.0, 620.0])
+            .with_min_inner_size([640.0, 480.0])
+            .with_title("imapcacheproxy authentication"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "imapcacheproxy authentication",
+        options,
+        Box::new(move |context| {
+            context.egui_ctx.set_visuals(egui::Visuals::dark());
+            let mut app = NativeApp::new(operator, GuiPage::Auth);
+            app.auth_form.account = account;
+            app.ensure_selections();
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("native authentication prompt failed: {error}"))
+}
 
 /// Start the native desktop GUI.
 pub fn run(page: GuiPage, args: &GuiArgs) -> Result<()> {

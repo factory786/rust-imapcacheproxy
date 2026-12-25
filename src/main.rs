@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use imapcacheproxy::auth::{AuthMethod, CredentialStore};
+use imapcacheproxy::auth_attention::{auth_start_hint, AuthAttention};
 use imapcacheproxy::cli::{
     AccountCommand, AuthCommand, AuthFilterArg, AuthMethodArg, CacheCommand, Command,
     ConfigCommand, HealthArgs, InternalCommand, OutboxCommand, PolicyCommand, ServerCommand,
@@ -98,6 +99,7 @@ async fn start_sync_scheduler(
     polling_interval: Duration,
     full_reconciliation_interval: Duration,
     syncable_accounts: &[String],
+    attention: Arc<AuthAttention>,
 ) -> Result<Option<SyncSchedulerRuntime>> {
     let accounts = service
         .list_accounts()
@@ -143,6 +145,7 @@ async fn start_sync_scheduler(
         }
     };
     let scheduler = Arc::new(scheduler);
+    let failure_scheduler = Arc::clone(&scheduler);
     let runtime_scheduler = Arc::clone(&scheduler);
     let limiter = Arc::new(ConnectionLimiter::new());
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
@@ -153,6 +156,8 @@ async fn start_sync_scheduler(
             let credentials = Arc::clone(&credentials);
             let tls = tls.clone();
             let limiter = Arc::clone(&limiter);
+            let failure_scheduler = Arc::clone(&failure_scheduler);
+            let attention = Arc::clone(&attention);
             async move {
                 let account = service
                     .list_accounts()
@@ -183,6 +188,10 @@ async fn start_sync_scheduler(
                         "failed to persist status for account {}: {error}",
                         account.name
                     );
+                }
+                if matches!(&outcome.result, Err(Error::Authentication(_))) {
+                    failure_scheduler.unregister_account(account.id);
+                    attention.authentication_failed(&account.name).await;
                 }
                 let report = outcome.result?;
                 Ok::<SyncReport, anyhow::Error>(SyncReport {
@@ -688,6 +697,7 @@ async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
         backoff_seconds: args.backoff_seconds,
         lifecycle: lifecycle.as_str().to_string(),
         cached_only_serving: false,
+        auth_prompt: args.auth_prompt.as_str().to_string(),
     };
     if let Some(response) =
         control_request(&config, &ControlRequest::AddAccount { account: spec }).await?
@@ -722,6 +732,7 @@ async fn account_add(args: &imapcacheproxy::cli::AccountAddArgs) -> Result<()> {
         connection_limit: args.connection_limit,
         backoff: Duration::from_secs(args.backoff_seconds),
         cached_only_serving: false,
+        auth_prompt: args.auth_prompt.as_str().parse()?,
         sync_policy: Default::default(),
         local_move_policy: Default::default(),
         retention: Default::default(),
@@ -800,6 +811,7 @@ async fn account_show(args: &imapcacheproxy::cli::AccountNameArgs) -> Result<()>
         "security": account.upstream.security.as_str(),
         "username": account.upstream.username,
         "auth_reference": account.auth_reference,
+        "auth_prompt": account.auth_prompt.as_str(),
         "cached_only_serving": account.cached_only_serving,
         "connection_limit": account.connection_limit,
         "backoff_seconds": account.backoff.as_secs(),
@@ -815,6 +827,7 @@ async fn account_show(args: &imapcacheproxy::cli::AccountNameArgs) -> Result<()>
         println!("host: {}:{}", account.upstream.host, account.upstream.port);
         println!("username: {}", account.upstream.username);
         println!("auth_reference: {}", account.auth_reference);
+        println!("auth_prompt: {}", account.auth_prompt.as_str());
         println!("cached_only_serving: {}", account.cached_only_serving);
     }
     database.close().await?;
@@ -888,6 +901,35 @@ async fn account_set_cached_only(args: &imapcacheproxy::cli::AccountCachedOnlyAr
         );
     } else {
         println!("account {} cached_only_serving={}", args.name, args.enabled);
+    }
+    Ok(())
+}
+
+async fn account_set_auth_prompt(args: &imapcacheproxy::cli::AccountAuthPromptArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let mode = args.mode.as_str();
+    if let Some(response) = control_request(
+        &config,
+        &ControlRequest::SetAuthPrompt {
+            name: args.name.clone(),
+            mode: mode.to_string(),
+        },
+    )
+    .await?
+    {
+        ensure_control_ok(&response)?;
+    } else {
+        let database = open_writable_database(&config.database_path).await?;
+        database.set_auth_prompt(&args.name, mode.parse()?).await?;
+        database.close().await?;
+    }
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({"name": args.name, "auth_prompt": mode})
+        );
+    } else {
+        println!("account {} auth_prompt={}", args.name, mode);
     }
     Ok(())
 }
@@ -1012,6 +1054,10 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
         entry.insert(
             "cached_only_serving".to_string(),
             toml::Value::Boolean(account.cached_only_serving),
+        );
+        entry.insert(
+            "auth_prompt".to_string(),
+            toml::Value::String(account.auth_prompt.as_str().to_string()),
         );
         let mut sync_policy = toml::map::Map::new();
         if let Some(days) = account.sync_policy.download_recent_days {
@@ -1500,6 +1546,7 @@ async fn main() -> Result<()> {
                 account_set_lifecycle(&args, AccountLifecycle::CachedOnly).await
             }
             AccountCommand::CachedOnly(args) => account_set_cached_only(&args).await,
+            AccountCommand::AuthPrompt(args) => account_set_auth_prompt(&args).await,
             AccountCommand::Purge(args) => account_purge(&args).await,
             AccountCommand::Import(args) => account_import(&args).await,
             AccountCommand::Export(args) => account_export(&args).await,
@@ -1527,6 +1574,7 @@ async fn main() -> Result<()> {
             AuthCommand::Start(args) => auth_start(&args).await,
             AuthCommand::Revoke(args) => auth_revoke(&args).await,
             AuthCommand::Gui(args) => gui::run(GuiPage::Auth, &args).await,
+            AuthCommand::Prompt(args) => gui::run_prompt(&args).await,
         },
         Some(Command::Internal { command }) => match command {
             InternalCommand::Sync(args) => run_server(args.load()?, RunMode::InternalSync).await,
@@ -1823,25 +1871,6 @@ async fn activate_environment_credentials(
         {
             activate_authenticated_account(database, &account.name, method).await;
         }
-    }
-}
-
-fn auth_start_hint(account: &str, method: AuthMethod) -> String {
-    let binary = env!("CARGO_PKG_NAME");
-    match method {
-        AuthMethod::Password => format!("{binary} auth start {account} --secret-prompt"),
-        AuthMethod::Auto => {
-            format!("{binary} auth start {account} --method auto --secret-prompt")
-        }
-        AuthMethod::OAuth => format!(
-            "{binary} auth start {account} --method oauth --oauth-token-endpoint <token-endpoint> --oauth-client-id <client-id> --secret-prompt"
-        ),
-        AuthMethod::ClientCertificate => format!(
-            "{binary} auth start {account} --method client-certificate --certificate-file <certificate.pem> --secret-file <private-key.pem>"
-        ),
-        AuthMethod::Kerberos => format!(
-            "{binary} auth start {account} --method kerberos  # after kinit"
-        ),
     }
 }
 
@@ -2220,12 +2249,14 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .filter(|configured| configured.lifecycle.synchronizes())
         .map(|configured| configured.name.clone())
         .collect::<Vec<_>>();
+    let attention = Arc::new(AuthAttention::new(Arc::clone(&database), config.clone()));
     let sync_scheduler = start_sync_scheduler(
         Arc::clone(&service),
         Arc::clone(&credentials),
         config.polling_interval,
         config.full_reconciliation_interval,
         &syncable_accounts,
+        attention,
     )
     .await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")

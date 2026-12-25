@@ -6,7 +6,7 @@ mod web;
 
 use anyhow::{bail, Result};
 
-use crate::cli::GuiArgs;
+use crate::cli::{AuthPromptArgs, GuiArgs};
 
 pub use operator::{
     AddAccountRequest, AuthRow, Operator, RevokeRequest, Snapshot, StartAuthRequest,
@@ -26,6 +26,11 @@ impl GuiPage {
             Self::Auth => "auth",
         }
     }
+}
+
+/// Open a one-shot native authentication prompt for one account.
+pub async fn run_prompt(args: &AuthPromptArgs) -> Result<()> {
+    native::run_prompt(&args.name, &args.config)
 }
 
 /// Run the requested GUI mode.
