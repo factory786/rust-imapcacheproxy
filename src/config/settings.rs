@@ -268,8 +268,6 @@ pub struct AccountConfig {
     pub allow_plaintext: bool,
     pub connection_limit: u16,
     pub backoff: Duration,
-    /// Local users allowed to access this account. Empty means all local users.
-    pub local_users: Vec<String>,
     /// Whether a cached-only account may be served.
     pub cached_only_serving: bool,
     pub sync_policy: SyncPolicyConfig,
@@ -292,7 +290,6 @@ impl Default for AccountConfig {
             allow_plaintext: false,
             connection_limit: 1,
             backoff: Duration::from_secs(30),
-            local_users: Vec::new(),
             cached_only_serving: false,
             sync_policy: SyncPolicyConfig::default(),
             local_move_policy: LocalDestinationMovePolicy::default(),
@@ -373,20 +370,6 @@ impl AccountConfig {
             }
         }
 
-        let mut users = HashSet::new();
-        for user in &self.local_users {
-            if user.trim().is_empty() {
-                return Err(Error::Config(
-                    "local user names must not be empty".to_string(),
-                ));
-            }
-            if !users.insert(user.to_ascii_lowercase()) {
-                return Err(Error::Config(format!(
-                    "duplicate local user {} for account {}",
-                    user, self.name
-                )));
-            }
-        }
         Ok(())
     }
 }
@@ -477,14 +460,6 @@ pub struct Config {
     pub reload_source_is_config: bool,
     /// Global permission to serve retained accounts whose lifecycle is `cached_only`.
     pub cached_only_serving: bool,
-    /// Protected file containing the vault passphrase.
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    pub vault_passphrase_prompt: bool,
-    /// Local vault user to unlock. Defaults to the first user.
-    pub vault_username: Option<String>,
     /// Interval between configuration file checks.
     pub reload_interval: Duration,
     /// Default logging filter when `RUST_LOG` is not set.
@@ -525,10 +500,6 @@ impl Default for Config {
             reload_source: None,
             reload_source_is_config: false,
             cached_only_serving: false,
-            vault_passphrase_file: None,
-            vault_passphrase_fd: None,
-            vault_passphrase_prompt: false,
-            vault_username: None,
             reload_interval: Duration::from_secs(30),
             log_level: "info".to_string(),
             sync_listen: None,
@@ -646,20 +617,6 @@ impl Config {
             return Err(Error::Config("storage path must not be empty".to_string()));
         }
         Ok(())
-    }
-
-    /// Accounts visible to a local authenticated user.
-    pub fn accounts_for_local_user(&self, user: &str) -> Vec<&AccountConfig> {
-        self.accounts
-            .iter()
-            .filter(|account| {
-                account.local_users.is_empty()
-                    || account
-                        .local_users
-                        .iter()
-                        .any(|allowed| allowed.eq_ignore_ascii_case(user))
-            })
-            .collect()
     }
 }
 
@@ -943,21 +900,6 @@ mod tests {
         ));
         config.accounts[0].allow_plaintext = true;
         assert_eq!(config.validate(), Ok(()));
-    }
-
-    #[test]
-    fn local_user_maps_to_allowed_accounts() {
-        let mut config = valid_config();
-        let mut archive = valid_account();
-        archive.name = "archive".to_string();
-        archive.local_users = vec!["alice".to_string()];
-        config.accounts.push(archive);
-
-        let alice = config.accounts_for_local_user("alice");
-        assert_eq!(alice.len(), 2);
-        let bob = config.accounts_for_local_user("bob");
-        assert_eq!(bob.len(), 1);
-        assert_eq!(bob[0].name, "work");
     }
 
     #[test]

@@ -54,9 +54,6 @@ pub struct ConfigArgs {
     #[arg(long)]
     pub storage_limit_bytes: Option<u64>,
 
-    /// Local vault user to unlock. Defaults to the first user.
-    #[arg(long)]
-    pub vault_user: Option<String>,
     /// Default logging filter when RUST_LOG is not set.
     #[arg(long, default_value = "info")]
     pub log_level: String,
@@ -91,7 +88,6 @@ impl PolicyDatabaseArgs {
             control_socket: self.control_socket.clone(),
             content_retention_days: None,
             storage_limit_bytes: None,
-            vault_user: None,
             log_level: self.log_level.clone(),
         }
         .load()
@@ -130,18 +126,6 @@ pub struct ServerArgs {
     /// Allow retained cached-only accounts to be served read-only.
     #[arg(long)]
     pub cached_only_serving: bool,
-
-    /// Protected file containing the credential-vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-
-    /// File descriptor that supplies the credential-vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-
-    /// Prompt on the terminal for the credential-vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
 
     /// Dedicated internal synchronization listener. Disabled by default.
     #[arg(long)]
@@ -229,10 +213,7 @@ pub struct AccountAddArgs {
     /// Backoff in seconds after upstream failures.
     #[arg(long, default_value_t = 30)]
     pub backoff_seconds: u64,
-    /// Local user allowed to access this account.
-    #[arg(long = "local-user")]
-    pub local_user: Vec<String>,
-    /// Authenticate now or defer until `auth start`.
+    /// Authenticate through a running server or defer until `auth start`.
     #[arg(long, value_enum, default_value_t = AuthModeArg::Later)]
     pub auth: AuthModeArg,
     /// Authentication method used when `--auth now` is given.
@@ -262,15 +243,6 @@ pub struct AccountAddArgs {
     /// OAuth scope.
     #[arg(long)]
     pub oauth_scope: Option<String>,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -287,184 +259,16 @@ pub struct AccountNameArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum AuthCommand {
-    /// Create the credential vault and set its passphrase.
-    Init(AuthInitArgs),
-    /// Show credential-vault status without reading secrets.
+    /// Show runtime authentication state without secrets.
     Status(AuthStatusArgs),
-    /// Verify the vault passphrase without changing server state.
-    Verify(AuthVerifyArgs),
     /// List account authentication state without secrets.
     List(AuthListArgs),
     /// Start or update authentication for one account.
     Start(AuthStartArgs),
-    /// Unlock a running server's credential vault.
-    Unlock(AuthUnlockArgs),
-    /// Lock a running server's credential vault.
-    Lock(AuthLockArgs),
-    /// Revoke one account secret.
+    /// Revoke one account's runtime credential.
     Revoke(AuthRevokeArgs),
-    /// Import account secrets from a protected JSON file.
-    Import(AuthImportArgs),
-    /// Manage local vault users.
-    User(AuthUserArgs),
     /// Open the authentication GUI.
     Gui(GuiArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserArgs {
-    #[command(subcommand)]
-    pub command: AuthUserCommand,
-}
-
-#[derive(Subcommand, Debug, Clone)]
-pub enum AuthUserCommand {
-    /// Add a local vault user.
-    Add(AuthUserAddArgs),
-    /// List local vault users without secrets.
-    List(AuthUserListArgs),
-    /// Remove a local vault user and that user's key wraps.
-    Remove(AuthUserRemoveArgs),
-    /// Change a local vault user's passphrase.
-    Passwd(AuthUserPasswdArgs),
-    /// Grant one user access to one account.
-    Grant(AuthUserGrantArgs),
-    /// Revoke one user's access to one account.
-    Revoke(AuthUserRevokeArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserAddArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    pub name: String,
-    /// Protected file containing the new user's passphrase.
-    #[arg(long)]
-    pub new_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the new user's passphrase.
-    #[arg(long)]
-    pub new_passphrase_fd: Option<i32>,
-    /// Prompt for the new user's passphrase.
-    #[arg(long)]
-    pub new_passphrase_prompt: bool,
-    /// Protected file containing the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt for the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserListArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserRemoveArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    pub name: String,
-    /// Protected file containing the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt for the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserGrantArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    pub name: String,
-    /// Local account name.
-    pub account: String,
-    /// Protected file containing the target user's passphrase.
-    #[arg(long)]
-    pub user_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the target user's passphrase.
-    #[arg(long)]
-    pub user_passphrase_fd: Option<i32>,
-    /// Prompt for the target user's passphrase.
-    #[arg(long)]
-    pub user_passphrase_prompt: bool,
-    /// Protected file containing the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt for the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserRevokeArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    pub name: String,
-    /// Local account name.
-    pub account: String,
-    /// Protected file containing the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt for the current vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUserPasswdArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    pub name: String,
-    /// Protected file containing the current user passphrase.
-    #[arg(long)]
-    pub old_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the current user passphrase.
-    #[arg(long)]
-    pub old_passphrase_fd: Option<i32>,
-    /// Prompt for the current user passphrase.
-    #[arg(long)]
-    pub old_passphrase_prompt: bool,
-    /// Protected file containing the new user passphrase.
-    #[arg(long)]
-    pub new_passphrase_file: Option<PathBuf>,
-    /// File descriptor supplying the new user passphrase.
-    #[arg(long)]
-    pub new_passphrase_fd: Option<i32>,
-    /// Prompt for the new user passphrase.
-    #[arg(long)]
-    pub new_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -527,40 +331,6 @@ pub struct AuthStartArgs {
     /// OAuth scope.
     #[arg(long)]
     pub oauth_scope: Option<String>,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthUnlockArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthLockArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -571,58 +341,6 @@ pub struct AuthRevokeArgs {
     pub config: ConfigArgs,
     /// Local account name.
     pub name: String,
-    /// Secret type to revoke.
-    #[arg(long, default_value = "password")]
-    pub secret_type: String,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthImportArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Protected JSON file with account, secret_type, and secret entries.
-    #[arg(long)]
-    pub file: PathBuf,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthInitArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Local vault username.
-    #[arg(long, default_value = "local")]
-    pub username: String,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -631,23 +349,6 @@ pub struct AuthInitArgs {
 pub struct AuthStatusArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
-    #[command(flatten)]
-    pub output: OutputArgs,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct AuthVerifyArgs {
-    #[command(flatten)]
-    pub config: ConfigArgs,
-    /// Protected file containing the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_file: Option<PathBuf>,
-    /// File descriptor that supplies the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_fd: Option<i32>,
-    /// Prompt on the terminal for the vault passphrase.
-    #[arg(long)]
-    pub vault_passphrase_prompt: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }
@@ -953,7 +654,7 @@ pub enum Command {
         #[command(subcommand)]
         command: CacheCommand,
     },
-    /// Credential vault operations.
+    /// Upstream authentication operations.
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
@@ -1008,10 +709,6 @@ impl ConfigArgs {
             reload_source: None,
             reload_source_is_config: false,
             cached_only_serving: false,
-            vault_passphrase_file: None,
-            vault_passphrase_fd: None,
-            vault_passphrase_prompt: false,
-            vault_username: self.vault_user.clone(),
             reload_interval: Duration::from_secs(30),
             log_level: self.log_level.clone(),
             sync_listen: None,
@@ -1044,9 +741,6 @@ impl ServerArgs {
         config.full_reconciliation_interval =
             Duration::from_secs(self.full_reconciliation_interval_seconds);
         config.cached_only_serving = self.cached_only_serving;
-        config.vault_passphrase_file = self.vault_passphrase_file.clone();
-        config.vault_passphrase_fd = self.vault_passphrase_fd;
-        config.vault_passphrase_prompt = self.vault_passphrase_prompt;
         if let Some(path) = &self.config.config_file {
             config.reload_source = Some(path.clone());
             config.reload_source_is_config = true;
@@ -1263,8 +957,6 @@ mod tests {
             "alice",
             "--auth",
             "now",
-            "--local-user",
-            "alice",
         ])
         .unwrap();
         match cli.command {
@@ -1275,7 +967,6 @@ mod tests {
                 assert_eq!(args.host, "imap.example.test");
                 assert_eq!(args.username, "alice");
                 assert!(matches!(args.auth, AuthModeArg::Now));
-                assert_eq!(args.local_user, vec!["alice".to_string()]);
             }
             _ => panic!("unexpected command"),
         }

@@ -423,7 +423,6 @@ Each account should maintain:
 - Authentication mechanism and non-secret authentication reference.
 - TLS configuration.
 - Lifecycle state: `pending_auth`, `active`, `cached_only`, or `disabled`.
-- Persisted local-user access list.
 - Whether cached-only serving is enabled for this account.
 - Account status.
 - Per-account synchronization policy overrides.
@@ -849,7 +848,7 @@ purge                  -> deleted
 `cached_only` retains mailboxes, messages, metadata, and content. It never
 synchronizes and never contacts upstream. Serving it is disabled by default and
 requires both a global permission and a per-account opt-in. When serving is
-enabled, the account is read-only and uses its persisted local-user access list.
+enabled, the account is read-only and available through the single local IMAP login.
 
 The server starts with zero accounts. A local Unix-domain control socket accepts
 account and authentication mutations and reconfigures the scheduler and local
@@ -1489,8 +1488,8 @@ can connect to it, that process can take over account lifecycle management,
 remove access, or purge cached data.
 
 The socket also exposes account metadata in `server status`: local names, UUIDs,
-lifecycle, synchronization status, and local-user access lists. It never returns
-passwords, tokens, or message content.
+lifecycle, synchronization status, and whether a runtime credential is
+available. It never returns passwords, tokens, or message content.
 
 Required handling:
 
@@ -1521,104 +1520,93 @@ account or host; filesystem and runtime isolation remain the outer boundary.
 
 **Decision references:** D008, D021, D022.
 
-## 10.4 Credential Vault
+## 10.4 Runtime Upstream Authentication
 
-Credential material is encrypted at rest with envelope encryption.
-
-```text
-vault passphrase
-  -> Argon2id
-  -> key-encryption key
-  -> unwraps per-account data-encryption key
-  -> AEAD decrypts the account secret
-```
-
-The vault passphrase is separate from the local IMAP login password. The vault
-supports multiple local users. Each user has a separate Argon2id salt,
-key-encryption key, and verifier. Each account has one random data-encryption
-key, wrapped separately for every authorized user. Vault access is separate
-from mailbox access: an account secret is readable only when the unlocked user
-has a wrapped copy of that account key. Authorization can be granted or revoked
-per user and account. Losing every wrap for an account makes its secrets
-unrecoverable and requires re-authentication.
-
-Stored metadata includes the KDF salt and parameters, wrapped account keys,
-AEAD nonces, ciphertext, and key version. Plaintext passwords, tokens, private
-keys, the passphrase, the derived key-encryption key, and unwrapped account keys
-are never persisted. Established libraries only: Argon2id, an AEAD, `zeroize`,
-and `secrecy`.
-
-Server states:
+Upstream credentials are supplied like a standard IMAP client: the operator
+enters a username and password (or another supported secret) when the server
+starts or while it runs. Secrets live only in process memory.
 
 ```text
-locked    no secrets available; cached data may be served
-unlocked  secrets available; synchronization and authentication may run
+server run
+  -> account definitions from SQLite (non-secret)
+  -> prompt for missing active-account credentials
+  -> in-memory CredentialStore
+  -> upstream connection authenticates
 ```
 
-A locked server starts successfully and exposes the control socket. It does not
-synchronize or authenticate upstream. Unlock accepts a terminal prompt, file
-descriptor, or protected secret file. Docker and Kubernetes use mounted secret
-files. Secret values are not accepted in process arguments or environment
-variables by preference.
+There is no vault, no passphrase, and no encrypted credential column. Local
+multi-user support is also removed: one local IMAP login grants access to the
+account namespace.
+
+Secret sources:
+
+- Interactive terminal prompt. `server run` prompts when stdin is a terminal
+  and the account has no in-memory or environment credential.
+- `auth start <account> --secret-prompt`, `--secret-file`, or `--secret-fd`
+  against a running server's control socket.
+- The GUI, which sends the secret to the loopback listener and passes it to the
+  CLI subprocess through an inherited file descriptor on Unix.
+- `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` as a non-interactive
+  compatibility fallback.
 
 Implementation details:
 
-- `src/vault.rs` uses XChaCha20-Poly1305 for account keys and secrets. The AAD
-  binds the account UUID, secret type, and key version.
-- `account_auth` stores only the authentication method and state. Secret
-  ciphertext lives in `vault_credentials`; no plaintext secret column exists.
-- `VaultCredentialProvider` is the only upstream credential source when a vault
-  exists. A locked vault returns an authentication error and never falls back to
-  environment credentials.
-- `auth init`, `status`, `verify`, `list`, `start`, `unlock`, `lock`, `revoke`,
-  and `import` are the operator interface. `auth user add|list|remove|passwd|
-  grant|revoke` manages local vault users and per-account authorization.
-  Authentication changes notify a running server through the control socket.
-  `--vault-user` and the `vault_username` configuration key select the user for
-  server startup and runtime unlock.
+- `src/auth.rs` defines `AuthMethod`, `AuthState`, `CredentialKind`,
+  `StoredCredential`, and `CredentialStore`. The store is keyed by credential
+  reference and is wrapped in `Arc`; it is never serialized.
+- `src/upstream/credentials.rs` provides `PromptCredentialProvider`, which
+  resolves from the in-memory store and then the environment fallback.
+  `EnvironmentCredentialProvider` remains available for tests and simple
+  deployments.
+- `account_auth` stores only the authentication method and state. A new server
+  process resets previously authenticated rows to pending because the secret no
+  longer exists.
+- The control socket handles `SetCredential` and `ClearCredential`. Supplying a
+  credential marks the account authenticated, activates it, and registers it
+  with the scheduler. Clearing it returns the account to pending and unregisters
+  the scheduler job without deleting cached data.
+- `auth status`, `auth list`, `auth start`, and `auth revoke` are the operator
+  interface. `account add` defers authentication by default; use `auth start`
+  after the server is running.
 - Password credentials use IMAP `LOGIN`. OAuth refresh tokens use
   `AUTHENTICATE XOAUTH2`. Client certificates use mutual TLS plus
   `AUTHENTICATE EXTERNAL`. Kerberos uses the system credential cache.
-- `--auth-method auto` stores `auto` in `account_auth` and resolves the
-  mechanism per connection. After TLS, the unauthenticated client issues
-  `CAPABILITY` and selects in this order: configured client certificate ->
-  `EXTERNAL`; stored OAuth token and `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` ->
-  `XOAUTH2`; stored password and no `LOGINDISABLED` -> `LOGIN`. If OAuth is
-  stored but not advertised, a stored password is used. Missing candidates fail
-  with an authentication error. Explicit methods bypass this selection.
+- `--method auto` stores `auto` in `account_auth` and resolves the mechanism per
+  connection. After TLS, the unauthenticated client issues `CAPABILITY` and
+  selects in this order: supplied client certificate -> `EXTERNAL`; OAuth token
+  and `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` -> `XOAUTH2`; password and no
+  `LOGINDISABLED` -> `LOGIN`. If OAuth is supplied but not advertised, a
+  password is used when available. Missing candidates fail with an
+  authentication error. Explicit methods bypass this selection.
 - Password auto selection uses `LOGIN`; password SASL mechanisms (`SCRAM`,
   `CRAM-MD5`, `PLAIN`) are not implemented. OAuth auto selection sends
   `XOAUTH2` even when the server advertises only `OAUTHBEARER`.
-- The OAuth implementation is a provider-neutral device flow: the operator
-  supplies the device authorization endpoint, token endpoint, client ID, and
-  scope. The vault stores the refresh token and the non-secret endpoint, client
-  ID, and scope. Before an upstream login, the refresh token is exchanged for a
-  short-lived access token; rotated refresh tokens are persisted and access
-  tokens are cached until shortly before expiry. Endpoint schemes are
-  validated, redirects and environment proxies are disabled, and token
-  lifetimes and poll intervals are clamped.
+- The OAuth device flow remains a CLI operation. The refresh token and
+  non-secret endpoint metadata are held in memory for the current server run.
+  Before an upstream login, the refresh token is exchanged for a short-lived
+  access token. Endpoint schemes are validated, redirects and environment
+  proxies are disabled, and token lifetimes and poll intervals are clamped.
 - Secret files may be read-only mounted with group read access, as Kubernetes
   and Docker do by default, but must not be group- or world-writable.
 
-Account export contains metadata only. Exporting wrapped keys or ciphertext is
-not part of the normal export path.
+Account export contains metadata only. It never contains secrets.
 
-Cached message content and account metadata are not encrypted by this vault.
-Encrypting message content is out of scope.
+Cached message content and account metadata are not encrypted. Encrypting
+message content is out of scope.
 
-**Decision references:** D023, D030, D031, D041, D045, D046, D047.
+**Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067.
 
 ## 10.5 Operator GUI
 
 The operator GUI is a second presentation layer over the existing CLI command
-surface. It does not own account, authentication, vault, or storage state.
+surface. It does not own account, authentication, or storage state.
 
 ```text
 account gui / auth gui
   -> loopback web server (default) or native eframe window (--native)
   -> GUI backend
   -> existing CLI subprocess
-  -> existing database, vault, control socket, and storage
+  -> existing database, control socket, and storage
 ```
 
 The web GUI binds to a loopback address only. At launch it generates a random
@@ -1632,10 +1620,10 @@ Responses use a strict content security policy, `Cache-Control: no-store`,
 `Referrer-Policy: no-referrer`, and embedded first-party assets only.
 
 The backend invokes the project binary with the documented account and auth
-subcommands and parses their JSON output. This preserves one account/vault
-implementation and the existing control-socket notifications. Secrets are
+subcommands and parses their JSON output. This preserves one account and
+authentication implementation and the existing control-socket notifications. Secrets are
 passed to the child through inherited file descriptors on Unix
-(`--secret-fd`, `--vault-passphrase-fd`, and related flags). Secrets are never
+(`--secret-fd` and related flags). Secrets are never
 placed in argv, URLs, HTML, JavaScript, browser storage, logs, or persistent GUI
 state. On non-Unix platforms, secret-bearing GUI actions report that
 file-descriptor transport is unavailable.
@@ -1643,7 +1631,7 @@ file-descriptor transport is unavailable.
 The native GUI uses the same backend in-process. It runs long operations on a
 worker thread and refreshes account and authentication snapshots through a
 channel, so the window remains responsive. It provides the same account
-lifecycle and authentication/vault operations as the web GUI.
+lifecycle and runtime authentication operations as the web GUI.
 
 OAuth device-code enrollment remains a CLI operation because it requires an
 interactive provider flow. The GUI can store an existing refresh token or a
@@ -1760,7 +1748,7 @@ CLI. Import and export files are declarative inputs, not the runtime source of
 truth. Each account has its own:
 
 - Immutable UUID and mutable local namespace name.
-- Lifecycle state and persisted local-user access list.
+- Lifecycle state and runtime authentication state.
 - Connection, authentication, and TLS settings.
 - Synchronization policy overrides.
 - Connection limits and backoff state.

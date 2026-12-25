@@ -95,22 +95,24 @@ are achieved, and G121 remains backlog.
 | D020 | SMTP submission uses a persistent, account-scoped Outbox with retry and status tracking. | Offline composition must survive restarts; a submitted message is not automatically moved to Sent. | G93 |
 | D021 | The control socket uses mode `0600`, same-user peer credential checks, bounded requests, and a local-only path. | The control plane can add, disable, and purge accounts, so it must not be remotely reachable or usable by another local user. | G116; `DESIGN.md` §10.3 |
 | D022 | The control socket trusts the service account and root on the same host. | Host compromise is outside the local control-plane boundary; this is a documented residual risk, not a remote trust boundary. | G116; `DESIGN.md` §10.3 |
-| D023 | The encrypted vault is the primary credential store. Environment variables remain a compatibility fallback only when no vault is initialized. | Avoids plaintext database columns while preserving existing deployments. | G82, G118 |
+| D023 | Upstream credentials are never persisted. Runtime prompts, protected files/descriptors, and environment variables supply them. | Avoids plaintext database columns and encrypted-secret key management at the same time. Superseded the vault approach. | G82, G118, G124, D066 |
 | D024 | Account UUIDs are preserved across TOML import and re-add; missing UUIDs are generated once. | Re-import must reattach data instead of creating a new account identity. | G115 |
 | D025 | Account lifecycle values are `active`, `pending_auth`, `disabled`, `cached_only`, and `error`. | The lifecycle must be explicit so synchronization, authentication, and serving can make separate decisions. | G115, G117 |
 | D026 | The project does not invent crate APIs; external APIs and feature flags are verified before use. | Prevents false assumptions about libraries and keeps the build reproducible. | `AGENTS.md` §3.4, §10 |
 | D027 | One goal per branch and commit is the default delivery rule. Coupled goals require an explicit documented exception. | Keeps review and rollback scoped. | `WORKFLOW.md` |
 | D028 | A cache miss must never be reported as a nonexistent message. | The local cache is incomplete by design; `NO [UNAVAILABLE]` is the current response. | G61, G117; `src/server/session.rs` |
 | D064 | Per-mailbox storage limits are independent of the global limit; zero disables the mailbox limit; the mailbox limit is enforced before the global limit. | Operators need bounded storage for one mailbox without changing global retention, and enforcement order must be predictable. | G112, Milestone 21; `DESIGN.md` §11.1.2 |
-| D065 | The operator GUI is a local web app and a native desktop app over the existing CLI command surface. The web app binds loopback only and uses a random launch token, `HttpOnly` `SameSite=Strict` cookie, required custom header, strict CSP, and no external assets. Secrets reach CLI subprocesses through inherited file descriptors on Unix. | Reusing the CLI avoids a second account/vault model; loopback-only token and header checks protect secret-bearing requests; file descriptors avoid argv and temporary files. Native GUI uses the same backend. | G123, Milestone 26; `DESIGN.md` §10.5 |
+| D065 | The operator GUI is a local web app and a native desktop app over the existing CLI command surface. The web app binds loopback only and uses a random launch token, `HttpOnly` `SameSite=Strict` cookie, required custom header, strict CSP, and no external assets. Secrets reach CLI subprocesses through inherited file descriptors on Unix. | Reusing the CLI avoids a second account/authentication model; loopback-only token and header checks protect secret-bearing requests; file descriptors avoid argv and temporary files. Native GUI uses the same backend. | G123, G124, Milestone 26; `DESIGN.md` §10.5 |
+| D066 | Upstream credentials live only in server process memory. There is no encrypted credential store, no vault passphrase, and no secret column. `server run` prompts when stdin is a terminal; `auth start` supplies a credential to a running control socket. Previously authenticated rows reset to pending on restart. | Matches standard IMAP-client behavior, removes key-management complexity, and keeps secrets out of SQLite and TOML. | G124, Milestone 27; `DESIGN.md` §10.4 |
+| D067 | Local multi-user support is removed. One local IMAP login grants access to the account namespace. Account records do not contain per-account local-user lists. | Operators found per-account local-user mapping difficult to use and it did not provide a meaningful security boundary for a single-host cache. | G124, Milestone 27; `REQUIREMENTS.md` §4.3, §4.4 |
 
 ## 6. Partially decided
 
 | ID | Settled part | Open part | Links |
 |---|---|---|---|
 | D029 | Account removal retains data as `cached_only`; purge is explicit; lifecycle and per-account opt-in columns exist. | Global serving permission, read-only enforcement, upstream isolation, cache-miss behavior, and reporting. | G117, Milestone 23 |
-| D030 | Envelope encryption is implemented with a per-account XChaCha20-Poly1305 data key wrapped by an Argon2id-derived key-encryption key. AAD binds account UUID, secret type, and key version. | Key-version rotation is implemented for passphrase changes; changing the AEAD or serialized format requires a migration. | G118, Milestone 24 |
-| D031 | The server supports locked and unlocked states. A locked server starts, serves cached data, and does not synchronize or authenticate upstream. The vault passphrase is separate from the local IMAP password. | Retry and lockout policy is not implemented; repeated failed unlocks are not rate-limited. | G118, Milestone 24 |
+| D030 | Vault envelope encryption (Argon2id plus XChaCha20-Poly1305). | Superseded by D066: the vault and all key wrapping were removed by G124. | G118, G124, Milestone 24 |
+| D031 | Vault locked/unlocked server states and passphrase handling. | Superseded by D066: there is no vault state. Missing credentials leave the account pending while cached data remains available. | G118, G124, Milestone 24 |
 | D032 | Upstream authentication selects the mechanism from the stored credential type: password uses `LOGIN`, OAuth uses `AUTHENTICATE XOAUTH2`, and client certificates use mutual TLS plus `AUTHENTICATE EXTERNAL`. | Capability-based `auto` selection remains D039. | G30, G119, Milestone 24 |
 | D033 | Local listener is loopback-only by default and TLS is optional. | Whether a future deployment profile should require local TLS by default, and how to warn on plaintext local access. | G84, G109 |
 | D034 | SMTP transport uses implicit TLS or STARTTLS by default; plaintext requires explicit opt-in. | At-rest protection for queued outgoing messages and whether Sent-mail movement should be automatic. | G93, Milestone 11 |
@@ -125,9 +127,9 @@ are achieved, and G121 remains backlog.
 | D038 | Cached-only cache-miss response. | `NO [UNAVAILABLE]`; `NO [NOTCACHED]`; another extension response. | Keep the existing `NO [UNAVAILABLE]` behavior and document it. | G117, Milestone 23 |
 | D039 | Authentication mechanism negotiation. | `--auth-method auto` from CAPABILITY; explicit method only; keep LOGIN only. | Add `auto` with a safe preference order and explicit override; keep LOGIN fallback only when `LOGINDISABLED` is absent. | G119, Milestone 24 |
 | D040 | Security-mode negotiation. | Explicit `tls`/`starttls`/`plaintext`; add `auto`; infer from port. | Add `auto` as a convenience, but never downgrade TLS and never send credentials before TLS. | G119, Milestone 24 |
-| D041 | Vault unlock accepts a terminal prompt, inherited file descriptor, or read-only secret file. No passphrase is accepted in argv. | Docker and Kubernetes can mount read-only secret files. | G118, Milestone 24 |
-| D047 | Default Argon2id parameters are 19 MiB memory, 2 iterations, and 1 lane. | Matches the OWASP Argon2id baseline; operators may raise cost in a future configuration surface. | G118, Milestone 24 |
-| D042 | Multi-user vault key wrapping. | Per-user wrapped account keys; shared data key; group keys. | Per-user wrapping with explicit per-account authorization and revocation. | G120, Milestone 25 |
+| D041 | Secret input accepts a terminal prompt, inherited file descriptor, or read-only secret file. No secret is accepted in argv. | Still applies to runtime upstream credentials after the vault was removed. | G118, G124, Milestone 24 |
+| D047 | Vault Argon2id parameters. | Superseded by D066: no password-based key derivation remains. | G118, G124, Milestone 24 |
+| D042 | Multi-user vault key wrapping. | Removed by D067: local multi-user support and per-account local-user lists are gone. | G120, G124, Milestone 25 |
 | D043 | Cached-only data retention policy. | Existing retention only; separate cached-only retention; indefinite retention until purge. | Keep existing retention and storage limits visible; do not create an unbounded hidden store. | G117, Milestone 23 |
 
 ### D036 — Cached-only serving permission model
@@ -206,7 +208,7 @@ in locked mode and does not start upstream synchronization.
 |---|---|---|---|---|
 | D044 | Whether cached-only serving is acceptable for a given deployment. | It is an operator privacy and data-retention policy, not only a technical choice. | Operator / deployment owner | G117, Milestone 23 |
 | D045 | OAuth provider matrix and flow. | A provider-neutral device flow is implemented. The operator still selects endpoints, client ID, and scope; provider-specific defaults are not defined. | Operator | G119, Milestone 24 |
-| D046 | Client-certificate private-key storage. | Private keys are encrypted in the vault and loaded only into the TLS client. OS key-store integration is not implemented. | Operator / platform owner | G119, Milestone 24 |
+| D046 | Client-certificate private-key storage. | Private keys are read from a protected PEM file and held in process memory only; there is no vault. OS key-store integration is not implemented. | Operator / platform owner | G119, G124, Milestone 24 |
 | D048 | Whether local TLS must become mandatory by default. | Depends on the threat model for local users and the supported deployment profiles. | Operator / security review | G84, G109, Milestone 13 |
 | D049 | Whether PostgreSQL or MySQL support is required. | No deployment requirement has been stated; the current target is a single-host SQLite service. | Operator | G20, G21 |
 
@@ -330,8 +332,9 @@ plan, and process documents.
 | G117 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
 | G118 credential vault | D030, D031, D041, D047, D052, D057 |
 | G119 dynamic authentication | D032, D039, D040, D045, D046, D054, D055, D056 |
-| G120 multi-user vault | D042 |
+| G120 multi-user vault | D042 (removed by G124) |
 | G123 operator GUI | D065 |
+| G124 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -348,8 +351,9 @@ plan, and process documents.
 | Milestone 22 accounts and control plane | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
 | Milestone 23 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
 | Milestone 24 vault and authentication | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D054, D057 |
-| Milestone 25 multi-user vault | D042 |
+| Milestone 25 multi-user vault | D042 (removed by G124) |
 | Milestone 26 operator GUI | D065 |
+| Milestone 27 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 
 ### 11.5 Process and overview documents
 

@@ -2,14 +2,42 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, and D065.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, and D067.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Upstream authentication now behaves like a standard IMAP client. Secrets are
+  held only in server memory and are supplied by an interactive `server run`
+  prompt, `auth start --secret-prompt`, a protected file/descriptor, the GUI, or
+  the environment fallback. Nothing is encrypted or persisted (G124; D023,
+  D066).
+- The local IMAP surface uses one login. Per-account local-user lists were
+  removed from configuration, TOML import/export, database models, control
+  requests, CLI, and both GUIs (G124; D067).
+- `auth` is reduced to `status`, `list`, `start`, and `revoke`. `account add`
+  defers authentication; a running server is required to store the credential
+  in memory (G124).
+
+### Removed
+
+- Encrypted credential vault, Argon2id/XChaCha20-Poly1305 key wrapping,
+  locked/unlocked server states, vault passphrases, `auth init|verify|unlock|
+  lock|import`, and `auth user *` management (G124).
+- Vault tables via the new `m20261220_000011_drop_vault_tables` migration.
+  The legacy `accounts.local_users` column remains for schema compatibility but
+  is unused.
+- `argon2` and `chacha20poly1305` dependencies and `src/vault.rs`.
+
 ### Added
+
+- Runtime credential store and prompt provider with control-socket
+  `SetCredential`/`ClearCredential`, startup prompting, and pending-state reset
+  on process restart (G124; D066).
 
 - Encrypted credential vault with Argon2id key derivation, per-account
   XChaCha20-Poly1305 data keys, locked/unlocked server states, protected

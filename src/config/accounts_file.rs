@@ -41,8 +41,6 @@ pub(super) struct AccountEntry {
     #[serde(default = "default_backoff_seconds")]
     backoff_seconds: u64,
     #[serde(default)]
-    local_users: Vec<String>,
-    #[serde(default)]
     cached_only_serving: bool,
     #[serde(default)]
     sync_policy: SyncPolicyEntry,
@@ -174,7 +172,6 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
         allow_plaintext: entry.allow_plaintext,
         connection_limit: entry.connection_limit,
         backoff: Duration::from_secs(entry.backoff_seconds),
-        local_users: entry.local_users,
         cached_only_serving: entry.cached_only_serving,
         sync_policy: SyncPolicyConfig {
             download_recent_days: entry.sync_policy.download_recent_days,
@@ -264,7 +261,6 @@ username = "alice@work.example"
 auth_reference = "work-credentials"
 connection_limit = 2
 backoff_seconds = 15
-local_users = ["alice"]
 [accounts.sync_policy]
 download_recent_days = 30
 download_on_demand = true
@@ -275,7 +271,6 @@ host = "imap.personal.example"
 security = "starttls"
 username = "alice@personal.example"
 auth_reference = "personal-credentials"
-local_users = ["alice", "bob"]
 "#,
         );
         let accounts = load_accounts_file(&path).unwrap();
@@ -286,7 +281,6 @@ local_users = ["alice", "bob"]
         assert_eq!(accounts[0].backoff, Duration::from_secs(15));
         assert_eq!(accounts[0].sync_policy.download_recent_days, Some(30));
         assert_eq!(accounts[1].upstream.security, SecurityMode::StartTls);
-        assert_eq!(accounts[1].local_users, vec!["alice", "bob"]);
     }
 
     #[test]

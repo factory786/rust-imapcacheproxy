@@ -206,8 +206,8 @@ For any feature request, update the documentation **before** writing code:
    requested behavior. Keep requirement wording testable.
 2. **`DESIGN.md`** — update the architecture: affected subsystems, interfaces,
    data formats, key handling, and security implications. If the change affects
-   the key hierarchy, vault format, cryptography, or authentication wrapping,
-   follow the change-control process in `AGENTS.md` §8 first.
+   secret handling, credential persistence, cryptography, or authentication
+   wrapping, follow the change-control process in `AGENTS.md` §8 first.
 3. **`IMPLEMENTATION_PLAN.md`** — update the implementation plan if requested
    behaviour include it.
 4. **`GOALS.md`** — add the new goal(s) with a stable `G<n>` ID, detail, and

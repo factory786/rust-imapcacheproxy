@@ -197,7 +197,6 @@ async fn web_gui_requires_token_and_cookie_and_manages_accounts_and_auth() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["ok"], true);
     assert_eq!(body["data"]["accounts"][0]["name"], "demo");
-    assert_eq!(body["data"]["vault"]["configured"], false);
 
     let response = server
         .request(
@@ -213,16 +212,7 @@ async fn web_gui_requires_token_and_cookie_and_manages_accounts_and_auth() {
                 "tls_server_name": null,
                 "allow_plaintext": false,
                 "connection_limit": 1,
-                "backoff_seconds": 30,
-                "local_users": ["bob"],
-                "auth_now": false,
-                "auth_method": "password",
-                "secret": null,
-                "certificate_file": null,
-                "oauth_token_endpoint": null,
-                "oauth_client_id": null,
-                "oauth_scope": null,
-                "vault_passphrase": null
+                "backoff_seconds": 30
             })),
             true,
         )
@@ -257,19 +247,6 @@ async fn web_gui_requires_token_and_cookie_and_manages_accounts_and_auth() {
     let response = server
         .request(
             Method::POST,
-            "/api/auth/init",
-            Some(json!({
-                "username": "local",
-                "passphrase": "correct horse battery staple"
-            })),
-            true,
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let response = server
-        .request(
-            Method::POST,
             "/api/auth/start",
             Some(json!({
                 "account": "demo",
@@ -278,40 +255,26 @@ async fn web_gui_requires_token_and_cookie_and_manages_accounts_and_auth() {
                 "certificate_file": null,
                 "oauth_token_endpoint": null,
                 "oauth_client_id": null,
-                "oauth_scope": null,
-                "vault_passphrase": "correct horse battery staple"
+                "oauth_scope": null
             })),
             true,
         )
         .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     let response = server
         .request(Method::GET, "/api/snapshot", None, true)
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body["data"]["auth"][0]["has_secret"], true);
-    assert_eq!(body["data"]["vault"]["configured"], true);
-    assert_eq!(body["data"]["users"][0]["username"], "local");
-
+    assert_eq!(body["data"]["auth"][0]["has_secret"], false);
     let response = server
         .request(
             Method::POST,
             "/api/auth/revoke",
-            Some(json!({
-                "account": "demo",
-                "secret_type": "password",
-                "vault_passphrase": "correct horse battery staple"
-            })),
+            Some(json!({"account": "demo"})),
             true,
         )
         .await;
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let response = server
-        .request(Method::GET, "/api/snapshot", None, true)
-        .await;
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["data"]["auth"][0]["has_secret"], false);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

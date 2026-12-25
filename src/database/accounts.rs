@@ -56,9 +56,6 @@ impl Database {
             let settings = StoredSettings::from_config(config);
             let settings_json = serde_json::to_string(&settings)
                 .map_err(|error| Error::Database(format!("serialize account settings: {error}")))?;
-            let local_users = serde_json::to_string(&config.local_users).map_err(|error| {
-                Error::Database(format!("serialize account local users: {error}"))
-            })?;
             let model = if let Some(existing) = existing {
                 let mut active: account::ActiveModel = existing.into();
                 active.uuid = Set(uuid);
@@ -73,7 +70,6 @@ impl Database {
                 active.connection_limit = Set(i32::from(config.connection_limit));
                 active.backoff_seconds = Set(config.backoff.as_secs() as i64);
                 active.lifecycle = Set(config.lifecycle.as_str().to_string());
-                active.local_users = Set(local_users);
                 active.cached_only_serving = Set(config.cached_only_serving);
                 active.settings_json = Set(settings_json);
                 active.updated_at = Set(now_epoch());
@@ -93,7 +89,6 @@ impl Database {
                     backoff_seconds: Set(config.backoff.as_secs() as i64),
                     status: Set("unknown".to_string()),
                     lifecycle: Set(config.lifecycle.as_str().to_string()),
-                    local_users: Set(local_users),
                     cached_only_serving: Set(config.cached_only_serving),
                     settings_json: Set(settings_json),
                     created_at: Set(now_epoch()),
@@ -180,9 +175,7 @@ impl Database {
                 sea_orm::DatabaseBackend::Sqlite,
                 "SELECT a.local_name, a.uuid, a.lifecycle,
                         COALESCE(aa.auth_method, 'password') AS auth_method,
-                        COALESCE(aa.auth_state, 'pending') AS auth_state,
-                        EXISTS(SELECT 1 FROM vault_credentials vc
-                               WHERE vc.account_uuid = a.uuid) AS has_secret
+                        COALESCE(aa.auth_state, 'pending') AS auth_state
                  FROM accounts a
                  LEFT JOIN account_auth aa ON aa.account_uuid = a.uuid
                  ORDER BY a.local_name",
@@ -208,64 +201,14 @@ impl Database {
                         .try_get("", "auth_state")
                         .map_err(|error| Error::Database(format!("decode auth state: {error}")))?,
                     has_secret: row
-                        .try_get::<i64>("", "has_secret")
-                        .map(|value| value != 0)
+                        .try_get::<String>("", "auth_state")
+                        .map(|state| state == "authenticated")
                         .map_err(|error| {
                             Error::Database(format!("decode secret state: {error}"))
                         })?,
                 })
             })
             .collect()
-    }
-
-    /// Mark every account as locked when the vault locks.
-    pub async fn mark_all_account_auth_locked(&self) -> Result<()> {
-        self.connection()
-            .execute_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Sqlite,
-                "INSERT INTO account_auth (account_uuid, auth_method, auth_state, updated_at)
-                 SELECT uuid, 'password', 'locked', ? FROM accounts
-                 WHERE true
-                 ON CONFLICT(account_uuid) DO UPDATE SET
-                   auth_state = 'locked',
-                   updated_at = excluded.updated_at",
-                vec![now_epoch().into()],
-            ))
-            .await
-            .map_err(db_error)?;
-        Ok(())
-    }
-
-    /// Restore per-account states after the vault unlocks.
-    pub async fn restore_account_auth_states(&self) -> Result<()> {
-        self.connection()
-            .execute_raw(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Sqlite,
-                "INSERT INTO account_auth (account_uuid, auth_method, auth_state, updated_at)
-                 SELECT a.uuid, COALESCE(aa.auth_method, 'password'),
-                        CASE
-                          WHEN COALESCE(aa.auth_state, 'pending') IN ('expired', 'failed')
-                            THEN aa.auth_state
-                          WHEN COALESCE(aa.auth_method, 'password') = 'kerberos'
-                            OR EXISTS(
-                              SELECT 1 FROM vault_credentials vc
-                              WHERE vc.account_uuid = a.uuid
-                            )
-                            THEN 'authenticated'
-                          ELSE 'pending'
-                        END,
-                        ?
-                 FROM accounts a
-                 LEFT JOIN account_auth aa ON aa.account_uuid = a.uuid
-                 WHERE true
-                 ON CONFLICT(account_uuid) DO UPDATE SET
-                   auth_state = excluded.auth_state,
-                   updated_at = excluded.updated_at",
-                vec![now_epoch().into()],
-            ))
-            .await
-            .map_err(db_error)?;
-        Ok(())
     }
 
     /// Find one account row by its credential reference.
@@ -281,7 +224,7 @@ impl Database {
     }
 
     /// Read one account's stored authentication method.
-    pub async fn account_auth_method(&self, name: &str) -> Result<crate::vault::AuthMethod> {
+    pub async fn account_auth_method(&self, name: &str) -> Result<crate::auth::AuthMethod> {
         let row = self
             .connection()
             .query_one_raw(sea_orm::Statement::from_sql_and_values(
@@ -305,8 +248,8 @@ impl Database {
     pub async fn set_account_auth(
         &self,
         name: &str,
-        method: crate::vault::AuthMethod,
-        state: crate::vault::AuthState,
+        method: crate::auth::AuthMethod,
+        state: crate::auth::AuthState,
     ) -> Result<()> {
         let row = account::Entity::find()
             .filter(account::Column::LocalName.eq(name))
@@ -330,6 +273,18 @@ impl Database {
                     now_epoch().into(),
                 ],
             ))
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Runtime credentials do not survive a server restart, so previously
+    /// authenticated rows must return to pending when a new process starts.
+    pub async fn reset_transient_auth_states(&self) -> Result<()> {
+        self.connection()
+            .execute_unprepared(
+                "UPDATE account_auth SET auth_state = 'pending' WHERE auth_state = 'authenticated'",
+            )
             .await
             .map_err(db_error)?;
         Ok(())
@@ -570,7 +525,6 @@ fn account_config_from_model(model: account::Model) -> Result<AccountConfig> {
     let settings: StoredSettings = serde_json::from_str(&model.settings_json).unwrap_or_default();
     let (sync_policy, local_move_policy, retention, mailbox_policies, smtp) =
         settings.into_config();
-    let local_users: Vec<String> = serde_json::from_str(&model.local_users).unwrap_or_default();
     Ok(AccountConfig {
         uuid: model.uuid,
         lifecycle: model.lifecycle.parse().unwrap_or(AccountLifecycle::Active),
@@ -595,7 +549,6 @@ fn account_config_from_model(model: account::Model) -> Result<AccountConfig> {
         backoff: std::time::Duration::from_secs(u64::try_from(model.backoff_seconds).map_err(
             |_| Error::Database(format!("invalid account backoff {}", model.backoff_seconds)),
         )?),
-        local_users,
         cached_only_serving: model.cached_only_serving,
         sync_policy,
         local_move_policy,
@@ -805,11 +758,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_configs_round_trip_policy_and_local_users() {
+    async fn account_configs_round_trip_policy() {
         let dir = TestDir::new();
         let database = database(&dir).await;
         let mut config = account("work", "imap.work.example");
-        config.local_users = vec!["alice".to_string()];
         config.cached_only_serving = true;
         config.sync_policy.download_recent_days = Some(14);
         config.local_move_policy = LocalDestinationMovePolicy::CopyOnly;
@@ -824,7 +776,6 @@ mod tests {
         database.sync_accounts(&[config]).await.unwrap();
 
         let loaded = database.account_config_by_name("work").await.unwrap();
-        assert_eq!(loaded.local_users, vec!["alice".to_string()]);
         assert!(loaded.cached_only_serving);
         assert_eq!(loaded.sync_policy.download_recent_days, Some(14));
         assert_eq!(

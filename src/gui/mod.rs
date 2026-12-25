@@ -9,9 +9,7 @@ use anyhow::{bail, Result};
 use crate::cli::GuiArgs;
 
 pub use operator::{
-    AddAccountRequest, AddUserRequest, AuthRow, GrantRequest, InitVaultRequest, Operator,
-    PassphraseRequest, PasswdRequest, RemoveUserRequest, RevokeRequest, RevokeUserRequest,
-    Snapshot, StartAuthRequest, UserRow, VaultStatus,
+    AddAccountRequest, AuthRow, Operator, RevokeRequest, Snapshot, StartAuthRequest,
 };
 
 /// Which GUI view to open first.

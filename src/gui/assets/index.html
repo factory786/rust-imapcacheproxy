@@ -13,7 +13,7 @@
       <span class="mark" aria-hidden="true">IC</span>
       <div>
         <h1>imapcacheproxy</h1>
-        <p>Local account and credential control</p>
+        <p>Local account and upstream authentication control</p>
       </div>
     </div>
     <nav aria-label="GUI sections">
@@ -53,98 +53,40 @@
       <div class="page-heading">
         <div>
           <h2>Authentication</h2>
-          <p>Credential-vault state, upstream authentication, and local vault users.</p>
+          <p>Upstream credentials live only in the running server process.</p>
         </div>
         <div class="actions">
           <button type="button" id="refresh-auth" class="secondary">Refresh</button>
         </div>
       </div>
 
-      <div class="status-grid">
-        <div class="status-card"><span>Configured</span><strong id="vault-configured">—</strong></div>
-        <div class="status-card"><span>Unlocked</span><strong id="vault-unlocked">—</strong></div>
-        <div class="status-card"><span>Vault users</span><strong id="vault-users">—</strong></div>
-        <div class="status-card"><span>Credentials</span><strong id="vault-credentials">—</strong></div>
-      </div>
-
-      <div class="panel-grid">
-        <form id="vault-form" class="panel">
-          <h3>Vault</h3>
-          <label>Vault user <input name="username" value="local" autocomplete="username"></label>
-          <label>Vault passphrase <input name="passphrase" type="password" autocomplete="current-password" required></label>
-          <div class="actions wrap">
-            <button type="submit" data-vault-action="init">Initialize</button>
-            <button type="submit" data-vault-action="unlock" class="secondary">Unlock</button>
-            <button type="submit" data-vault-action="verify" class="secondary">Verify</button>
-            <button type="button" id="lock-vault" class="secondary">Lock</button>
-          </div>
-        </form>
-
-        <form id="start-auth-form" class="panel">
-          <h3>Start authentication</h3>
+      <form id="start-auth-form" class="panel">
+        <h3>Authenticate account</h3>
+        <div class="form-grid">
           <label>Account <select name="account" id="auth-account" required></select></label>
           <label>Method
             <select name="method">
               <option value="password">Password</option>
               <option value="oauth">OAuth refresh token</option>
-              <option value="client-certificate">Client certificate</option>
+              <option value="client_certificate">Client certificate</option>
               <option value="kerberos">Kerberos</option>
               <option value="auto">Auto</option>
             </select>
           </label>
-          <label>Secret <input name="secret" type="password" autocomplete="off"></label>
+          <label>Upstream secret <input name="secret" type="password" autocomplete="off"></label>
           <label>Certificate PEM path <input name="certificate_file" autocomplete="off"></label>
           <label>OAuth token endpoint <input name="oauth_token_endpoint" autocomplete="off"></label>
           <label>OAuth client ID <input name="oauth_client_id" autocomplete="off"></label>
           <label>OAuth scope <input name="oauth_scope" autocomplete="off"></label>
-          <label>Vault passphrase <input name="vault_passphrase" type="password" autocomplete="current-password"></label>
-          <button type="submit">Store authentication</button>
-          <p class="hint">OAuth device-code enrollment stays in the CLI. Paste an existing refresh token here.</p>
-        </form>
-      </div>
+        </div>
+        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database. OAuth device-code enrollment stays in the CLI.</p>
+        <button type="submit">Authenticate for this server run</button>
+      </form>
 
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Account</th><th>Lifecycle</th><th>Method</th><th>State</th><th>Secret</th><th>Revoke</th></tr></thead>
+          <thead><tr><th>Account</th><th>Lifecycle</th><th>Method</th><th>State</th><th>Credential</th><th>Revoke</th></tr></thead>
           <tbody id="auth-body"></tbody>
-        </table>
-      </div>
-
-      <div class="panel-grid">
-        <form id="add-user-form" class="panel">
-          <h3>Add vault user</h3>
-          <label>Username <input name="name" autocomplete="username" required></label>
-          <label>New passphrase <input name="new_passphrase" type="password" autocomplete="new-password" required></label>
-          <label>Current vault passphrase <input name="vault_passphrase" type="password" autocomplete="current-password" required></label>
-          <button type="submit">Add user</button>
-        </form>
-
-        <form id="user-access-form" class="panel">
-          <h3>User access</h3>
-          <label>User <select name="user" id="user-select" required></select></label>
-          <label>Account <select name="account" id="access-account" required></select></label>
-          <label>Target user passphrase <input name="user_passphrase" type="password" autocomplete="off"></label>
-          <label>Current vault passphrase <input name="vault_passphrase" type="password" autocomplete="current-password" required></label>
-          <div class="actions wrap">
-            <button type="submit" data-user-action="grant">Grant</button>
-            <button type="submit" data-user-action="revoke" class="secondary">Revoke access</button>
-            <button type="submit" data-user-action="remove" class="danger">Remove user</button>
-          </div>
-        </form>
-
-        <form id="passwd-form" class="panel">
-          <h3>Change user passphrase</h3>
-          <label>User <select name="user" id="passwd-user" required></select></label>
-          <label>Current user passphrase <input name="old_passphrase" type="password" autocomplete="current-password" required></label>
-          <label>New user passphrase <input name="new_passphrase" type="password" autocomplete="new-password" required></label>
-          <button type="submit">Change passphrase</button>
-        </form>
-      </div>
-
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Vault user</th><th>ID</th><th>Account keys</th></tr></thead>
-          <tbody id="users-body"></tbody>
         </table>
       </div>
     </section>
@@ -172,25 +114,9 @@
         <label>TLS server name <input name="tls_server_name"></label>
         <label>Connection limit <input name="connection_limit" type="number" min="1" value="1"></label>
         <label>Backoff seconds <input name="backoff_seconds" type="number" min="0" value="30"></label>
-        <label>Local users <input name="local_users" placeholder="alice, bob"></label>
         <label class="check"><input name="allow_plaintext" type="checkbox"> Allow plaintext upstream</label>
-        <label class="check"><input name="auth_now" type="checkbox" checked> Authenticate now</label>
-        <label>Authentication method
-          <select name="auth_method">
-            <option value="password">Password</option>
-            <option value="oauth">OAuth refresh token</option>
-            <option value="client-certificate">Client certificate</option>
-            <option value="kerberos">Kerberos</option>
-            <option value="auto">Auto</option>
-          </select>
-        </label>
-        <label>Secret <input name="secret" type="password" autocomplete="off"></label>
-        <label>Certificate PEM path <input name="certificate_file"></label>
-        <label>OAuth token endpoint <input name="oauth_token_endpoint"></label>
-        <label>OAuth client ID <input name="oauth_client_id"></label>
-        <label>OAuth scope <input name="oauth_scope"></label>
-        <label>Vault passphrase <input name="vault_passphrase" type="password" autocomplete="current-password"></label>
       </div>
+      <p class="hint">After adding, authenticate on the Authentication page.</p>
       <div class="actions">
         <button type="button" id="cancel-account-dialog" class="secondary">Cancel</button>
         <button type="submit">Add account</button>

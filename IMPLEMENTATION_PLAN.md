@@ -1457,7 +1457,7 @@ ignored real-client test.
 read-only only when both global and per-account opt-ins are enabled.
 
 **Scope:**
-- Persist the local-user access list across removal.
+- Preserve account lifecycle and cached data across removal.
 - Add global and per-account cached-only serving settings.
 - Enforce read-only IMAP operations and no upstream contact.
 - Return not-cached or unavailable on cache misses.
@@ -1470,7 +1470,7 @@ read-only only when both global and per-account opt-ins are enabled.
 
 **Implementation evidence:** `src/config/settings.rs` defines the lifecycle;
 `src/database/migrations/m20261218_000009_add_account_lifecycle.rs` persists
-lifecycle, local users, and the per-account opt-in; `account remove` retains
+lifecycle and the per-account opt-in; `account remove` retains
 data and `account purge` deletes it. The service and session layers enforce the
 global plus per-account serving permission, the read-only command allowlist,
 upstream isolation, cache-miss semantics, and cached-only reporting. See
@@ -1501,7 +1501,9 @@ or mounted secret files without restart.
 
 **Dependencies:** G115, G116; security review under `AGENTS.md` §8.
 
-**Status:** ✅ Complete.
+**Status:** ✅ Complete, then superseded by G124. The encrypted vault and
+locked/unlocked states were removed; runtime authentication now covers
+G119 behavior. See Milestone 27.
 
 ## Milestone 25 — Multi-User Vault Access
 
@@ -1518,19 +1520,20 @@ they are authorized for, with per-user key wrapping and passphrase rotation.
 
 **Dependencies:** G118, G119.
 
-**Status:** ✅ Complete. This was the final required milestone.
+**Status:** ✅ Complete, then superseded by G124. Multi-user vault support was
+removed with the vault. One local IMAP login now grants access to the account
+namespace.
 
 ## Milestone 26 — Post-Release Hardening and Operator GUI
 
-**Goals:** G121, G122, G123.
+**Goals:** G121 (obsolete), G122, G123.
 
-**Exit condition:** Failed vault unlocks are throttled and audited, upstream
+**Exit condition:** Upstream
 authentication can be selected from server capabilities without downgrading
 TLS, and account/authentication management is available through loopback web
 and native desktop GUIs.
 
 **Scope:**
-- Vault unlock throttling, uniform failure responses, and audit events.
 - CAPABILITY-based `--auth-method auto` selection with explicit override.
 - Loopback web and native desktop GUI for account and auth management.
 
@@ -1620,18 +1623,38 @@ and revisit conditions are in `DECISIONS.md`.
 | 21 | Remaining backlog completion | G107, G108, G109, G110, G111, G112, G113, G114 | Complete | D017, D018, D019, D033, D048, D055, D064 |
 | 22 | Account management and runtime control plane | G115, G116 | Complete | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
-| 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
-| 25 | Multi-user vault access | G120 | ✅ Complete | D042 |
-| 26 | Post-release hardening and operator GUI | G121, G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
+| 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete, vault superseded by G124 | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
+| 25 | Multi-user vault access | G120 | ✅ Complete, superseded by G124 | D042 |
+| 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
+| 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 
-Milestones 10–25 are complete. Milestone 25 implemented multi-user vault key
-wrapping as the final required milestone. Milestone 26 is post-release work:
-G122 and G123 are complete, and G121 remains backlog.
+Milestones 10–25 are complete, but Milestone 24's encrypted vault and
+Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces them
+with runtime-only upstream credentials and one local IMAP login. Milestone 26 is
+post-release work: G122 and G123 are complete, and G121 is obsolete.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+
+### 2026-12-15 — G124 — Single-user prompt authentication
+
+- **Operator request:** Remove local multi-user support and remove encrypted
+  local-password storage of upstream credentials. Behave like a standard IMAP
+  client that prompts for username and password.
+- **Outcome:** Added `src/auth.rs` with an in-memory `CredentialStore`;
+  replaced `VaultCredentialProvider` with `PromptCredentialProvider`; removed
+  `local_users` from configuration, account files, database entities, control
+  requests, CLI, and GUIs; deleted `src/vault.rs` and `tests/auth_vault.rs`;
+  reduced the CLI to `auth status|list|start|revoke`; added a migration that
+  drops vault tables. `server run` prompts for missing active-account
+  credentials when stdin is a terminal. A running server accepts `auth start`
+  and `auth revoke` through the control socket.
+- **Security:** Secrets remain in server memory only. They are never stored in
+  SQLite, TOML, argv, URLs, logs, or browser storage. The existing protected
+  file and inherited file-descriptor paths remain available for container and
+  GUI use.
 
 ### 2026-12-15 — Milestones 22–25 — Account management, cached-only access, and credential vault
 
@@ -2304,7 +2327,7 @@ Date:
 | Search engine | Implemented: SQLite FTS5 inside `src/database/search.rs`, behind the service search API | D016 |
 | Configuration format | Implemented: TOML; complete file loading and account import | D007, D010 |
 | Multiple upstream accounts | Implemented; database-authoritative with stable UUIDs | D007, D024, D025 |
-| Credential storage | Environment variables keyed by `auth_reference`; encrypted vault pending G118 | D023, D030, D031 |
+| Credential storage | Runtime-only memory store keyed by `auth_reference`; prompt, protected file/descriptor, and environment fallback; nothing persisted (G124) | D023, D066, D067 |
 | SMTP implementation | Implemented (G93) | D020, D034, D063 |
 | Operator web GUI | Implemented: axum 0.8, loopback only | D065 |
 | Native desktop GUI | Implemented: eframe/egui 0.38.1 | D065 |

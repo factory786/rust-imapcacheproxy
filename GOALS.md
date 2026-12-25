@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 complete; cached-only access, credential vault, dynamic authentication, multi-user vault, capability-based auto authentication, and operator GUI goals G117–G120, G122, and G123 achieved. Milestone 26 remains partial because G121 is not implemented.
+**Status:** Active development — Milestones 21–27 complete; cached-only access, capability-based auto authentication, operator GUI, and single-user runtime prompt authentication goals G117–G120, G122, G123, and G124 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support. G121 is deferred as obsolete. Milestone 26 is partial only because G121 no longer applies.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -75,9 +75,9 @@ _Last updated: 2026-12-15._
 | 15. Future extensions | 6 | 0 | 0 | 0 |
 | 15.1 IMAP client compatibility | 4 | 0 | 0 | 0 |
 | 15.2 Remaining backlog completion | 8 | 0 | 0 | 0 |
-| 15.3 Account management and credential vault | 6 | 0 | 0 | 0 |
-| 15.4 Post-release hardening backlog | 2 | 0 | 1 | 0 |
-| **Total** | **123** | **0** | **1** | **0** |
+| 15.3 Account management and runtime authentication | 7 | 0 | 0 | 0 |
+| 15.4 Post-release hardening backlog | 2 | 0 | 0 | 1 |
+| **Total** | **124** | **0** | **0** | **1** |
 
 ### Foundation delivery — 2026-12-15
 
@@ -3564,11 +3564,12 @@ may extend `server`.
 
 ---
 
-# 15.3 Account management and credential vault
+# 15.3 Account management and runtime authentication
 
 These goals define the database-authoritative account model, cached-only access,
-runtime control plane, encrypted credential vault, dynamic authentication, and
-final multi-user vault support. They are planned after Milestone 21.
+the runtime control plane, and runtime upstream authentication. G118 and G120
+historically implemented an encrypted multi-user vault; G124 removed it in favor
+of single-user prompt authentication. Historical evidence is retained below.
 
 ### G115 — Make the account database authoritative and add account management CLI ✅
 
@@ -3765,7 +3766,10 @@ default remains denial.
 
 **Commit:** `01ad864`.
 
-### G118 — Implement encrypted credential vault ✅
+### G118 — Implement encrypted credential vault ✅ (superseded by G124)
+
+**Status note:** Historical evidence only. G124 removed the vault implementation,
+CLI commands, and tests. Current behavior is defined by G124.
 
 **Decision links:** D030, D031, D041, D047, D052, D057.
 
@@ -3921,7 +3925,10 @@ defaults and OS key-store integration remain operator decisions (D045, D046).
 
 **Commit:** `f41a080`.
 
-### G120 — Add multi-user vault key wrapping ✅
+### G120 — Add multi-user vault key wrapping ✅ (superseded by G124)
+
+**Status note:** Historical evidence only. G124 removed multi-user vault support
+and per-account local-user lists. Current behavior is defined by G124.
 
 **Decision links:** D042.
 
@@ -3989,6 +3996,61 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 
 **Commit:** `f41a080`.
 
+## G124 — Remove local multi-user support and encrypted credential storage ✅
+
+**Decision links:** D023, D032, D041, D045, D046, D056, D066, D067.
+
+**Acceptance criteria:**
+- Local multi-user support is removed from configuration, TOML import/export,
+  database models, control requests, CLI arguments, and both GUIs.
+- Account records contain no per-account local-user access list.
+- Upstream passwords, tokens, and private keys are never encrypted or
+  persisted by the project. There is no vault passphrase or secret database
+  column.
+- `server run` prompts for missing active-account upstream credentials when
+  stdin is a terminal. A running server accepts `auth start` and `auth revoke`.
+- Secrets remain in process memory only and are cleared when the process exits.
+- CLI and GUI help do not advertise removed vault or local-user commands.
+- Existing databases migrate without losing accounts, mailboxes, or messages.
+
+**Implementation evidence (2026-12-15, Milestone 27):**
+- `src/auth.rs` adds `AuthMethod`, `AuthState`, `CredentialKind`,
+  `OAuthMetadata`, `StoredCredential`, and the in-memory `CredentialStore`.
+- `src/upstream/credentials.rs` replaces `VaultCredentialProvider` with
+  `PromptCredentialProvider`, which resolves from `CredentialStore` and then the
+  environment fallback. `EnvironmentCredentialProvider` remains.
+- `src/main.rs` prompts for missing credentials at startup, handles
+  `auth status|list|start|revoke`, and no longer unlocks a vault.
+- `src/control.rs` exposes `SetCredential` and `ClearCredential`; `status`
+  reports `credential_available`; previously authenticated rows reset to pending
+  at server startup.
+- `src/config/settings.rs`, `src/config/accounts_file.rs`,
+  `src/database/entities/account.rs`, and `src/database/accounts.rs` no longer
+  read or write `local_users`.
+- `src/gui/operator.rs`, `src/gui/web.rs`, `src/gui/native.rs`, and
+  `src/gui/assets/*` expose account lifecycle plus runtime authentication only.
+- `src/vault.rs` and `tests/auth_vault.rs` were deleted; `argon2` and
+  `chacha20poly1305` dependencies were removed. The new
+  `m20261220_000011_drop_vault_tables` migration drops vault tables.
+
+**Verification:**
+- `cargo test`: 324 library tests passed, plus 1 control-plane, 1 GUI, 4
+  IMAP codec, 19 IMAP integration, 3 RPC adapter, and 3 sync adapter tests.
+  One real-client test was ignored because it requires external clients.
+- `cargo check` passed before the test run.
+- The GUI integration test verifies account creation, lifecycle, cached-only
+  toggling, purge, and that authentication start/revoke correctly report that a
+  running server is required.
+
+**Commit:** `90dd8f1` — `feat(G124): replace credential vault with runtime
+prompt auth`.
+
+**Known limitations:**
+- The legacy `accounts.local_users` column remains in the schema for
+  compatibility but is unused.
+- Runtime credentials must be re-entered after a server restart.
+- OAuth device-code enrollment remains CLI-only.
+
 # 15.4 Post-release hardening goals (Milestone 26)
 
 These goals cover post-release hardening and operator tooling. They are not
@@ -3996,9 +4058,12 @@ required for the Milestone 25 exit condition and are not part of the original
 G117–G120 request. They are recorded so the remaining security and
 compatibility work is explicit.
 
-## G121 — Throttle failed vault unlocks and record authentication audit events ⬜
+## G121 — Throttle failed vault unlocks and record authentication audit events ⏸️ Deferred
 
 **Decision links:** D030, D041, D057.
+
+**Status note:** Obsolete. The vault was removed by G124, so unlock throttling
+and vault audit events no longer apply. Deferred rather than implemented.
 
 **Acceptance criteria:**
 - Repeated failed vault unlocks are delayed with bounded exponential backoff.

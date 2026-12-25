@@ -33,8 +33,6 @@ struct ConfigFile {
     #[serde(default)]
     cached_only_serving: Option<bool>,
     #[serde(default)]
-    vault_username: Option<String>,
-    #[serde(default)]
     log_level: Option<String>,
     #[serde(default)]
     database_path: Option<PathBuf>,
@@ -112,10 +110,6 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         cached_only_serving: file
             .cached_only_serving
             .unwrap_or(defaults.cached_only_serving),
-        vault_passphrase_file: None,
-        vault_passphrase_fd: None,
-        vault_passphrase_prompt: false,
-        vault_username: file.vault_username,
         reload_interval: file
             .reload_interval_seconds
             .map(Duration::from_secs)

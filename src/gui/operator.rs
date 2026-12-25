@@ -1,7 +1,7 @@
 //! Thin operator backend shared by the web and native GUIs.
 //!
 //! The backend invokes the existing CLI command surface so the GUI never grows
-//! a second account, authentication, or vault implementation.
+//! a second account or authentication implementation.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -37,40 +37,11 @@ pub struct AuthRow {
     pub has_secret: bool,
 }
 
-/// Vault user returned by `auth user list --json`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct UserRow {
-    pub id: u64,
-    pub username: String,
-    pub account_keys: u64,
-}
-
-/// Vault status returned by `auth status --json`.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct VaultStatus {
-    #[serde(default)]
-    pub configured: bool,
-    #[serde(default)]
-    pub unlocked: bool,
-    #[serde(default)]
-    pub users: u64,
-    #[serde(default)]
-    pub credentials: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct UserList {
-    #[serde(default)]
-    users: Vec<UserRow>,
-}
-
-/// One consistent view of accounts, authentication, and vault users.
+/// One consistent view of accounts and authentication state.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub accounts: Vec<AccountRow>,
     pub auth: Vec<AuthRow>,
-    pub users: Vec<UserRow>,
-    pub vault: VaultStatus,
 }
 
 /// Account creation request shared by both GUI modes.
@@ -86,22 +57,6 @@ pub struct AddAccountRequest {
     pub allow_plaintext: bool,
     pub connection_limit: u16,
     pub backoff_seconds: u64,
-    pub local_users: Vec<String>,
-    pub auth_now: bool,
-    pub auth_method: String,
-    pub secret: Option<String>,
-    pub certificate_file: Option<String>,
-    pub oauth_token_endpoint: Option<String>,
-    pub oauth_client_id: Option<String>,
-    pub oauth_scope: Option<String>,
-    pub vault_passphrase: Option<String>,
-}
-
-impl Drop for AddAccountRequest {
-    fn drop(&mut self) {
-        zeroize_option(&mut self.secret);
-        zeroize_option(&mut self.vault_passphrase);
-    }
 }
 
 /// Authentication start request shared by both GUI modes.
@@ -114,122 +69,18 @@ pub struct StartAuthRequest {
     pub oauth_token_endpoint: Option<String>,
     pub oauth_client_id: Option<String>,
     pub oauth_scope: Option<String>,
-    pub vault_passphrase: Option<String>,
 }
 
 impl Drop for StartAuthRequest {
     fn drop(&mut self) {
         zeroize_option(&mut self.secret);
-        zeroize_option(&mut self.vault_passphrase);
     }
 }
 
-/// Vault passphrase request.
-#[derive(Deserialize)]
-pub struct PassphraseRequest {
-    pub passphrase: String,
-}
-
-impl Drop for PassphraseRequest {
-    fn drop(&mut self) {
-        self.passphrase.zeroize();
-    }
-}
-
-/// Vault initialization request.
-#[derive(Deserialize)]
-pub struct InitVaultRequest {
-    pub username: String,
-    pub passphrase: String,
-}
-
-impl Drop for InitVaultRequest {
-    fn drop(&mut self) {
-        self.passphrase.zeroize();
-    }
-}
-
-/// Revoke one account secret.
+/// Revoke one account's runtime credential.
 #[derive(Deserialize)]
 pub struct RevokeRequest {
     pub account: String,
-    pub secret_type: String,
-    pub vault_passphrase: String,
-}
-
-impl Drop for RevokeRequest {
-    fn drop(&mut self) {
-        self.vault_passphrase.zeroize();
-    }
-}
-
-/// Add a vault user.
-#[derive(Deserialize)]
-pub struct AddUserRequest {
-    pub name: String,
-    pub new_passphrase: String,
-    pub vault_passphrase: String,
-}
-
-impl Drop for AddUserRequest {
-    fn drop(&mut self) {
-        self.new_passphrase.zeroize();
-        self.vault_passphrase.zeroize();
-    }
-}
-
-/// Remove a vault user.
-#[derive(Deserialize)]
-pub struct RemoveUserRequest {
-    pub vault_passphrase: String,
-}
-
-impl Drop for RemoveUserRequest {
-    fn drop(&mut self) {
-        self.vault_passphrase.zeroize();
-    }
-}
-
-/// Grant one vault user access to one account.
-#[derive(Deserialize)]
-pub struct GrantRequest {
-    pub account: String,
-    pub user_passphrase: String,
-    pub vault_passphrase: String,
-}
-
-impl Drop for GrantRequest {
-    fn drop(&mut self) {
-        self.user_passphrase.zeroize();
-        self.vault_passphrase.zeroize();
-    }
-}
-
-/// Revoke one vault user's access to one account.
-#[derive(Deserialize)]
-pub struct RevokeUserRequest {
-    pub account: String,
-    pub vault_passphrase: String,
-}
-
-impl Drop for RevokeUserRequest {
-    fn drop(&mut self) {
-        self.vault_passphrase.zeroize();
-    }
-}
-
-/// Change one vault user's passphrase.
-#[derive(Deserialize)]
-pub struct PasswdRequest {
-    pub old_passphrase: String,
-    pub new_passphrase: String,
-}
-
-impl Drop for PasswdRequest {
-    fn drop(&mut self) {
-        self.old_passphrase.zeroize();
-        self.new_passphrase.zeroize();
-    }
 }
 
 fn zeroize_option(value: &mut Option<String>) {
@@ -270,10 +121,6 @@ impl Operator {
                 base_args.push("--storage-limit-bytes".to_string());
                 base_args.push(bytes.to_string());
             }
-            if let Some(user) = &args.config.vault_user {
-                base_args.push("--vault-user".to_string());
-                base_args.push(user.clone());
-            }
             base_args.push("--log-level".to_string());
             base_args.push(args.config.log_level.clone());
         }
@@ -289,15 +136,7 @@ impl Operator {
             serde_json::from_value(self.accounts()?).context("decode account list")?;
         let auth: Vec<AuthRow> =
             serde_json::from_value(self.auth_accounts()?).context("decode auth list")?;
-        let users: UserList = serde_json::from_value(self.users()?).context("decode users")?;
-        let vault: VaultStatus =
-            serde_json::from_value(self.vault_status()?).context("decode vault status")?;
-        Ok(Snapshot {
-            accounts,
-            auth,
-            users: users.users,
-            vault,
-        })
+        Ok(Snapshot { accounts, auth })
     }
 
     pub fn accounts(&self) -> Result<Value> {
@@ -310,14 +149,6 @@ impl Operator {
 
     pub fn auth_accounts(&self) -> Result<Value> {
         self.json(&["auth", "list", "--json"], Vec::new())
-    }
-
-    pub fn users(&self) -> Result<Value> {
-        self.json(&["auth", "user", "list", "--json"], Vec::new())
-    }
-
-    pub fn vault_status(&self) -> Result<Value> {
-        self.json(&["auth", "status", "--json"], Vec::new())
     }
 
     pub fn add_account(&self, request: AddAccountRequest) -> Result<Value> {
@@ -339,6 +170,9 @@ impl Operator {
             request.connection_limit.to_string(),
             "--backoff-seconds".to_string(),
             request.backoff_seconds.to_string(),
+            "--auth".to_string(),
+            "later".to_string(),
+            "--json".to_string(),
         ];
         if let Some(value) = &request.tls_server_name {
             command.push("--tls-server-name".to_string());
@@ -347,41 +181,7 @@ impl Operator {
         if request.allow_plaintext {
             command.push("--allow-plaintext".to_string());
         }
-        for user in &request.local_users {
-            command.push("--local-user".to_string());
-            command.push(user.clone());
-        }
-        command.push("--auth".to_string());
-        command.push(if request.auth_now { "now" } else { "later" }.to_string());
-        if request.auth_now {
-            command.push("--auth-method".to_string());
-            command.push(request.auth_method.clone());
-            if let Some(path) = &request.certificate_file {
-                command.push("--certificate-file".to_string());
-                command.push(path.clone());
-            }
-            if let Some(value) = &request.oauth_token_endpoint {
-                command.push("--oauth-token-endpoint".to_string());
-                command.push(value.clone());
-            }
-            if let Some(value) = &request.oauth_client_id {
-                command.push("--oauth-client-id".to_string());
-                command.push(value.clone());
-            }
-            if let Some(value) = &request.oauth_scope {
-                command.push("--oauth-scope".to_string());
-                command.push(value.clone());
-            }
-        }
-        command.push("--json".to_string());
-        let mut secrets = Vec::new();
-        if let Some(value) = request.secret.as_deref() {
-            secrets.push(("--secret-fd", SecretString::from(value)));
-        }
-        if let Some(value) = request.vault_passphrase.as_deref() {
-            secrets.push(("--vault-passphrase-fd", SecretString::from(value)));
-        }
-        self.json(&command, secrets)
+        self.json(&command, Vec::new())
     }
 
     pub fn set_lifecycle(&self, name: &str, action: &str) -> Result<Value> {
@@ -404,23 +204,6 @@ impl Operator {
 
     pub fn purge_account(&self, name: &str) -> Result<String> {
         self.text(&["account", "purge", name, "--yes"], Vec::new())
-    }
-
-    pub fn init_vault(&self, request: InitVaultRequest) -> Result<Value> {
-        let command = vec![
-            "auth".to_string(),
-            "init".to_string(),
-            "--username".to_string(),
-            request.username.clone(),
-            "--json".to_string(),
-        ];
-        self.json(
-            &command,
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.passphrase.as_str()),
-            )],
-        )
     }
 
     pub fn start_auth(&self, request: StartAuthRequest) -> Result<Value> {
@@ -452,119 +235,11 @@ impl Operator {
         if let Some(value) = request.secret.as_deref() {
             secrets.push(("--secret-fd", SecretString::from(value)));
         }
-        if let Some(value) = request.vault_passphrase.as_deref() {
-            secrets.push(("--vault-passphrase-fd", SecretString::from(value)));
-        }
         self.json(&command, secrets)
     }
 
     pub fn revoke(&self, request: RevokeRequest) -> Result<Value> {
-        self.json(
-            &[
-                "auth",
-                "revoke",
-                &request.account,
-                "--secret-type",
-                &request.secret_type,
-                "--json",
-            ],
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.vault_passphrase.as_str()),
-            )],
-        )
-    }
-
-    pub fn unlock(&self, request: PassphraseRequest) -> Result<Value> {
-        self.json(
-            &["auth", "unlock", "--json"],
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.passphrase.as_str()),
-            )],
-        )
-    }
-
-    pub fn lock(&self) -> Result<Value> {
-        self.json(&["auth", "lock", "--json"], Vec::new())
-    }
-
-    pub fn verify(&self, request: PassphraseRequest) -> Result<Value> {
-        self.json(
-            &["auth", "verify", "--json"],
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.passphrase.as_str()),
-            )],
-        )
-    }
-
-    pub fn add_user(&self, request: AddUserRequest) -> Result<Value> {
-        self.json(
-            &["auth", "user", "add", &request.name, "--json"],
-            vec![
-                (
-                    "--vault-passphrase-fd",
-                    SecretString::from(request.vault_passphrase.as_str()),
-                ),
-                (
-                    "--new-passphrase-fd",
-                    SecretString::from(request.new_passphrase.as_str()),
-                ),
-            ],
-        )
-    }
-
-    pub fn remove_user(&self, name: &str, request: RemoveUserRequest) -> Result<Value> {
-        self.json(
-            &["auth", "user", "remove", name, "--json"],
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.vault_passphrase.as_str()),
-            )],
-        )
-    }
-
-    pub fn grant(&self, name: &str, request: GrantRequest) -> Result<Value> {
-        self.json(
-            &["auth", "user", "grant", name, &request.account, "--json"],
-            vec![
-                (
-                    "--vault-passphrase-fd",
-                    SecretString::from(request.vault_passphrase.as_str()),
-                ),
-                (
-                    "--user-passphrase-fd",
-                    SecretString::from(request.user_passphrase.as_str()),
-                ),
-            ],
-        )
-    }
-
-    pub fn revoke_user(&self, name: &str, request: RevokeUserRequest) -> Result<Value> {
-        self.json(
-            &["auth", "user", "revoke", name, &request.account, "--json"],
-            vec![(
-                "--vault-passphrase-fd",
-                SecretString::from(request.vault_passphrase.as_str()),
-            )],
-        )
-    }
-
-    pub fn passwd(&self, name: &str, request: PasswdRequest) -> Result<Value> {
-        self.json(
-            &["auth", "user", "passwd", name, "--json"],
-            vec![
-                (
-                    "--old-passphrase-fd",
-                    SecretString::from(request.old_passphrase.as_str()),
-                ),
-                (
-                    "--new-passphrase-fd",
-                    SecretString::from(request.new_passphrase.as_str()),
-                ),
-            ],
-        )
+        self.json(&["auth", "revoke", &request.account, "--json"], Vec::new())
     }
 
     fn json(

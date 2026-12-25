@@ -10,10 +10,7 @@ use zeroize::Zeroize;
 
 use crate::cli::GuiArgs;
 
-use super::operator::{
-    AddAccountRequest, AddUserRequest, GrantRequest, InitVaultRequest, Operator, PassphraseRequest,
-    PasswdRequest, RemoveUserRequest, RevokeRequest, RevokeUserRequest, Snapshot, StartAuthRequest,
-};
+use super::operator::{AddAccountRequest, Operator, RevokeRequest, Snapshot, StartAuthRequest};
 use super::GuiPage;
 
 /// Start the native desktop GUI.
@@ -57,15 +54,6 @@ struct AccountForm {
     allow_plaintext: bool,
     connection_limit: String,
     backoff_seconds: String,
-    local_users: String,
-    auth_now: bool,
-    auth_method: String,
-    secret: String,
-    certificate_file: String,
-    oauth_token_endpoint: String,
-    oauth_client_id: String,
-    oauth_scope: String,
-    vault_passphrase: String,
 }
 
 impl Default for AccountForm {
@@ -81,23 +69,7 @@ impl Default for AccountForm {
             allow_plaintext: false,
             connection_limit: "1".to_string(),
             backoff_seconds: "30".to_string(),
-            local_users: String::new(),
-            auth_now: true,
-            auth_method: "password".to_string(),
-            secret: String::new(),
-            certificate_file: String::new(),
-            oauth_token_endpoint: String::new(),
-            oauth_client_id: String::new(),
-            oauth_scope: String::new(),
-            vault_passphrase: String::new(),
         }
-    }
-}
-
-impl AccountForm {
-    fn clear_secrets(&mut self) {
-        self.secret.zeroize();
-        self.vault_passphrase.zeroize();
     }
 }
 
@@ -109,8 +81,6 @@ struct AuthForm {
     oauth_token_endpoint: String,
     oauth_client_id: String,
     oauth_scope: String,
-    vault_passphrase: String,
-    revoke_secret_type: String,
 }
 
 impl Default for AuthForm {
@@ -123,8 +93,6 @@ impl Default for AuthForm {
             oauth_token_endpoint: String::new(),
             oauth_client_id: String::new(),
             oauth_scope: String::new(),
-            vault_passphrase: String::new(),
-            revoke_secret_type: "password".to_string(),
         }
     }
 }
@@ -132,29 +100,6 @@ impl Default for AuthForm {
 impl AuthForm {
     fn clear_secrets(&mut self) {
         self.secret.zeroize();
-        self.vault_passphrase.zeroize();
-    }
-}
-
-#[derive(Default)]
-struct UserForm {
-    new_name: String,
-    new_passphrase: String,
-    vault_passphrase: String,
-    user: String,
-    account: String,
-    user_passphrase: String,
-    old_passphrase: String,
-    replacement_passphrase: String,
-}
-
-impl UserForm {
-    fn clear_secrets(&mut self) {
-        self.new_passphrase.zeroize();
-        self.vault_passphrase.zeroize();
-        self.user_passphrase.zeroize();
-        self.old_passphrase.zeroize();
-        self.replacement_passphrase.zeroize();
     }
 }
 
@@ -170,9 +115,6 @@ struct NativeApp {
     receiver: Receiver<WorkerMessage>,
     account_form: AccountForm,
     auth_form: AuthForm,
-    user_form: UserForm,
-    vault_username: String,
-    vault_passphrase: String,
 }
 
 impl NativeApp {
@@ -190,9 +132,6 @@ impl NativeApp {
             receiver,
             account_form: AccountForm::default(),
             auth_form: AuthForm::default(),
-            user_form: UserForm::default(),
-            vault_username: "local".to_string(),
-            vault_passphrase: String::new(),
         };
         app.refresh();
         app
@@ -266,7 +205,7 @@ impl NativeApp {
                         Ok(detail) => {
                             self.notice =
                                 Some((if detail.is_empty() { message } else { detail }, false));
-                            self.clear_form_secrets();
+                            self.auth_form.clear_secrets();
                             self.refresh();
                         }
                         Err(error) => self.set_error(error),
@@ -287,13 +226,6 @@ impl NativeApp {
         self.notice = Some((error, true));
     }
 
-    fn clear_form_secrets(&mut self) {
-        self.account_form.clear_secrets();
-        self.auth_form.clear_secrets();
-        self.user_form.clear_secrets();
-        self.vault_passphrase.zeroize();
-    }
-
     fn ensure_selections(&mut self) {
         let account_names = self
             .snapshot
@@ -303,18 +235,6 @@ impl NativeApp {
             .collect::<Vec<_>>();
         if !account_names.contains(&self.auth_form.account) {
             self.auth_form.account = account_names.first().cloned().unwrap_or_default();
-        }
-        if !account_names.contains(&self.user_form.account) {
-            self.user_form.account = account_names.first().cloned().unwrap_or_default();
-        }
-        let user_names = self
-            .snapshot
-            .users
-            .iter()
-            .map(|user| user.username.clone())
-            .collect::<Vec<_>>();
-        if !user_names.contains(&self.user_form.user) {
-            self.user_form.user = user_names.first().cloned().unwrap_or_default();
         }
     }
 
@@ -327,19 +247,6 @@ impl NativeApp {
         {
             self.set_error("Name, host, username, and a valid port are required.".to_string());
             return;
-        }
-        if self.account_form.auth_now && self.account_form.auth_method != "kerberos" {
-            if self.account_form.secret.is_empty() && self.account_form.certificate_file.is_empty()
-            {
-                self.set_error(
-                    "Authenticate now requires a secret or client certificate.".to_string(),
-                );
-                return;
-            }
-            if self.account_form.vault_passphrase.is_empty() {
-                self.set_error("Authenticate now requires the vault passphrase.".to_string());
-                return;
-            }
         }
         let request = AddAccountRequest {
             name: self.account_form.name.trim().to_string(),
@@ -362,46 +269,23 @@ impl NativeApp {
                 .trim()
                 .parse()
                 .unwrap_or(30),
-            local_users: self
-                .account_form
-                .local_users
-                .split(',')
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .collect(),
-            auth_now: self.account_form.auth_now,
-            auth_method: self.account_form.auth_method.clone(),
-            secret: optional(&self.account_form.secret),
-            certificate_file: optional(&self.account_form.certificate_file),
-            oauth_token_endpoint: optional(&self.account_form.oauth_token_endpoint),
-            oauth_client_id: optional(&self.account_form.oauth_client_id),
-            oauth_scope: optional(&self.account_form.oauth_scope),
-            vault_passphrase: optional(&self.account_form.vault_passphrase),
         };
-        self.action("Account added.", move |operator| {
-            operator.add_account(request).map(|_| String::new())
-        });
+        self.action(
+            "Account added. Authenticate it on the Authentication page.",
+            move |operator| operator.add_account(request).map(|_| String::new()),
+        );
+        self.account_form = AccountForm::default();
     }
 
     fn submit_auth(&mut self) {
-        if self.auth_form.account.is_empty() {
-            self.set_error("Select an account.".to_string());
+        if self.auth_form.account.trim().is_empty() {
+            self.set_error("Select an account first.".to_string());
             return;
         }
-        if self.auth_form.method != "kerberos" {
-            if self.auth_form.secret.is_empty() && self.auth_form.certificate_file.is_empty() {
-                self.set_error(
-                    "This authentication method requires a secret or certificate.".to_string(),
-                );
-                return;
-            }
-            if self.auth_form.vault_passphrase.is_empty() {
-                self.set_error(
-                    "This authentication method requires the vault passphrase.".to_string(),
-                );
-                return;
-            }
+        let kerberos = self.auth_form.method == "kerberos";
+        if !kerberos && self.auth_form.secret.is_empty() {
+            self.set_error("Enter the upstream secret.".to_string());
+            return;
         }
         if self.auth_form.method == "oauth"
             && (self.auth_form.oauth_token_endpoint.trim().is_empty()
@@ -418,302 +302,56 @@ impl NativeApp {
             oauth_token_endpoint: optional(&self.auth_form.oauth_token_endpoint),
             oauth_client_id: optional(&self.auth_form.oauth_client_id),
             oauth_scope: optional(&self.auth_form.oauth_scope),
-            vault_passphrase: optional(&self.auth_form.vault_passphrase),
         };
-        self.action("Authentication stored.", move |operator| {
-            operator.start_auth(request).map(|_| String::new())
+        self.action(
+            "Authentication supplied for this server run.",
+            move |operator| operator.start_auth(request).map(|_| String::new()),
+        );
+    }
+
+    fn revoke_auth(&mut self, account: String) {
+        self.action("Runtime credential revoked.", move |operator| {
+            operator
+                .revoke(RevokeRequest { account })
+                .map(|_| String::new())
         });
     }
 
-    fn submit_vault(&mut self, action: &'static str) {
-        if self.vault_passphrase.is_empty() {
-            self.set_error("Enter the vault passphrase.".to_string());
-            return;
-        }
-        let passphrase = std::mem::take(&mut self.vault_passphrase);
-        match action {
-            "init" => {
-                let request = InitVaultRequest {
-                    username: self.vault_username.clone(),
-                    passphrase,
-                };
-                self.action("Vault initialized.", move |operator| {
-                    operator.init_vault(request).map(|_| String::new())
-                });
-            }
-            "unlock" => {
-                let request = PassphraseRequest { passphrase };
-                self.action("Vault unlocked.", move |operator| {
-                    operator.unlock(request).map(|_| String::new())
-                });
-            }
-            "verify" => {
-                let request = PassphraseRequest { passphrase };
-                self.action("Vault passphrase verified.", move |operator| {
-                    operator.verify(request).map(|_| String::new())
-                });
-            }
-            _ => {}
-        }
+    fn set_lifecycle(&mut self, name: String, action: &'static str) {
+        self.action(format!("Account {action} completed."), move |operator| {
+            operator.set_lifecycle(&name, action).map(|_| String::new())
+        });
     }
 
-    fn submit_user(&mut self, action: &'static str) {
-        match action {
-            "add" => {
-                let request = AddUserRequest {
-                    name: self.user_form.new_name.trim().to_string(),
-                    new_passphrase: std::mem::take(&mut self.user_form.new_passphrase),
-                    vault_passphrase: std::mem::take(&mut self.user_form.vault_passphrase),
-                };
-                if request.name.is_empty()
-                    || request.new_passphrase.is_empty()
-                    || request.vault_passphrase.is_empty()
-                {
-                    self.set_error(
-                        "User name, new passphrase, and vault passphrase are required.".to_string(),
-                    );
-                    return;
-                }
-                self.action("Vault user added.", move |operator| {
-                    operator.add_user(request).map(|_| String::new())
-                });
-            }
-            "grant" => {
-                let request = GrantRequest {
-                    account: self.user_form.account.clone(),
-                    user_passphrase: std::mem::take(&mut self.user_form.user_passphrase),
-                    vault_passphrase: std::mem::take(&mut self.user_form.vault_passphrase),
-                };
-                if request.account.is_empty()
-                    || request.user_passphrase.is_empty()
-                    || request.vault_passphrase.is_empty()
-                {
-                    self.set_error(
-                        "Account, target passphrase, and vault passphrase are required."
-                            .to_string(),
-                    );
-                    return;
-                }
-                let user = self.user_form.user.clone();
-                self.action("Access granted.", move |operator| {
-                    operator.grant(&user, request).map(|_| String::new())
-                });
-            }
-            "revoke" => {
-                let request = RevokeUserRequest {
-                    account: self.user_form.account.clone(),
-                    vault_passphrase: std::mem::take(&mut self.user_form.vault_passphrase),
-                };
-                if request.account.is_empty() || request.vault_passphrase.is_empty() {
-                    self.set_error("Account and vault passphrase are required.".to_string());
-                    return;
-                }
-                let user = self.user_form.user.clone();
-                self.action("Access revoked.", move |operator| {
-                    operator.revoke_user(&user, request).map(|_| String::new())
-                });
-            }
-            "remove" => {
-                let request = RemoveUserRequest {
-                    vault_passphrase: std::mem::take(&mut self.user_form.vault_passphrase),
-                };
-                if request.vault_passphrase.is_empty() {
-                    self.set_error("Vault passphrase is required.".to_string());
-                    return;
-                }
-                let user = self.user_form.user.clone();
-                self.action("Vault user removed.", move |operator| {
-                    operator.remove_user(&user, request).map(|_| String::new())
-                });
-            }
-            "passwd" => {
-                let request = PasswdRequest {
-                    old_passphrase: std::mem::take(&mut self.user_form.old_passphrase),
-                    new_passphrase: std::mem::take(&mut self.user_form.replacement_passphrase),
-                };
-                if request.old_passphrase.is_empty() || request.new_passphrase.is_empty() {
-                    self.set_error("Old and new passphrases are required.".to_string());
-                    return;
-                }
-                let user = self.user_form.user.clone();
-                self.action("Passphrase changed.", move |operator| {
-                    operator.passwd(&user, request).map(|_| String::new())
-                });
-            }
-            _ => {}
-        }
+    fn set_cached_only(&mut self, name: String, enabled: bool) {
+        self.action("Cached-only setting updated.", move |operator| {
+            operator
+                .set_cached_only(&name, enabled)
+                .map(|_| String::new())
+        });
     }
 
-    fn revoke_secret(&mut self, account: String) {
-        let passphrase = std::mem::take(&mut self.auth_form.vault_passphrase);
-        if passphrase.is_empty() {
-            self.set_error("Enter the vault passphrase in the authentication form.".to_string());
-            return;
-        }
-        let request = RevokeRequest {
-            account,
-            secret_type: self.auth_form.revoke_secret_type.clone(),
-            vault_passphrase: passphrase,
-        };
-        self.action("Secret revoked.", move |operator| {
-            operator.revoke(request).map(|_| String::new())
+    fn purge(&mut self, name: String) {
+        self.confirm_purge = None;
+        self.action("Account purged.", move |operator| {
+            operator.purge_account(&name)
         });
     }
 
     fn render_notice(&mut self, ui: &mut Ui) {
-        if let Some((message, error)) = &self.notice {
-            let color = if *error {
-                egui::Color32::from_rgb(220, 120, 120)
+        if let Some((message, error)) = self.notice.take() {
+            let color = if error {
+                ui.visuals().error_fg_color
             } else {
-                egui::Color32::from_rgb(120, 200, 170)
+                ui.visuals().hyperlink_color
             };
-            ui.label(RichText::new(message).color(color));
+            ui.colored_label(color, message);
         }
     }
 
     fn render_accounts(&mut self, ui: &mut Ui) {
-        ui.heading("Accounts");
-        ui.label("Database-authoritative account lifecycle and local access.");
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Refresh").clicked() {
-                self.refresh();
-            }
-            if ui.button("Add account").clicked() {
-                self.account_form = AccountForm::default();
-            }
-        });
-        ui.add_space(8.0);
-        self.render_add_account(ui);
-        ui.add_space(8.0);
-        let accounts = self.snapshot.accounts.clone();
-        let mut action = None;
-        Grid::new("accounts_grid")
-            .striped(true)
-            .num_columns(6)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for header in [
-                    "Name",
-                    "Lifecycle",
-                    "Status",
-                    "Upstream",
-                    "Cached-only",
-                    "Actions",
-                ] {
-                    ui.label(RichText::new(header).strong());
-                }
-                ui.end_row();
-                for account in &accounts {
-                    ui.label(&account.name);
-                    ui.label(&account.lifecycle);
-                    ui.label(&account.status);
-                    ui.label(format!("{}:{}", account.host, account.port));
-                    ui.label(if account.cached_only_serving {
-                        "yes"
-                    } else {
-                        "no"
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Show").clicked() {
-                            action = Some(("show", account.name.clone()));
-                        }
-                        let lifecycle = if account.lifecycle == "disabled" {
-                            "enable"
-                        } else {
-                            "disable"
-                        };
-                        if ui
-                            .small_button(if lifecycle == "enable" {
-                                "Enable"
-                            } else {
-                                "Disable"
-                            })
-                            .clicked()
-                        {
-                            action = Some((lifecycle, account.name.clone()));
-                        }
-                        if account.lifecycle != "cached_only" && ui.small_button("Remove").clicked()
-                        {
-                            action = Some(("remove", account.name.clone()));
-                        }
-                        if ui
-                            .small_button(if account.cached_only_serving {
-                                "Disable cached-only"
-                            } else {
-                                "Enable cached-only"
-                            })
-                            .clicked()
-                        {
-                            action = Some(("cached-only", account.name.clone()));
-                        }
-                        let purge_label =
-                            if self.confirm_purge.as_deref() == Some(account.name.as_str()) {
-                                "Confirm purge"
-                            } else {
-                                "Purge"
-                            };
-                        if ui.small_button(purge_label).clicked() {
-                            action = Some(("purge", account.name.clone()));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        if let Some((action, name)) = action {
-            match action {
-                "show" => self.detail_action(name),
-                "purge" => {
-                    if self.confirm_purge.as_deref() == Some(name.as_str()) {
-                        self.confirm_purge = None;
-                        let target = name.clone();
-                        self.action("Account purged.", move |operator| {
-                            operator.purge_account(&target)
-                        });
-                    } else {
-                        self.confirm_purge = Some(name);
-                        self.notice = Some((
-                            "Click Confirm purge to delete the account and its cache.".to_string(),
-                            false,
-                        ));
-                    }
-                }
-                "cached-only" => {
-                    let enabled = self
-                        .snapshot
-                        .accounts
-                        .iter()
-                        .find(|account| account.name == name)
-                        .map(|account| !account.cached_only_serving)
-                        .unwrap_or(true);
-                    self.action("Cached-only setting updated.", move |operator| {
-                        operator
-                            .set_cached_only(&name, enabled)
-                            .map(|_| String::new())
-                    });
-                }
-                _ => {
-                    let action = action.to_string();
-                    self.action("Account lifecycle updated.", move |operator| {
-                        operator
-                            .set_lifecycle(&name, &action)
-                            .map(|_| String::new())
-                    });
-                }
-            }
-        }
-        if let Some(detail) = &self.detail {
-            ui.add_space(8.0);
-            ui.collapsing("Account detail", |ui| {
-                ui.monospace(detail);
-            });
-        }
-    }
-
-    fn render_add_account(&mut self, ui: &mut Ui) {
-        let mut submit = false;
         ui.collapsing("Add account", |ui| {
-            Grid::new("add_account_grid")
+            Grid::new("account_form")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -723,20 +361,16 @@ impl NativeApp {
                     combo(
                         ui,
                         "Security",
-                        "security",
+                        "account_security",
                         &mut self.account_form.security,
                         &[
-                            ("tls", "TLS"),
+                            ("tls", "Implicit TLS"),
                             ("starttls", "STARTTLS"),
                             ("plaintext", "Plaintext"),
                         ],
                     );
                     text_field(ui, "Username", &mut self.account_form.username);
-                    text_field(
-                        ui,
-                        "Credential reference",
-                        &mut self.account_form.auth_reference,
-                    );
+                    text_field(ui, "Auth reference", &mut self.account_form.auth_reference);
                     text_field(
                         ui,
                         "TLS server name",
@@ -752,154 +386,112 @@ impl NativeApp {
                         "Backoff seconds",
                         &mut self.account_form.backoff_seconds,
                     );
-                    text_field(
-                        ui,
-                        "Local users (comma separated)",
-                        &mut self.account_form.local_users,
-                    );
                     ui.label("Allow plaintext");
                     ui.checkbox(&mut self.account_form.allow_plaintext, "");
                     ui.end_row();
-                    ui.label("Authenticate now");
-                    ui.checkbox(&mut self.account_form.auth_now, "");
-                    ui.end_row();
-                    combo(
-                        ui,
-                        "Authentication method",
-                        "account_auth_method",
-                        &mut self.account_form.auth_method,
-                        &[
-                            ("password", "Password"),
-                            ("oauth", "OAuth refresh token"),
-                            ("client-certificate", "Client certificate"),
-                            ("kerberos", "Kerberos"),
-                            ("auto", "Auto"),
-                        ],
-                    );
-                    password_field(ui, "Secret", &mut self.account_form.secret);
-                    text_field(
-                        ui,
-                        "Certificate PEM path",
-                        &mut self.account_form.certificate_file,
-                    );
-                    text_field(
-                        ui,
-                        "OAuth token endpoint",
-                        &mut self.account_form.oauth_token_endpoint,
-                    );
-                    text_field(
-                        ui,
-                        "OAuth client ID",
-                        &mut self.account_form.oauth_client_id,
-                    );
-                    text_field(ui, "OAuth scope", &mut self.account_form.oauth_scope);
-                    password_field(
-                        ui,
-                        "Vault passphrase",
-                        &mut self.account_form.vault_passphrase,
-                    );
                 });
             if ui.button("Add account").clicked() {
-                submit = true;
+                self.submit_account();
             }
         });
-        if submit {
-            self.submit_account();
+
+        ui.separator();
+        let accounts = self.snapshot.accounts.clone();
+        let mut detail = None;
+        let mut lifecycle = None;
+        let mut cached_only = None;
+        let mut purge = None;
+        Grid::new("account_records")
+            .striped(true)
+            .num_columns(7)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                for header in [
+                    "Name",
+                    "Host",
+                    "Lifecycle",
+                    "Status",
+                    "Cached",
+                    "Detail",
+                    "Actions",
+                ] {
+                    ui.label(RichText::new(header).strong());
+                }
+                ui.end_row();
+                for account in &accounts {
+                    ui.label(&account.name);
+                    ui.label(format!("{}:{}", account.host, account.port));
+                    ui.label(&account.lifecycle);
+                    ui.label(&account.status);
+                    ui.label(if account.cached_only_serving {
+                        "yes"
+                    } else {
+                        "no"
+                    });
+                    if ui.small_button("Show").clicked() {
+                        detail = Some(account.name.clone());
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Enable").clicked() {
+                            lifecycle = Some((account.name.clone(), "enable"));
+                        }
+                        if ui.small_button("Disable").clicked() {
+                            lifecycle = Some((account.name.clone(), "disable"));
+                        }
+                        if ui.small_button("Cached only").clicked() {
+                            cached_only =
+                                Some((account.name.clone(), !account.cached_only_serving));
+                        }
+                        if ui.small_button("Purge").clicked() {
+                            purge = Some(account.name.clone());
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(name) = detail {
+            self.detail_action(name);
+        }
+        if let Some((name, action)) = lifecycle {
+            self.set_lifecycle(name, action);
+        }
+        if let Some((name, enabled)) = cached_only {
+            self.set_cached_only(name, enabled);
+        }
+        if let Some(name) = purge {
+            self.confirm_purge = Some(name);
+        }
+        if let Some(name) = self.confirm_purge.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Purge {name} and its cached data?"));
+                if ui.button("Confirm").clicked() {
+                    self.purge(name.clone());
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_purge = None;
+                }
+            });
+        }
+        if let Some(detail) = &self.detail {
+            ui.collapsing("Account detail", |ui| {
+                ui.monospace(detail);
+            });
         }
     }
 
     fn render_auth(&mut self, ui: &mut Ui) {
-        ui.heading("Authentication");
-        ui.label("Credential-vault state, upstream authentication, and local vault users.");
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Refresh").clicked() {
-                self.refresh();
-            }
-        });
-        ui.add_space(8.0);
-        Grid::new("vault_status")
-            .num_columns(4)
-            .spacing([18.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("Configured");
-                ui.label(if self.snapshot.vault.configured {
-                    "yes"
-                } else {
-                    "no"
-                });
-                ui.label("Unlocked");
-                ui.label(if self.snapshot.vault.unlocked {
-                    "yes"
-                } else {
-                    "no"
-                });
-                ui.end_row();
-                ui.label("Vault users");
-                ui.label(self.snapshot.vault.users.to_string());
-                ui.label("Credentials");
-                ui.label(self.snapshot.vault.credentials.to_string());
-                ui.end_row();
-            });
-        ui.add_space(8.0);
-        self.render_vault_form(ui);
-        ui.add_space(8.0);
-        self.render_auth_form(ui);
-        ui.add_space(8.0);
-        self.render_auth_table(ui);
-        ui.add_space(8.0);
-        self.render_users(ui);
-    }
-
-    fn render_vault_form(&mut self, ui: &mut Ui) {
-        let mut action = None;
-        ui.collapsing("Vault", |ui| {
-            Grid::new("vault_form")
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    text_field(ui, "Vault user", &mut self.vault_username);
-                    password_field(ui, "Vault passphrase", &mut self.vault_passphrase);
-                });
-            ui.horizontal(|ui| {
-                if ui.button("Initialize").clicked() {
-                    action = Some("init");
-                }
-                if ui.button("Unlock").clicked() {
-                    action = Some("unlock");
-                }
-                if ui.button("Verify").clicked() {
-                    action = Some("verify");
-                }
-                if ui.button("Lock").clicked() {
-                    action = Some("lock");
-                }
-            });
-        });
-        if let Some(action) = action {
-            if action == "lock" {
-                self.action("Vault locked.", |operator| {
-                    operator.lock().map(|_| String::new())
-                });
-            } else {
-                self.submit_vault(action);
-            }
-        }
-    }
-
-    fn render_auth_form(&mut self, ui: &mut Ui) {
+        let accounts = self
+            .snapshot
+            .accounts
+            .iter()
+            .map(|account| (account.name.clone(), account.name.clone()))
+            .collect::<Vec<_>>();
         let mut submit = false;
-        ui.collapsing("Start authentication", |ui| {
+        ui.collapsing("Authenticate account", |ui| {
             Grid::new("auth_form")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    let accounts = self
-                        .snapshot
-                        .accounts
-                        .iter()
-                        .map(|account| (account.name.clone(), account.name.clone()))
-                        .collect::<Vec<_>>();
                     combo_owned(
                         ui,
                         "Account",
@@ -915,12 +507,12 @@ impl NativeApp {
                         &[
                             ("password", "Password"),
                             ("oauth", "OAuth refresh token"),
-                            ("client-certificate", "Client certificate"),
+                            ("client_certificate", "Client certificate"),
                             ("kerberos", "Kerberos"),
                             ("auto", "Auto"),
                         ],
                     );
-                    password_field(ui, "Secret", &mut self.auth_form.secret);
+                    password_field(ui, "Upstream secret", &mut self.auth_form.secret);
                     text_field(
                         ui,
                         "Certificate PEM path",
@@ -933,19 +525,17 @@ impl NativeApp {
                     );
                     text_field(ui, "OAuth client ID", &mut self.auth_form.oauth_client_id);
                     text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
-                    password_field(ui, "Vault passphrase", &mut self.auth_form.vault_passphrase);
                 });
-            if ui.button("Store authentication").clicked() {
+            ui.label("Secrets are held in server memory and are not written to disk.");
+            if ui.button("Authenticate for this server run").clicked() {
                 submit = true;
             }
-            ui.label("OAuth device-code enrollment remains a CLI operation.");
         });
         if submit {
             self.submit_auth();
         }
-    }
 
-    fn render_auth_table(&mut self, ui: &mut Ui) {
+        ui.separator();
         let records = self.snapshot.auth.clone();
         let mut revoke = None;
         Grid::new("auth_records")
@@ -958,7 +548,7 @@ impl NativeApp {
                     "Lifecycle",
                     "Method",
                     "State",
-                    "Secret",
+                    "Credential",
                     "Revoke",
                 ] {
                     ui.label(RichText::new(header).strong());
@@ -970,7 +560,7 @@ impl NativeApp {
                     ui.label(&record.method);
                     ui.label(&record.state);
                     ui.label(if record.has_secret {
-                        "stored"
+                        "available"
                     } else {
                         "missing"
                     });
@@ -980,117 +570,8 @@ impl NativeApp {
                     ui.end_row();
                 }
             });
-        combo(
-            ui,
-            "Revoke secret type",
-            "revoke_secret_type",
-            &mut self.auth_form.revoke_secret_type,
-            &[
-                ("password", "Password"),
-                ("oauth_refresh_token", "OAuth refresh token"),
-                ("client_certificate_private_key", "Client certificate key"),
-            ],
-        );
         if let Some(account) = revoke {
-            self.revoke_secret(account);
-        }
-    }
-
-    fn render_users(&mut self, ui: &mut Ui) {
-        let users = self.snapshot.users.clone();
-        ui.collapsing("Vault users", |ui| {
-            Grid::new("users_grid")
-                .striped(true)
-                .num_columns(3)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    for header in ["User", "ID", "Account keys"] {
-                        ui.label(RichText::new(header).strong());
-                    }
-                    ui.end_row();
-                    for user in &users {
-                        ui.label(&user.username);
-                        ui.label(user.id.to_string());
-                        ui.label(user.account_keys.to_string());
-                        ui.end_row();
-                    }
-                });
-        });
-        let mut action = None;
-        ui.collapsing("User management", |ui| {
-            Grid::new("user_management")
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    text_field(ui, "New user", &mut self.user_form.new_name);
-                    password_field(
-                        ui,
-                        "New user passphrase",
-                        &mut self.user_form.new_passphrase,
-                    );
-                    password_field(ui, "Vault passphrase", &mut self.user_form.vault_passphrase);
-                    let user_names = self
-                        .snapshot
-                        .users
-                        .iter()
-                        .map(|user| (user.username.clone(), user.username.clone()))
-                        .collect::<Vec<_>>();
-                    combo_owned(
-                        ui,
-                        "User",
-                        "user_select",
-                        &mut self.user_form.user,
-                        &user_names,
-                    );
-                    let account_names = self
-                        .snapshot
-                        .accounts
-                        .iter()
-                        .map(|account| (account.name.clone(), account.name.clone()))
-                        .collect::<Vec<_>>();
-                    combo_owned(
-                        ui,
-                        "Account",
-                        "user_account",
-                        &mut self.user_form.account,
-                        &account_names,
-                    );
-                    password_field(
-                        ui,
-                        "Target user passphrase",
-                        &mut self.user_form.user_passphrase,
-                    );
-                    password_field(
-                        ui,
-                        "Current user passphrase",
-                        &mut self.user_form.old_passphrase,
-                    );
-                    password_field(
-                        ui,
-                        "Replacement passphrase",
-                        &mut self.user_form.replacement_passphrase,
-                    );
-                });
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Add user").clicked() {
-                    action = Some("add");
-                }
-                if ui.button("Grant access").clicked() {
-                    action = Some("grant");
-                }
-                if ui.button("Revoke access").clicked() {
-                    action = Some("revoke");
-                }
-                if ui.button("Remove user").clicked() {
-                    action = Some("remove");
-                }
-                if ui.button("Change passphrase").clicked() {
-                    action = Some("passwd");
-                }
-            });
-        });
-        if let Some(action) = action {
-            self.submit_user(action);
+            self.revoke_auth(account);
         }
     }
 }

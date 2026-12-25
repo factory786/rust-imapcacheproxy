@@ -404,7 +404,7 @@ Requirements:
 2. Each account has independent host, port, username, authentication reference, TLS settings, connection limits, and synchronization policy overrides.
 3. Account names must not contain the local mailbox hierarchy separator.
 4. Local clients must be able to distinguish mailboxes belonging to different accounts. The initial proposed namespace is `<account>/<remote-mailbox>`.
-5. Local authentication must map a client session to the set of accounts it may access.
+5. There is one local IMAP login. It authenticates a client session and grants access to every account that is active or cached-only serving.
 6. Mailbox and message identity must remain scoped to the account.
 7. Synchronization, status, and failures must be tracked per account.
 8. A failure in one account must not stop other accounts or the local listener.
@@ -443,11 +443,11 @@ work against a running instance without a restart.
 Requirements:
 
 1. The metadata database is authoritative for account identity, lifecycle,
-   local access mapping, and non-secret authentication references.
+   authentication method, and non-secret authentication references.
 2. The operator interface supports adding, listing, showing, disabling,
    enabling, removing, and purging accounts.
-3. Adding an account supports authenticating immediately or deferring
-   authentication.
+3. Adding an account may defer authentication. Authenticating immediately
+   requires a running server because credentials are held in memory.
 4. Removing an account retains its cache by default and marks it
    `cached_only`. Purging is an explicit, confirmed operation that deletes the
    account, its mailboxes, messages, content, and authentication material.
@@ -496,8 +496,8 @@ Requirements:
 5. A cached-only account must never contact upstream.
 6. A cache miss must be reported as not cached or temporarily unavailable, never
    as a nonexistent mailbox or message.
-7. Local access must use the account's persisted local-user access list. The
-   list must survive removal from active management.
+7. Local access uses the single configured local IMAP login. Account records do
+   not carry per-account local user lists.
 8. Cached-only data remains subject to an explicit retention policy. It must not
    be exempt from storage limits by default.
 9. Cached-only accounts and their storage usage must be visible in account,
@@ -526,13 +526,13 @@ Requirements:
    browser storage, process arguments, logs, diagnostics, or persistent GUI
    state. Web forms submit them only to the loopback listener; the backend
    passes them to operator commands through inherited file descriptors on Unix.
-6. The GUI must use the existing account, authentication, and vault operations.
-   It must not implement a second account, authentication, or storage model.
+6. The GUI must use the existing account and authentication operations. It must
+   not implement a second account, authentication, or storage model.
 7. The account GUI supports list, show, add, enable, disable, remove,
    cached-only serving, and confirmed purge.
-8. The authentication GUI supports vault status, account authentication list,
-   vault initialization, authentication start, revoke, unlock, lock, verify,
-   and vault-user add, list, remove, grant, revoke, and passphrase change.
+8. The authentication GUI supports account authentication list, runtime
+   authentication start, and credential revoke. Authentication start and revoke
+   require a running server.
 9. OAuth device-code enrollment remains a CLI operation. The GUI may accept an
    existing OAuth refresh token or client certificate.
 10. The native GUI provides the same account and authentication operations and
@@ -920,8 +920,7 @@ operation. In particular:
 
 - `account` manages the account lifecycle and import/export through G115 and
   G117.
-- `auth` manages upstream authentication and vault unlock through G118 and
-  G119.
+- `auth` manages runtime upstream authentication through G119 and G124.
 - `policy` gains `set`, `unset`, and `validate` through G111.
 - `config` gains `reload` through G110.
 - `outbox` gains `retry` when retry control is implemented.
@@ -957,57 +956,48 @@ Command rules:
 
 **Decision references:** D019, D055.
 
-## 11.2 Credential Vault and Authentication
+## 11.2 Runtime Upstream Authentication
 
-The system must support encrypted credential storage and dynamic
-authentication without exposing secrets.
+The system must authenticate to upstream servers without persisting secrets.
 
 Requirements:
 
 1. Account records and configuration files contain only non-secret credential
-   references and authentication mechanism metadata.
-2. Secrets are encrypted at rest using established cryptographic libraries and
-   an envelope-encryption design. Custom cryptographic constructions are
-   prohibited.
-3. The vault passphrase is separate from the local IMAP login password.
-4. A random per-account data-encryption key protects that account's secrets.
-   The key is wrapped by a key-encryption key derived from the vault passphrase
-   with a memory-hard password-based key derivation function.
-5. The server supports a locked state and an unlocked state. A locked server
-   may serve cached data but must not synchronize or perform upstream
-   authentication.
-6. The operator can unlock with a passphrase supplied through a terminal, a
-   file descriptor, or a protected secret file. Secrets must not appear in
-   process arguments, logs, diagnostics, or plaintext database columns.
-7. Docker and Kubernetes deployments can supply the vault passphrase and
-   upstream secrets through mounted secret files. Environment-variable secret
-   values are a compatibility fallback only.
-8. The operator interface supports listing authentication state, starting
-   authentication for an account, importing a secret from a protected file,
-   unlocking and locking the vault, and revoking stored credentials.
-9. Authentication states include pending, authenticated, expired, failed, and
-   locked. State reports never include secret material.
-10. Supported authentication mechanisms are password, OAuth refresh token, and
-    client certificate with a protected private key. Kerberos support uses the
-    system credential cache and must not copy tickets into the vault. An `auto`
-    method selects `EXTERNAL` for a configured client certificate, `XOAUTH2`
-    for OAuth when `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` is advertised, and
-    `LOGIN` for a password only when `LOGINDISABLED` is absent. Explicit methods
-    override `auto`.
-11. Password or passphrase changes re-wrap account keys rather than re-encrypt
-    every secret.
-12. Removing a local vault user removes that user's key wraps. Losing all key
-    wraps makes the affected secrets unrecoverable and requires
-    re-authentication.
-13. The vault supports multiple local users. Each user has a separate
-    key-encryption key, and each account data key is wrapped separately for
-    every authorized user. Per-account authorization can be granted and
-    revoked. A user who is not authorized for an account cannot read, replace,
-    or delete that account's secrets.
-14. Encrypting cached message content is out of scope. The vault protects
-    credential material only.
+   references and authentication mechanism metadata. They must not contain
+   passwords, tokens, private keys, wrapped keys, or ciphertext.
+2. Upstream secrets are supplied at runtime by an interactive terminal prompt,
+   a protected secret file, an inherited file descriptor, a GUI form, or the
+   documented environment fallback. Secrets must not appear in process
+   arguments, logs, diagnostics, URLs, or persistent GUI state.
+3. Secrets live only in the server process memory and are discarded when the
+   process exits. There is no encrypted credential store and no vault
+   passphrase.
+4. When `server run` has a terminal, it prompts for each active account that has
+   no runtime credential or environment fallback. A missing or failed prompt
+   must not prevent the server from starting or serving cached data.
+5. A running server accepts authentication for an account through `auth start`
+   and the GUI. Supplying a credential marks that account authenticated and
+   activates it. `auth revoke` removes the in-memory credential without deleting
+   the account or cached data.
+6. The operator interface supports listing authentication state, starting
+   authentication for an account, and revoking runtime credentials. State
+   reports never include secret material.
+7. Authentication states include pending, authenticated, expired, and failed.
+   Previously authenticated rows return to pending when a new server process
+   starts, because runtime credentials do not survive a restart.
+8. Supported authentication mechanisms are password, OAuth refresh token,
+   client certificate with a protected private key, and Kerberos through the
+   system credential cache. An `auto` method selects `EXTERNAL` for a supplied
+   client certificate, `XOAUTH2` for OAuth when `AUTH=XOAUTH2` or
+   `AUTH=OAUTHBEARER` is advertised, and `LOGIN` for a password only when
+   `LOGINDISABLED` is absent. Explicit methods override `auto`.
+9. Docker and Kubernetes deployments can supply upstream secrets through
+   mounted secret files or environment variables. Environment-variable secret
+   values remain a compatibility fallback.
+10. Cached message content is stored in plaintext according to the storage
+    design. Runtime authentication protects credential material only.
 
-**Decision references:** D023, D030, D031, D041, D045, D046, D047, D052, D057.
+**Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067.
 
 ## 12. Reliability and Performance
 
