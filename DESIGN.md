@@ -586,6 +586,9 @@ Each account has an independent synchronization lifecycle. A failure in one acco
 - Connect to each configured upstream IMAP account.
 - Authenticate each account.
 - Discover mailboxes for each account.
+- Detect canonical local-path conflicts before persisting a discovered mailbox.
+  Skip the conflicting upstream mailbox, preserve the existing mailbox and its
+  cached content, and report the conflict.
 - Synchronize mailbox metadata.
 - Discover new messages.
 - Detect deleted messages.

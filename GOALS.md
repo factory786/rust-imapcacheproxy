@@ -4322,6 +4322,9 @@ delivery depends on a freedesktop notification daemon in the operator session.
   `%` in remote names round-trip through `%2F` and `%25`.
 - Missing intermediate hierarchy nodes are synthesized with `\Noselect` and
   `\HasChildren`; real parents advertise `\HasChildren`.
+- Upstream discovery skips a mailbox whose canonical local path is already
+  claimed, reports it in `DiscoveryReport.conflicts`, and preserves the existing
+  mailbox and cached content.
 - Upstream RFC 6154 special-use attributes are persisted with mailbox state and
   emitted by local `LIST`.
 - Localized Sent names, including Exchange's `Gesendete Elemente` and
@@ -4340,6 +4343,9 @@ delivery depends on a freedesktop notification daemon in the operator session.
 - `MailboxService::ensure_local_name_available` rejects local `CREATE` and
   `RENAME` requests whose canonical local name collides with another mailbox,
   including an upstream hierarchy translated from a different delimiter.
+- `src/upstream/discovery.rs` checks each discovered mailbox against existing
+  canonical names, skips conflicts, logs a warning, and records
+  `DiscoveryConflict` entries in `DiscoveryReport.conflicts`.
 - `MailboxAttributes` in `src/mailbox/model.rs` stores
   `special_use: Option<SpecialUse>`.
 - `src/upstream/client.rs::list_mailboxes` maps `NameAttribute::{All, Archive,
@@ -4356,13 +4362,14 @@ delivery depends on a freedesktop notification daemon in the operator session.
 - `tests/imap_integration.rs::list_exposes_account_root_and_exchange_special_use`
 - `tests/imap_integration.rs::upstream_hierarchy_delimiters_translate_to_local_slashes`
 - `tests/imap_integration.rs::create_rejects_collision_with_translated_upstream_name`
+- `upstream::discovery::tests::skips_and_reports_upstream_mailbox_with_conflicting_local_path`
 - `mailbox::namespace` unit tests for translation, escaping, and round-trips
 
 **Validation:** `cargo fmt --check`, `cargo check`,
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
-passed. The suite has 336 library tests, 3 control-plane tests, 1 GUI test, 4
+passed. The suite has 337 library tests, 3 control-plane tests, 1 GUI test, 4
 codec smoke tests, 24 IMAP integration tests, 3 RPC adapter tests, and 3
-synchronization adapter tests passing (374 passed total). The real-client test
+synchronization adapter tests passing (375 passed total). The real-client test
 remains ignored by design.
 
 **Known limitation:** A client that displays only full mailbox names rather
@@ -4370,12 +4377,14 @@ than a hierarchy tree will still show `<account>/<mailbox>` as a flat name. The
 server supplies the standard account and synthetic ancestor nodes for
 hierarchy-aware clients. Mailbox names containing `%2F` or `%25` are escaped
 local representations, not raw upstream names. Local `CREATE` and `RENAME`
-reject canonical-name collisions; upstream discovery of a newly colliding name
-is not automatically resolved and would require operator action.
+reject canonical-name collisions. Upstream discovery skips and reports a
+newly colliding name while preserving the existing mailbox; an operator must
+rename or remove the conflicting mailbox before the upstream mailbox can be
+exposed.
 
 **Commit:** `6180109`; delimiter follow-up commit recorded below.
 
-**Follow-up commit:** `8bab927`; collision guard `beed8a7`.
+**Follow-up commit:** `8bab927`; collision guard `beed8a7`; discovery conflict reporting pending.
 
 ---
 

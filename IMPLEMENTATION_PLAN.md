@@ -1659,6 +1659,10 @@ implementation.
   translated to `/`; literal `/` and `%` in remote names are percent-encoded as
   `%2F` and `%25` so names round-trip. `LIST` synthesizes missing ancestor
   nodes and marks real parents with `\HasChildren`.
+- **Collision policy:** `CREATE` and `RENAME` reject canonical local-name
+  conflicts. Discovery compares each upstream mailbox against existing canonical
+  names, skips conflicts, logs them, and records `DiscoveryConflict` entries in
+  `DiscoveryReport.conflicts` without deleting the existing mailbox.
 - **Compatibility:** Existing mailbox attribute JSON without `special_use`
   deserializes to `None`; no database migration is required. Local mailbox names
   are generated from remote names and delimiters, so no name migration is

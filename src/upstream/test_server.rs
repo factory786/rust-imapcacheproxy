@@ -52,6 +52,7 @@ pub struct TestServerOptions {
     pub password: String,
     pub capabilities: String,
     pub oauth_token: Option<String>,
+    pub delimiter: String,
     pub mailboxes: Vec<TestMailbox>,
     pub uids: Vec<u32>,
     pub idle_events: Vec<String>,
@@ -74,6 +75,7 @@ impl Default for TestServerOptions {
             password: "secret".to_string(),
             capabilities: "IMAP4rev1 IDLE MOVE UIDPLUS CONDSTORE QRESYNC STARTTLS".to_string(),
             oauth_token: None,
+            delimiter: "/".to_string(),
             mailboxes: vec![TestMailbox::new(
                 "INBOX",
                 "\\HasNoChildren",
@@ -256,7 +258,10 @@ where
             for mailbox in &options.mailboxes {
                 write_line(
                     stream,
-                    &format!("* LIST ({}) \"/\" \"{}\"", mailbox.attributes, mailbox.name),
+                    &format!(
+                        "* LIST ({}) \"{}\" \"{}\"",
+                        mailbox.attributes, options.delimiter, mailbox.name
+                    ),
                 )
                 .await?;
             }

@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local `CREATE` and `RENAME` reject canonical-name collisions, including a
   locally created path that would match an upstream hierarchy translated from a
   different delimiter (G126; D069).
+- Upstream mailbox discovery skips a mailbox whose canonical local path is
+  already claimed, logs a warning, and reports it in
+  `DiscoveryReport.conflicts`; the existing mailbox and cached content are
+  preserved (G126; D069).
 - Special-use attributes reported by upstream `LIST` are preserved and emitted
   by the local server. Exchange folders such as `Gesendete Elemente` and
   `Éléments envoyés` are now recognized as `\Sent` even when the upstream
