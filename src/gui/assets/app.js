@@ -1,12 +1,6 @@
 "use strict";
 
-const state = {
-  accounts: [],
-  auth: [],
-  users: [],
-  vault: { configured: false, unlocked: false, users: 0, credentials: 0 },
-  busy: false,
-};
+const state = { accounts: [], auth: [], busy: false };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -131,52 +125,13 @@ function renderAuth() {
       textCell(record.lifecycle),
       textCell(record.method),
       textCell(record.state),
-      textCell(record.has_secret ? "stored" : "missing"),
+      textCell(record.has_secret ? "available" : "missing"),
     );
     const actions = document.createElement("td");
-    const wrapper = document.createElement("div");
-    wrapper.className = "actions";
-    const select = document.createElement("select");
-    for (const [value, label] of [
-      ["password", "password"],
-      ["oauth_refresh_token", "OAuth refresh"],
-      ["client_certificate_private_key", "client key"],
-    ]) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      select.append(option);
-    }
-    select.dataset.secretType = "true";
-    wrapper.append(select, button("Revoke", "revoke", record.name, { danger: true }));
-    actions.append(wrapper);
+    actions.append(button("Revoke", "revoke", record.name, { danger: true }));
     row.append(actions);
     body.append(row);
   }
-}
-
-function renderUsers() {
-  const body = $("#users-body");
-  body.replaceChildren();
-  if (!state.users.length) {
-    const row = document.createElement("tr");
-    const cell = textCell("No vault users.");
-    cell.colSpan = 3;
-    row.append(cell);
-    body.append(row);
-    return;
-  }
-  for (const user of state.users) {
-    const row = document.createElement("tr");
-    row.append(textCell(user.username), textCell(user.id), textCell(user.account_keys));
-    body.append(row);
-  }
-  const selected = $("#user-select").value;
-  const passwdSelected = $("#passwd-user").value;
-  fillSelect($("#user-select"), state.users.map((user) => [user.username, user.username]));
-  fillSelect($("#passwd-user"), state.users.map((user) => [user.username, user.username]));
-  if (selected) $("#user-select").value = selected;
-  if (passwdSelected) $("#passwd-user").value = passwdSelected;
 }
 
 function fillSelect(select, entries) {
@@ -191,25 +146,13 @@ function fillSelect(select, entries) {
   if (entries.some(([value]) => value === current)) select.value = current;
 }
 
-function renderVault() {
-  $("#vault-configured").textContent = state.vault.configured ? "yes" : "no";
-  $("#vault-unlocked").textContent = state.vault.unlocked ? "yes" : "no";
-  $("#vault-users").textContent = String(state.vault.users ?? 0);
-  $("#vault-credentials").textContent = String(state.vault.credentials ?? 0);
-}
-
-function renderAccountSelects() {
-  const entries = state.accounts.map((account) => [account.name, account.name]);
-  fillSelect($("#auth-account"), entries);
-  fillSelect($("#access-account"), entries);
-}
-
 function renderAll() {
   renderAccounts();
   renderAuth();
-  renderUsers();
-  renderVault();
-  renderAccountSelects();
+  fillSelect(
+    $("#auth-account"),
+    state.accounts.map((account) => [account.name, account.name]),
+  );
 }
 
 async function refreshAll() {
@@ -218,8 +161,6 @@ async function refreshAll() {
     const snapshot = await api("/api/snapshot");
     state.accounts = snapshot.accounts || [];
     state.auth = snapshot.auth || [];
-    state.users = snapshot.users || [];
-    state.vault = snapshot.vault || state.vault;
     renderAll();
   } catch (error) {
     notice(error.message, true);
@@ -273,15 +214,6 @@ function clearSecrets(form) {
   for (const input of form.querySelectorAll('input[type="password"]')) input.value = "";
 }
 
-function requireVaultPassphrase() {
-  const value = $("#vault-form [name=passphrase]").value;
-  if (!value) {
-    notice("Enter the vault passphrase in the Vault panel first.", true);
-    return null;
-  }
-  return value;
-}
-
 $("#accounts-body").addEventListener("click", async (event) => {
   const target = event.target.closest("button[data-action]");
   if (!target) return;
@@ -322,21 +254,13 @@ $("#accounts-body").addEventListener("click", async (event) => {
 $("#auth-body").addEventListener("click", async (event) => {
   const target = event.target.closest("button[data-action=revoke]");
   if (!target) return;
-  const passphrase = requireVaultPassphrase();
-  if (!passphrase) return;
-  const select = target.parentElement.querySelector("select[data-secret-type]");
   try {
     setBusy(true);
     await api("/api/auth/revoke", {
       method: "POST",
-      body: JSON.stringify({
-        account: target.dataset.name,
-        secret_type: select.value,
-        vault_passphrase: passphrase,
-      }),
+      body: JSON.stringify({ account: target.dataset.name }),
     });
-    $("#vault-form [name=passphrase]").value = "";
-    notice(`Revoked ${select.value} for ${target.dataset.name}.`);
+    notice(`Revoked runtime credential for ${target.dataset.name}.`);
     await refreshAll();
   } catch (error) {
     notice(error.message, true);
@@ -349,55 +273,11 @@ $("#account-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const values = formValues(form);
-  values.local_users = (values.local_users || "").split(",").map((value) => value.trim()).filter(Boolean);
   values.tls_server_name = optional(values.tls_server_name);
-  values.secret = optional(values.secret);
-  values.certificate_file = optional(values.certificate_file);
-  values.oauth_token_endpoint = optional(values.oauth_token_endpoint);
-  values.oauth_client_id = optional(values.oauth_client_id);
-  values.oauth_scope = optional(values.oauth_scope);
-  values.vault_passphrase = optional(values.vault_passphrase);
-  if (values.auth_now && values.auth_method !== "kerberos") {
-    if (!values.secret && !values.certificate_file) {
-      notice("Authentication now requires a secret or client certificate.", true);
-      return;
-    }
-    if (!values.vault_passphrase) {
-      notice("Authentication now requires the vault passphrase.", true);
-      return;
-    }
-  }
   const success = await submitJson("/api/accounts", values, `Account ${values.name} added.`);
   if (success) {
     clearSecrets(form);
     $("#account-dialog").close();
-  }
-});
-
-$("#vault-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const action = event.submitter?.dataset.vaultAction;
-  if (!action) return;
-  const values = formValues(form);
-  const path = action === "init" ? "/api/auth/init" : `/api/auth/${action}`;
-  const body = action === "init"
-    ? { username: values.username, passphrase: values.passphrase }
-    : { passphrase: values.passphrase };
-  const success = await submitJson(path, body, `Vault ${action} completed.`);
-  if (success) clearSecrets(form);
-});
-
-$("#lock-vault").addEventListener("click", async () => {
-  try {
-    setBusy(true);
-    await api("/api/auth/lock", { method: "POST", body: "{}" });
-    notice("Vault locked.");
-    await refreshAll();
-  } catch (error) {
-    notice(error.message, true);
-  } finally {
-    setBusy(false);
   }
 });
 
@@ -410,60 +290,18 @@ $("#start-auth-form").addEventListener("submit", async (event) => {
   values.oauth_token_endpoint = optional(values.oauth_token_endpoint);
   values.oauth_client_id = optional(values.oauth_client_id);
   values.oauth_scope = optional(values.oauth_scope);
-  values.vault_passphrase = optional(values.vault_passphrase);
-  if (values.method !== "kerberos") {
-    if (!values.secret && !values.certificate_file) {
-      notice("This authentication method requires a secret or certificate.", true);
-      return;
-    }
-    if (!values.vault_passphrase) {
-      notice("This authentication method requires the vault passphrase.", true);
-      return;
-    }
+  if (values.method !== "kerberos" && !values.secret && !values.certificate_file) {
+    notice("This authentication method requires a secret or certificate.", true);
+    return;
   }
   if (values.method === "oauth" && (!values.oauth_token_endpoint || !values.oauth_client_id)) {
     notice("OAuth requires a token endpoint and client ID.", true);
     return;
   }
-  const success = await submitJson("/api/auth/start", values, `Authentication stored for ${values.account}.`);
-  if (success) clearSecrets(form);
-});
-
-$("#add-user-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const values = formValues(form);
-  const success = await submitJson("/api/auth/users", values, `Vault user ${values.name} added.`);
-  if (success) clearSecrets(form);
-});
-
-$("#user-access-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const action = event.submitter?.dataset.userAction;
-  if (!action) return;
-  const values = formValues(form);
-  const user = values.user;
-  if (action === "remove" && !window.confirm(`Remove vault user ${user}?`)) return;
-  let path = `/api/auth/users/${encodeURIComponent(user)}/${action}`;
-  let body = { account: values.account, vault_passphrase: values.vault_passphrase };
-  if (action === "grant") body.user_passphrase = values.user_passphrase;
-  if (action === "grant" && !body.user_passphrase) {
-    notice("Grant requires the target user's passphrase.", true);
-    return;
-  }
-  const success = await submitJson(path, body, `User ${user}: ${action} completed.`);
-  if (success) clearSecrets(form);
-});
-
-$("#passwd-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const values = formValues(form);
   const success = await submitJson(
-    `/api/auth/users/${encodeURIComponent(values.user)}/passwd`,
-    { old_passphrase: values.old_passphrase, new_passphrase: values.new_passphrase },
-    `Passphrase changed for ${values.user}.`,
+    "/api/auth/start",
+    values,
+    `Authentication supplied for ${values.account} for this server run.`,
   );
   if (success) clearSecrets(form);
 });

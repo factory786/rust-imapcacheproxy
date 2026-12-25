@@ -48,7 +48,7 @@ scheduling.
 | Filesystem message storage | ✅ Implemented (atomic write/read/remove, content status, header/body/MIME sections, byte ranges, startup recovery, IMAP literal serving) |
 | Storage usage reporting | ✅ Implemented (totals, availability counts, orphan counts, growth snapshot) |
 | Retention and eviction | ✅ Implemented (global, account, and per-mailbox age retention; global storage limit; metadata preserved) |
-| Multiple upstream accounts | ✅ Implemented (database-authoritative accounts, immutable UUID identity, lifecycle and cached-only retention, runtime control socket, versioned TOML import/export, local-user authorization, failure-isolated synchronization) |
+| Multiple upstream accounts | ✅ Implemented (database-authoritative accounts, immutable UUID identity, lifecycle and cached-only retention, runtime control socket, versioned TOML import/export, single local IMAP account, failure-isolated synchronization) |
 | Upstream and synchronization interfaces | ✅ Implemented (connection, authentication, capabilities, discovery, metadata/content fetch, retry, checkpoints, scheduler primitives) |
 | IMAP protocol foundation | ✅ Implemented (project-owned session layer; tagged/untagged responses, response literals, incoming command literals including multiple literals, UID operations, partial FETCH, IDLE) |
 | Large-message handling | ✅ Implemented (full, header, and body FETCH sections stream in chunks; buffered MIME and filtered headers are bounded; concurrent FETCH commands are limited) |
@@ -63,7 +63,7 @@ scheduling.
 | Offline modification queue | ✅ Implemented for STORE, COPY, MOVE, EXPUNGE, APPEND, DELETE, and RENAME (persistent queue, replay, retry, permanent failures, conflict handling, UID reconciliation for appended messages, and rename rollback) |
 | Operational health and shutdown | ✅ Implemented (per-account health report, storage usage, graceful Ctrl-C shutdown, startup recovery) |
 | Backup and restore | ✅ Documented (database, message storage, optional metadata-only account export, and post-restore health check) |
-| Security controls | ✅ Implemented (verified upstream TLS, encrypted multi-user credential vault with per-account key wrapping and locked/unlocked states, password/OAuth/client-certificate/Kerberos authentication, CAPABILITY-based `auto` selection, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
+| Security controls | ✅ Implemented (verified upstream TLS, runtime-only upstream credentials supplied by prompt/file/descriptor/environment and never persisted, password/OAuth/client-certificate/Kerberos authentication, CAPABILITY-based `auto` selection, private storage/database permissions, loopback-only default listener, authenticated local access, `0600` same-user control socket, safe logging) |
 | Operator GUI | ✅ Implemented (loopback web GUI and native desktop GUI for account and authentication management, token-protected web API, inherited-FD secret transport on Unix) |
 
 Milestone 1 evaluated the named Rust IMAP server candidates and found none that
@@ -109,15 +109,18 @@ Its §11 cross-reference maps each project document section to the decisions tha
 constrain it.
 
 Milestones 10–25 are complete. G122 (capability-based auto authentication) and
-G123 (operator web and native GUI) are achieved; G121 (vault-unlock throttling
-and audit) remains post-release backlog. The final required milestones were governed by these decisions:
+G123 (operator web and native GUI) are achieved. G124 removed local multi-user
+support and encrypted credential storage; upstream credentials now behave like a
+standard IMAP client prompt and live only in server memory. G121 (vault-unlock
+throttling and audit) is obsolete because the vault was removed. The final
+required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
 |---|---|---|
 | 23 — Cached-only account access | G117 | D036, D037, D038, D043, D044 |
-| 24 — Credential vault | G118 | D030, D031, D041, D047 |
+| 24 — Credential vault (removed by G124) | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
-| 25 — Multi-user vault | G120 | D042 |
+| 25 — Multi-user vault (removed by G124) | G120 | D042 |
 | 26 — Post-release hardening and operator GUI | G121 (G122, G123 ✅) | D030, D041, D057, D065 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
@@ -146,76 +149,65 @@ cargo test
 ## Usage
 
 The binary validates configuration, opens the SQLite metadata database, applies
-migrations, prepares message storage, and starts the local IMAP listener. Local
-authentication requires a password supplied through the environment. Upstream
-credentials can be stored in the encrypted vault:
+migrations, prepares message storage, and starts the local IMAP listener. There
+is one local IMAP account, selected with `IMAPCACHEPROXY_LOCAL_USER` and
+authenticated with `IMAPCACHEPROXY_LOCAL_PASSWORD`.
+
+Upstream credentials are not stored in the database. Add an account and let the
+server prompt for its upstream password at startup:
 
 ```sh
 export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
-export IMAPCACHEPROXY_LOCAL_USER='alice'   # optional; defaults to the first configured local user
+export IMAPCACHEPROXY_LOCAL_USER='alice'
 
-# The passphrase and upstream secret files must not be group/world writable.
-cargo run -- auth init --username alice --vault-passphrase-file ./vault.pass
 cargo run -- account add work \
   --host imap.example.com \
   --username alice@example.com \
-  --local-user alice \
   --auth later
-cargo run -- auth start work \
-  --secret-file ./upstream.pass \
-  --vault-passphrase-file ./vault.pass
-cargo run -- server run --vault-user alice --vault-passphrase-file ./vault.pass
+cargo run -- server run
 ```
+
+`server run` prompts once for each active account that has no credential in
+memory or the environment. When no terminal is available, start the server in
+one terminal and supply credentials from another:
+
+```sh
+cargo run -- server run
+cargo run -- auth start work --secret-prompt
+cargo run -- auth start work --secret-file ./upstream.pass
+cargo run -- auth list
+cargo run -- auth revoke work
+```
+
+Secrets passed with `--secret-file` must come from a file that is not
+group/world writable. `--secret-fd` supplies a secret through an inherited file
+descriptor. The environment variable
+`IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` remains a non-interactive
+fallback. Runtime credentials disappear when the server exits.
 
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:
 
 ```sh
-cargo run -- auth start work \
-  --method auto \
-  --secret-file ./upstream.pass \
-  --vault-passphrase-file ./vault.pass
+cargo run -- auth start work --method auto --secret-prompt
 ```
 
-Auto selects mutual-TLS `EXTERNAL` for a stored client certificate, `XOAUTH2`
-for a stored OAuth refresh token when the server advertises `AUTH=XOAUTH2` or
-`AUTH=OAUTHBEARER`, and `LOGIN` for a stored password when `LOGINDISABLED` is
-absent. Explicit `--method password`, `oauth`, or `client-certificate` overrides
-auto. Auto never downgrades TLS.
+Auto selects mutual-TLS `EXTERNAL` for a supplied client certificate, `XOAUTH2`
+for an OAuth refresh token when the server advertises `AUTH=XOAUTH2` or
+`AUTH=OAUTHBEARER`, and `LOGIN` for a password when `LOGINDISABLED` is absent.
+Explicit `--method password`, `oauth`, `client-certificate`, or `kerberos`
+overrides auto. Auto never downgrades TLS.
 
-Add another vault user and manage per-account access:
-
-```sh
-cargo run -- auth user add bob \
-  --new-passphrase-file ./bob-vault.pass \
-  --vault-passphrase-file ./vault.pass
-cargo run -- auth user list --json
-cargo run -- auth user grant bob work \
-  --user-passphrase-file ./bob-vault.pass \
-  --vault-passphrase-file ./vault.pass
-cargo run -- auth user revoke bob work --vault-passphrase-file ./vault.pass
-cargo run -- auth user passwd bob \
-  --old-passphrase-file ./bob-vault.pass \
-  --new-passphrase-file ./bob-vault-new.pass
-cargo run -- auth user remove bob --vault-passphrase-file ./vault.pass
-```
-
-Each vault user has a separate key-encryption key. Account data keys are wrapped
-separately for each authorized user. A user without a wrapped key cannot read,
-replace, or delete that account's secrets. Use `--vault-user` or the
-`vault_username` TOML key to select the user for server startup and runtime
-unlock.
-
-Without a vault, `IMAPCACHEPROXY_PASSWORD_<REFERENCE>` remains a compatibility
-fallback. A configured vault that is locked starts the server, serves cached
-data, and performs no upstream authentication. Use `auth unlock` and
-`auth lock` against the control socket to change state without a restart.
+OAuth device-code enrollment is available through
+`auth start --method oauth --oauth-device-endpoint ...`. Existing refresh tokens
+can also be supplied directly. Client-certificate private keys are read from a
+protected PEM file and kept in memory only.
 
 ### Operator GUI
 
 The `account` and `auth` command groups provide a loopback web GUI and a native
 desktop GUI. Both use the existing CLI operations and do not create a second
-account or vault model.
+account or authentication model.
 
 ```sh
 # Web GUI; open the printed URL in a browser.
@@ -234,21 +226,22 @@ cookie. API requests require that cookie and an `X-GUI-Request: 1` header. The
 page has a strict content security policy and loads only embedded first-party
 assets.
 
-Secrets and passphrases are submitted only to the loopback listener. The
-backend passes them to operator subprocesses through inherited file descriptors
-on Unix; they are never placed in process arguments, URLs, HTML, JavaScript,
-browser storage, or logs. On non-Unix platforms, secret-bearing GUI actions
-report that file-descriptor transport is unavailable.
+Secrets are submitted only to the loopback listener. The backend passes them to
+operator subprocesses through inherited file descriptors on Unix; they are never
+placed in process arguments, URLs, HTML, JavaScript, browser storage, or logs.
+On non-Unix platforms, secret-bearing GUI actions report that file-descriptor
+transport is unavailable.
 
-The GUI covers account lifecycle, account authentication, vault status and
-unlock/lock/verify, and vault-user management. OAuth device-code enrollment
-remains a CLI operation; the GUI accepts an existing refresh token or client
-certificate. Purge requires explicit confirmation.
+The GUI covers account lifecycle and runtime authentication. The server must be
+running for authentication start or revoke, because credentials are held in
+server memory. OAuth device-code enrollment remains a CLI operation; the GUI
+accepts an existing refresh token or client certificate. Purge requires explicit
+confirmation.
 
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
-address with username `alice` and the configured local password. The account
-database is authoritative; a server with zero accounts starts and exposes its
-control socket.
+address with `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`.
+The account database is authoritative; a server with zero accounts starts and
+exposes its control socket.
 
 ### Command tree
 
@@ -353,8 +346,7 @@ ciphertext.
 cargo run -- account add work \
   --host imap.example.com \
   --username alice@example.com \
-  --local-user alice \
-  --auth now
+  --auth later
 cargo run -- account export --file accounts.toml
 cargo run -- account import --file accounts.toml --yes
 ```
@@ -426,7 +418,6 @@ auth_reference = "work-credentials"
 local_move_policy = "reject"
 connection_limit = 2
 backoff_seconds = 30
-local_users = ["alice"]
 
 [accounts.sync_policy]
 download_recent_days = 30
@@ -461,12 +452,10 @@ host = "imap.personal.example"
 security = "starttls"
 username = "alice@personal.example"
 auth_reference = "personal-credentials"
-local_users = ["alice", "bob"]
 ```
 
 Each account has independent host, port, username, credential reference, TLS
-settings, connection limit, backoff, local-user mapping, and sync-policy
-overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
+settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
 account fields inherit from global defaults. `download_recent_days = 0` means
 all bodies; `content_retention_days = 0` disables age-based retention for that
@@ -611,10 +600,10 @@ service owns ordering, durability, checkpoints, and replay state.
 The authoritative state is the metadata database (`--database-path`) and the
 message content directory (`--storage-path`). Account definitions and policy
 overrides live in the database. `account export` produces a metadata-only TOML
-file for declarative redeployment. Vault-encrypted credentials live in the
-database and are included in a database backup; they are unreadable without the
-vault passphrase. Environment credential references are not part of the
-backup.
+file for declarative redeployment. Upstream credentials are not stored in the
+database or the backup. Supply them again after a restore through the startup
+prompt, `auth start`, a protected file/descriptor, or an environment credential
+reference.
 
 1. Stop the service cleanly so SQLite checkpoints its WAL and queued operations
    are no longer being written. Do not copy a live SQLite database file alone.

@@ -18,10 +18,7 @@ use tokio::net::TcpListener;
 
 use crate::cli::GuiArgs;
 
-use super::operator::{
-    AddAccountRequest, AddUserRequest, GrantRequest, InitVaultRequest, Operator, PassphraseRequest,
-    PasswdRequest, RemoveUserRequest, RevokeRequest, RevokeUserRequest, StartAuthRequest,
-};
+use super::operator::{AddAccountRequest, Operator, RevokeRequest, StartAuthRequest};
 use super::GuiPage;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
@@ -66,19 +63,9 @@ fn router(state: WebState) -> Router {
         )
         .route("/accounts/{name}/lifecycle", post(set_lifecycle))
         .route("/accounts/{name}/cached-only", post(set_cached_only))
-        .route("/auth/status", get(auth_status))
         .route("/auth/accounts", get(auth_accounts))
-        .route("/auth/init", post(init_vault))
         .route("/auth/start", post(start_auth))
         .route("/auth/revoke", post(revoke))
-        .route("/auth/unlock", post(unlock))
-        .route("/auth/lock", post(lock))
-        .route("/auth/verify", post(verify))
-        .route("/auth/users", get(list_users).post(add_user))
-        .route("/auth/users/{name}/remove", post(remove_user))
-        .route("/auth/users/{name}/grant", post(grant))
-        .route("/auth/users/{name}/revoke", post(revoke_user))
-        .route("/auth/users/{name}/passwd", post(passwd))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -293,27 +280,9 @@ async fn purge_account(State(state): State<WebState>, Path(name): Path<String>) 
     ))
 }
 
-async fn auth_status(State(state): State<WebState>) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.vault_status()).await?)
-}
-
 async fn auth_accounts(State(state): State<WebState>) -> ApiResult {
     let operator = state.operator.clone();
     ok(blocking(move || operator.auth_accounts()).await?)
-}
-
-async fn list_users(State(state): State<WebState>) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.users()).await?)
-}
-
-async fn init_vault(
-    State(state): State<WebState>,
-    Json(request): Json<InitVaultRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.init_vault(request)).await?)
 }
 
 async fn start_auth(
@@ -327,68 +296,6 @@ async fn start_auth(
 async fn revoke(State(state): State<WebState>, Json(request): Json<RevokeRequest>) -> ApiResult {
     let operator = state.operator.clone();
     ok(blocking(move || operator.revoke(request)).await?)
-}
-
-async fn unlock(
-    State(state): State<WebState>,
-    Json(request): Json<PassphraseRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.unlock(request)).await?)
-}
-
-async fn lock(State(state): State<WebState>) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.lock()).await?)
-}
-
-async fn verify(
-    State(state): State<WebState>,
-    Json(request): Json<PassphraseRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.verify(request)).await?)
-}
-
-async fn add_user(State(state): State<WebState>, Json(request): Json<AddUserRequest>) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.add_user(request)).await?)
-}
-
-async fn remove_user(
-    State(state): State<WebState>,
-    Path(name): Path<String>,
-    Json(request): Json<RemoveUserRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.remove_user(&name, request)).await?)
-}
-
-async fn grant(
-    State(state): State<WebState>,
-    Path(name): Path<String>,
-    Json(request): Json<GrantRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.grant(&name, request)).await?)
-}
-
-async fn revoke_user(
-    State(state): State<WebState>,
-    Path(name): Path<String>,
-    Json(request): Json<RevokeUserRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.revoke_user(&name, request)).await?)
-}
-
-async fn passwd(
-    State(state): State<WebState>,
-    Path(name): Path<String>,
-    Json(request): Json<PasswdRequest>,
-) -> ApiResult {
-    let operator = state.operator.clone();
-    ok(blocking(move || operator.passwd(&name, request)).await?)
 }
 
 #[cfg(test)]

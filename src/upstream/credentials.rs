@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use secrecy::SecretString;
 use tokio::sync::Mutex;
 
+use crate::auth::{AuthMethod, CredentialKind, CredentialStore, StoredCredential};
 use crate::error::{Error, Result};
 use crate::mailbox::AuthReference;
-use crate::vault::{AuthMethod, SecretType, Vault, VaultCredential};
 
 /// Credential material resolved for an upstream account.
 #[derive(Debug, Clone)]
@@ -103,7 +103,7 @@ pub trait CredentialProvider: Send + Sync {
         self.credential(reference).await.is_ok()
     }
 
-    /// Drop cached tokens after credentials change or the vault locks.
+    /// Drop cached tokens after credentials change.
     async fn invalidate(&self) {}
 }
 
@@ -121,10 +121,10 @@ impl CredentialProvider for EnvironmentCredentialProvider {
     }
 }
 
-/// Resolve credentials from the encrypted vault with an environment fallback.
+/// Resolve credentials from the process memory, with an environment fallback.
 #[derive(Clone)]
-pub struct VaultCredentialProvider {
-    vault: Arc<Vault>,
+pub struct PromptCredentialProvider {
+    store: Arc<CredentialStore>,
     fallback: EnvironmentCredentialProvider,
     tokens: Arc<Mutex<HashMap<String, CachedAccessToken>>>,
 }
@@ -134,60 +134,19 @@ struct CachedAccessToken {
     expires_at: Instant,
 }
 
-impl VaultCredentialProvider {
-    pub fn new(vault: Arc<Vault>) -> Self {
+impl PromptCredentialProvider {
+    pub fn new(store: Arc<CredentialStore>) -> Self {
         Self {
-            vault,
+            store,
             fallback: EnvironmentCredentialProvider,
             tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    async fn fallback_or_missing(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
-        self.fallback
-            .credential(reference)
-            .await
-            .map_err(|_| Error::Authentication("upstream credential is not available".to_string()))
-    }
-
-    async fn auto_credential(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
-        let Some(candidates) = self.vault.credential_candidates(reference.as_str())? else {
-            return Err(Error::Authentication(
-                "no credential is stored for auto authentication".to_string(),
-            ));
-        };
-        let mut oauth = None;
-        if let Some((refresh_token, metadata)) = candidates.oauth {
-            let credential = VaultCredential {
-                account_uuid: candidates.account_uuid.clone(),
-                method: AuthMethod::OAuth,
-                secret: refresh_token,
-                certificate: None,
-                oauth: Some(metadata),
-            };
-            match self.access_token(reference, credential).await {
-                Ok(token) => oauth = Some(token),
-                Err(error) => {
-                    if candidates.password.is_none() && candidates.client_certificate.is_none() {
-                        return Err(error);
-                    }
-                    log::warn!(
-                        "OAuth token refresh failed during auto authentication; trying another stored credential"
-                    );
-                }
-            }
-        }
-        Ok(UpstreamCredential::Auto {
-            password: candidates.password,
-            oauth,
-            client_certificate: candidates.client_certificate,
-        })
-    }
-
     async fn access_token(
         &self,
         reference: &AuthReference,
-        credential: crate::vault::VaultCredential,
+        credential: &StoredCredential,
     ) -> Result<SecretString> {
         let key = reference.as_str().to_string();
         if let Some(cached) = self.tokens.lock().await.get(&key) {
@@ -195,32 +154,20 @@ impl VaultCredentialProvider {
                 return Ok(cached.token.clone());
             }
         }
-        let oauth = credential.oauth.unwrap_or_default();
-        let token_endpoint = oauth.token_endpoint.ok_or_else(|| {
+        let oauth = credential.oauth.as_ref().ok_or_else(|| {
             Error::Authentication("OAuth token endpoint metadata is not stored".to_string())
         })?;
-        let client_id = oauth.client_id.ok_or_else(|| {
-            Error::Authentication("OAuth client id metadata is not stored".to_string())
-        })?;
         let access = crate::oauth::refresh_access_token(
-            &token_endpoint,
-            &client_id,
+            &oauth.token_endpoint,
+            &oauth.client_id,
             &credential.secret,
             oauth.scope.as_deref(),
         )
         .await?;
         if let Some(rotated) = access.refresh_token {
-            if let Err(error) = self
-                .vault
-                .store_secret(
-                    &credential.account_uuid,
-                    SecretType::OAuthRefreshToken,
-                    &rotated,
-                )
-                .await
-            {
-                log::warn!("failed to persist rotated OAuth refresh token: {error}");
-            }
+            let mut updated = credential.clone();
+            updated.secret = rotated;
+            self.store.set(key.clone(), updated);
         }
         let ttl = access
             .expires_in
@@ -235,46 +182,55 @@ impl VaultCredentialProvider {
         );
         Ok(access.token)
     }
-}
 
-#[async_trait::async_trait]
-impl CredentialProvider for VaultCredentialProvider {
-    async fn password(&self, reference: &AuthReference) -> Result<SecretString> {
-        match self.credential(reference).await? {
-            UpstreamCredential::Password(password) => Ok(password),
-            _ => Err(Error::Authentication(
-                "account authentication method is not password".to_string(),
-            )),
-        }
-    }
-
-    async fn credential(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
-        if !self.vault.is_configured_cached() {
-            return self.fallback_or_missing(reference).await;
-        }
-        if !self.vault.is_unlocked() {
-            return Err(Error::Authentication(
-                "credential vault is locked".to_string(),
+    async fn resolve_stored(
+        &self,
+        reference: &AuthReference,
+        credential: StoredCredential,
+    ) -> Result<UpstreamCredential> {
+        if credential.method == AuthMethod::Kerberos {
+            return Err(Error::Unsupported(
+                "Kerberos uses the system credential cache and is not stored".to_string(),
             ));
         }
-        let method = self
-            .vault
-            .auth_method_for_reference(reference.as_str())?
-            .ok_or_else(|| {
-                Error::Authentication("upstream credential is not stored in the vault".to_string())
-            })?;
-        if method == AuthMethod::Auto {
-            return self.auto_credential(reference).await;
-        }
-        let Some(credential) = self.vault.credential_for_reference(reference.as_str())? else {
-            return Err(Error::Authentication(
-                "upstream credential is not stored in the vault".to_string(),
-            ));
-        };
         match credential.method {
-            AuthMethod::Password => Ok(UpstreamCredential::Password(credential.secret)),
+            AuthMethod::Auto => match credential.kind {
+                CredentialKind::Password => Ok(UpstreamCredential::Auto {
+                    password: Some(credential.secret),
+                    oauth: None,
+                    client_certificate: None,
+                }),
+                CredentialKind::OAuthRefreshToken => {
+                    let token = self.access_token(reference, &credential).await?;
+                    Ok(UpstreamCredential::Auto {
+                        password: None,
+                        oauth: Some(token),
+                        client_certificate: None,
+                    })
+                }
+                CredentialKind::ClientCertificatePrivateKey => {
+                    let certificate = credential.certificate.ok_or_else(|| {
+                        Error::Authentication(
+                            "client certificate metadata is not available".to_string(),
+                        )
+                    })?;
+                    Ok(UpstreamCredential::Auto {
+                        password: None,
+                        oauth: None,
+                        client_certificate: Some((certificate, credential.secret)),
+                    })
+                }
+            },
+            AuthMethod::Password => {
+                if credential.kind != CredentialKind::Password {
+                    return Err(Error::Authentication(
+                        "account authentication method is not password".to_string(),
+                    ));
+                }
+                Ok(UpstreamCredential::Password(credential.secret))
+            }
             AuthMethod::OAuth => Ok(UpstreamCredential::OAuthAccessToken(
-                self.access_token(reference, credential).await?,
+                self.access_token(reference, &credential).await?,
             )),
             AuthMethod::ClientCertificate => {
                 let certificate = credential.certificate.ok_or_else(|| {
@@ -288,17 +244,33 @@ impl CredentialProvider for VaultCredentialProvider {
                 })
             }
             AuthMethod::Kerberos => Err(Error::Unsupported(
-                "Kerberos uses the system credential cache and is not stored in the vault"
-                    .to_string(),
+                "Kerberos uses the system credential cache and is not stored".to_string(),
             )),
-            AuthMethod::Auto => Err(Error::InvalidData(
-                "auto authentication requires credential candidates".to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CredentialProvider for PromptCredentialProvider {
+    async fn password(&self, reference: &AuthReference) -> Result<SecretString> {
+        match self.credential(reference).await? {
+            UpstreamCredential::Password(password) => Ok(password),
+            _ => Err(Error::Authentication(
+                "account authentication method is not password".to_string(),
             )),
         }
     }
 
-    async fn is_available(&self, reference: &AuthReference) -> bool {
-        self.credential(reference).await.is_ok()
+    async fn credential(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
+        if let Some(credential) = self.store.get(reference.as_str()) {
+            return self.resolve_stored(reference, credential).await;
+        }
+        self.fallback.credential(reference).await.map_err(|_| {
+            Error::Authentication(
+                "upstream credential is not available; run `auth start` while the server is running or set its environment variable"
+                    .to_string(),
+            )
+        })
     }
 
     async fn invalidate(&self) {
@@ -347,25 +319,9 @@ impl CredentialProvider for StaticCredentialProvider {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
-
-    use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
-    use crate::database::{Database, DatabaseConfig};
-    use crate::vault::{AuthMethod, AuthState, SecretType, VaultKdfParams};
+    use secrecy::ExposeSecret;
 
     use super::*;
-
-    static VAULT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct VaultTestDir(std::path::PathBuf);
-
-    impl Drop for VaultTestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn environment_key_normalizes_reference() {
@@ -432,16 +388,20 @@ mod tests {
         assert!(matches!(credential, UpstreamCredential::Password(_)));
     }
 
-    #[test]
-    fn auto_selection_requires_a_credential() {
-        let error = UpstreamCredential::Auto {
-            password: None,
-            oauth: None,
-            client_certificate: None,
-        }
-        .select_auto(&crate::upstream::UpstreamCapabilities::default())
-        .unwrap_err();
-        assert!(matches!(error, Error::Authentication(_)));
+    #[tokio::test]
+    async fn memory_credentials_take_precedence_over_environment() {
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            "memory",
+            StoredCredential::password(AuthMethod::Password, SecretString::from("memory")),
+        );
+        let provider = PromptCredentialProvider::new(store);
+        let reference = AuthReference::new("memory").unwrap();
+        let credential = provider.credential(&reference).await.unwrap();
+        let UpstreamCredential::Password(password) = credential else {
+            panic!("expected a password");
+        };
+        assert_eq!(password.expose_secret(), "memory");
     }
 
     #[tokio::test]
@@ -457,7 +417,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_password_from_environment() {
+    async fn reads_password_from_environment_when_memory_is_empty() {
         let reference_name = format!(
             "env-test-{}-{}",
             std::process::id(),
@@ -468,387 +428,42 @@ mod tests {
         );
         let reference = AuthReference::new(&reference_name).unwrap();
         let key = environment_key(reference.as_str());
-        std::env::set_var(&key, "test-secret");
-        let secret = EnvironmentCredentialProvider
-            .password(&reference)
-            .await
-            .unwrap();
+        std::env::set_var(&key, "from-environment");
+        let provider = PromptCredentialProvider::new(Arc::new(CredentialStore::new()));
+        let credential = provider.credential(&reference).await.unwrap();
         std::env::remove_var(&key);
-        use secrecy::ExposeSecret;
-        assert_eq!(secret.expose_secret(), "test-secret");
-    }
-
-    #[tokio::test]
-    async fn vault_provider_is_unavailable_while_locked() {
-        let nonce = VAULT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "imapcacheproxy-vault-provider-{}-{}",
-            std::process::id(),
-            nonce
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let _dir = VaultTestDir(dir.clone());
-        let database = Arc::new(
-            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
-                .await
-                .unwrap(),
-        );
-        database.run_migrations().await.unwrap();
-        database
-            .sync_accounts(&[AccountConfig {
-                name: "work".to_string(),
-                upstream: UpstreamConfig {
-                    host: "imap.example.test".to_string(),
-                    port: 993,
-                    security: SecurityMode::Tls,
-                    username: "alice".to_string(),
-                },
-                auth_reference: "WORK_CREDENTIALS".to_string(),
-                ..AccountConfig::default()
-            }])
-            .await
-            .unwrap();
-        let account = database
-            .find_account_model_by_auth_reference("WORK_CREDENTIALS")
-            .await
-            .unwrap()
-            .unwrap();
-        let vault =
-            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
-        vault.detect().await.unwrap();
-        vault
-            .initialize(&SecretString::from("passphrase"))
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &account.uuid,
-                SecretType::Password,
-                &SecretString::from("vault-password"),
-            )
-            .await
-            .unwrap();
-        vault.refresh().await.unwrap();
-        let provider = VaultCredentialProvider::new(Arc::clone(&vault));
-        let reference = AuthReference::new("WORK_CREDENTIALS").unwrap();
-        let credential = provider.credential(&reference).await.unwrap();
         let UpstreamCredential::Password(password) = credential else {
-            panic!("expected a password credential");
+            panic!("expected a password");
         };
-        use secrecy::ExposeSecret;
-        assert_eq!(password.expose_secret(), "vault-password");
-
-        vault.lock();
-        assert!(!provider.is_available(&reference).await);
-        assert!(matches!(
-            provider.credential(&reference).await,
-            Err(Error::Authentication(_))
-        ));
-        database.close().await.unwrap();
+        assert_eq!(password.expose_secret(), "from-environment");
     }
 
     #[tokio::test]
-    async fn vault_provider_resolves_auto_password_candidates() {
-        let nonce = VAULT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "imapcacheproxy-vault-auto-{}-{}",
-            std::process::id(),
-            nonce
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let _dir = VaultTestDir(dir.clone());
-        let database = Arc::new(
-            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
-                .await
-                .unwrap(),
+    async fn client_certificate_credentials_round_trip_from_memory() {
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            "cert",
+            StoredCredential {
+                method: AuthMethod::ClientCertificate,
+                kind: CredentialKind::ClientCertificatePrivateKey,
+                secret: SecretString::from("private-key"),
+                certificate: Some(SecretString::from("certificate")),
+                oauth: None,
+            },
         );
-        database.run_migrations().await.unwrap();
-        database
-            .sync_accounts(&[AccountConfig {
-                name: "auto".to_string(),
-                upstream: UpstreamConfig {
-                    host: "imap.example.test".to_string(),
-                    port: 993,
-                    security: SecurityMode::Tls,
-                    username: "alice".to_string(),
-                },
-                auth_reference: "AUTO_REF".to_string(),
-                ..AccountConfig::default()
-            }])
-            .await
-            .unwrap();
-        let account = database
-            .find_account_model_by_auth_reference("AUTO_REF")
-            .await
-            .unwrap()
-            .unwrap();
-        database
-            .set_account_auth("auto", AuthMethod::Auto, AuthState::Authenticated)
-            .await
-            .unwrap();
-        let vault =
-            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
-        vault.detect().await.unwrap();
-        vault
-            .initialize(&SecretString::from("passphrase"))
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &account.uuid,
-                SecretType::Password,
-                &SecretString::from("vault-password"),
-            )
-            .await
-            .unwrap();
-        vault.refresh().await.unwrap();
-        let provider = VaultCredentialProvider::new(Arc::clone(&vault));
-        let reference = AuthReference::new("AUTO_REF").unwrap();
-        let credential = provider.credential(&reference).await.unwrap();
-        let UpstreamCredential::Auto {
-            password: Some(password),
-            oauth: None,
-            client_certificate: None,
-        } = credential
-        else {
-            panic!("expected auto password candidates");
-        };
-        use secrecy::ExposeSecret;
-        assert_eq!(password.expose_secret(), "vault-password");
-        database.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn vault_provider_refreshes_and_caches_oauth_access_tokens() {
-        use secrecy::ExposeSecret;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let nonce = VAULT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "imapcacheproxy-vault-oauth-{}-{}",
-            std::process::id(),
-            nonce
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let _dir = VaultTestDir(dir.clone());
-        let database = Arc::new(
-            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
-                .await
-                .unwrap(),
-        );
-        database.run_migrations().await.unwrap();
-        database
-            .sync_accounts(&[AccountConfig {
-                name: "oauth".to_string(),
-                upstream: UpstreamConfig {
-                    host: "imap.example.test".to_string(),
-                    port: 993,
-                    security: SecurityMode::Tls,
-                    username: "oauth".to_string(),
-                },
-                auth_reference: "OAUTH_REF".to_string(),
-                ..AccountConfig::default()
-            }])
-            .await
-            .unwrap();
-        let account = database
-            .find_account_model_by_auth_reference("OAUTH_REF")
-            .await
-            .unwrap()
-            .unwrap();
-        let vault =
-            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
-        vault.detect().await.unwrap();
-        vault
-            .initialize(&SecretString::from("passphrase"))
-            .await
-            .unwrap();
-        database
-            .set_account_auth("oauth", AuthMethod::OAuth, AuthState::Authenticated)
-            .await
-            .unwrap();
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = vec![0u8; 4096];
-            let _ = stream.read(&mut request).await.unwrap();
-            let body =
-                r#"{"access_token":"access-token","expires_in":3600,"refresh_token":"rotated"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-            stream.shutdown().await.unwrap();
-        });
-        vault
-            .store_secret(
-                &account.uuid,
-                SecretType::OAuthRefreshToken,
-                &SecretString::from("refresh-token"),
-            )
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &account.uuid,
-                SecretType::OAuthTokenEndpoint,
-                &SecretString::from(format!("http://{address}/token")),
-            )
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &account.uuid,
-                SecretType::OAuthClientId,
-                &SecretString::from("client"),
-            )
-            .await
-            .unwrap();
-        vault.refresh().await.unwrap();
-
-        let provider = VaultCredentialProvider::new(Arc::clone(&vault));
-        let reference = AuthReference::new("OAUTH_REF").unwrap();
-        let credential = provider.credential(&reference).await.unwrap();
-        let UpstreamCredential::OAuthAccessToken(token) = credential else {
-            panic!("expected an OAuth access token");
-        };
-        assert_eq!(token.expose_secret(), "access-token");
-        server.await.unwrap();
-        let rotated = vault
-            .load_secret(&account.uuid, SecretType::OAuthRefreshToken)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(rotated.expose_secret(), "rotated");
-        let cached = provider.credential(&reference).await.unwrap();
-        let UpstreamCredential::OAuthAccessToken(token) = cached else {
-            panic!("expected a cached OAuth access token");
-        };
-        assert_eq!(token.expose_secret(), "access-token");
-        database.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn vault_provider_maps_oauth_and_client_certificate_credentials() {
-        let nonce = VAULT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "imapcacheproxy-vault-methods-{}-{}",
-            std::process::id(),
-            nonce
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let _dir = VaultTestDir(dir.clone());
-        let database = Arc::new(
-            Database::connect(&DatabaseConfig::sqlite(dir.join("metadata.db")).unwrap())
-                .await
-                .unwrap(),
-        );
-        database.run_migrations().await.unwrap();
-        database
-            .sync_accounts(&[
-                AccountConfig {
-                    name: "oauth".to_string(),
-                    upstream: UpstreamConfig {
-                        host: "imap.example.test".to_string(),
-                        port: 993,
-                        security: SecurityMode::Tls,
-                        username: "oauth".to_string(),
-                    },
-                    auth_reference: "OAUTH_REF".to_string(),
-                    ..AccountConfig::default()
-                },
-                AccountConfig {
-                    name: "cert".to_string(),
-                    upstream: UpstreamConfig {
-                        host: "imap.example.test".to_string(),
-                        port: 993,
-                        security: SecurityMode::Tls,
-                        username: "cert".to_string(),
-                    },
-                    auth_reference: "CERT_REF".to_string(),
-                    ..AccountConfig::default()
-                },
-            ])
-            .await
-            .unwrap();
-        let oauth = database
-            .find_account_model_by_auth_reference("OAUTH_REF")
-            .await
-            .unwrap()
-            .unwrap();
-        let cert = database
-            .find_account_model_by_auth_reference("CERT_REF")
-            .await
-            .unwrap()
-            .unwrap();
-        let vault =
-            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
-        vault.detect().await.unwrap();
-        vault
-            .initialize(&SecretString::from("passphrase"))
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &oauth.uuid,
-                SecretType::OAuthRefreshToken,
-                &SecretString::from("refresh-token"),
-            )
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &cert.uuid,
-                SecretType::ClientCertificatePrivateKey,
-                &SecretString::from("private-key"),
-            )
-            .await
-            .unwrap();
-        vault
-            .store_secret(
-                &cert.uuid,
-                SecretType::ClientCertificate,
-                &SecretString::from("certificate"),
-            )
-            .await
-            .unwrap();
-        database
-            .set_account_auth("oauth", AuthMethod::OAuth, AuthState::Authenticated)
-            .await
-            .unwrap();
-        database
-            .set_account_auth(
-                "cert",
-                AuthMethod::ClientCertificate,
-                AuthState::Authenticated,
-            )
-            .await
-            .unwrap();
-        vault.refresh().await.unwrap();
-        let provider = VaultCredentialProvider::new(Arc::clone(&vault));
-        use secrecy::ExposeSecret;
-        let oauth_credential = provider
-            .credential(&AuthReference::new("OAUTH_REF").unwrap())
-            .await;
-        assert!(matches!(oauth_credential, Err(Error::Authentication(_))));
-        let cert_credential = provider
-            .credential(&AuthReference::new("CERT_REF").unwrap())
+        let provider = PromptCredentialProvider::new(store);
+        let credential = provider
+            .credential(&AuthReference::new("cert").unwrap())
             .await
             .unwrap();
         let UpstreamCredential::ClientCertificate {
             certificate,
             private_key,
-        } = cert_credential
+        } = credential
         else {
             panic!("expected a client certificate");
         };
         assert_eq!(certificate.expose_secret(), "certificate");
         assert_eq!(private_key.expose_secret(), "private-key");
-        database.close().await.unwrap();
     }
 }

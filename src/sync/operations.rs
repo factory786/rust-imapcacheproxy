@@ -515,7 +515,6 @@ mod tests {
                     username: "alice".to_string(),
                 },
                 auth_reference: "WORK_PASSWORD".to_string(),
-                local_users: vec!["alice".to_string()],
                 ..Default::default()
             }])
             .await

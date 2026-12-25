@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::auth::{
+    AuthMethod, AuthState, CredentialKind, CredentialStore, OAuthMetadata, StoredCredential,
+};
 use crate::config::PolicyRegistry;
 use crate::config::{
     AccountConfig, AccountLifecycle, Config, SecurityMode, SyncPolicyConfig, UpstreamConfig,
@@ -20,7 +23,6 @@ use crate::storage::{recover_storage, MessageStore};
 use crate::sync::epoch_seconds;
 use crate::upstream::scheduler::SyncScheduler;
 use crate::upstream::CredentialProvider;
-use crate::vault::Vault;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -43,8 +45,6 @@ pub struct AccountSpec {
     pub connection_limit: u16,
     #[serde(default = "default_backoff_seconds")]
     pub backoff_seconds: u64,
-    #[serde(default)]
-    pub local_users: Vec<String>,
     #[serde(default = "default_lifecycle")]
     pub lifecycle: String,
     #[serde(default)]
@@ -88,7 +88,6 @@ impl AccountSpec {
             allow_plaintext: self.allow_plaintext,
             connection_limit: self.connection_limit,
             backoff: Duration::from_secs(self.backoff_seconds),
-            local_users: self.local_users,
             cached_only_serving: self.cached_only_serving,
             sync_policy: SyncPolicyConfig::default(),
             local_move_policy: Default::default(),
@@ -130,11 +129,18 @@ pub enum ControlRequest {
     PurgeAccount {
         name: String,
     },
-    UnlockVault {
-        passphrase: String,
+    SetCredential {
+        name: String,
+        method: String,
+        secret: Option<String>,
+        certificate: Option<String>,
+        oauth_token_endpoint: Option<String>,
+        oauth_client_id: Option<String>,
+        oauth_scope: Option<String>,
     },
-    LockVault,
-    RefreshVault,
+    ClearCredential {
+        name: String,
+    },
     SetAccountAuth {
         name: String,
         method: String,
@@ -151,9 +157,8 @@ impl std::fmt::Debug for ControlRequest {
             Self::SetLifecycle { .. } => "SetLifecycle",
             Self::SetCachedOnlyServing { .. } => "SetCachedOnlyServing",
             Self::PurgeAccount { .. } => "PurgeAccount",
-            Self::UnlockVault { .. } => "UnlockVault(<redacted>)",
-            Self::LockVault => "LockVault",
-            Self::RefreshVault => "RefreshVault",
+            Self::SetCredential { .. } => "SetCredential(<redacted>)",
+            Self::ClearCredential { .. } => "ClearCredential",
             Self::SetAccountAuth { .. } => "SetAccountAuth",
         };
         formatter.write_str(name)
@@ -167,8 +172,8 @@ pub struct AccountStatus {
     pub uuid: String,
     pub lifecycle: String,
     pub status: String,
-    pub local_users: Vec<String>,
     pub cached_only_serving: bool,
+    pub credential_available: bool,
 }
 
 /// Server state returned by a status request.
@@ -178,8 +183,6 @@ pub struct ControlStatus {
     pub pid: u32,
     pub local_user: String,
     pub cached_only_serving: bool,
-    pub vault_configured: bool,
-    pub vault_unlocked: bool,
     pub accounts: Vec<AccountStatus>,
 }
 
@@ -222,8 +225,7 @@ pub struct ControlRuntime {
     global_retention: Option<Duration>,
     cached_only_serving_allowed: bool,
     credentials: Arc<dyn CredentialProvider>,
-    vault: Arc<Vault>,
-    vault_username: Option<String>,
+    credential_store: Arc<CredentialStore>,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -237,8 +239,7 @@ pub struct ControlRuntimeConfig {
     pub global_retention: Option<Duration>,
     pub cached_only_serving_allowed: bool,
     pub credentials: Arc<dyn CredentialProvider>,
-    pub vault: Arc<Vault>,
-    pub vault_username: Option<String>,
+    pub credential_store: Arc<CredentialStore>,
 }
 
 impl ControlRuntime {
@@ -253,8 +254,7 @@ impl ControlRuntime {
             global_retention: config.global_retention,
             cached_only_serving_allowed: config.cached_only_serving_allowed,
             credentials: config.credentials,
-            vault: config.vault,
-            vault_username: config.vault_username,
+            credential_store: config.credential_store,
         }
     }
 
@@ -288,31 +288,81 @@ impl ControlRuntime {
                     .await?;
                 self.reload().await
             }
-            ControlRequest::UnlockVault { passphrase } => {
-                let passphrase = secrecy::SecretString::from(passphrase);
-                self.vault
-                    .unlock_as(self.vault_username.as_deref(), &passphrase)
+            ControlRequest::SetCredential {
+                name,
+                method,
+                secret,
+                certificate,
+                oauth_token_endpoint,
+                oauth_client_id,
+                oauth_scope,
+            } => {
+                let method: AuthMethod = method.parse()?;
+                if method == AuthMethod::Kerberos {
+                    self.database
+                        .set_account_auth(&name, method, AuthState::Authenticated)
+                        .await?;
+                    self.database
+                        .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
+                        .await?;
+                    return self.reload().await;
+                }
+                let secret = secrecy::SecretString::from(secret.ok_or_else(|| {
+                    Error::Authentication("an upstream secret is required".to_string())
+                })?);
+                let kind = if certificate.is_some() {
+                    CredentialKind::ClientCertificatePrivateKey
+                } else if oauth_token_endpoint.is_some() || oauth_client_id.is_some() {
+                    CredentialKind::OAuthRefreshToken
+                } else {
+                    CredentialKind::Password
+                };
+                let oauth = if kind == CredentialKind::OAuthRefreshToken {
+                    Some(OAuthMetadata {
+                        token_endpoint: oauth_token_endpoint.ok_or_else(|| {
+                            Error::Config("OAuth token endpoint is required".to_string())
+                        })?,
+                        client_id: oauth_client_id.ok_or_else(|| {
+                            Error::Config("OAuth client id is required".to_string())
+                        })?,
+                        scope: oauth_scope,
+                    })
+                } else {
+                    None
+                };
+                let account = self.database.account_config_by_name(&name).await?;
+                let reference = AuthReference::new(account.auth_reference.clone())?
+                    .as_str()
+                    .to_string();
+                self.credential_store.set(
+                    reference,
+                    StoredCredential {
+                        method,
+                        kind,
+                        secret,
+                        certificate: certificate.map(secrecy::SecretString::from),
+                        oauth,
+                    },
+                );
+                self.database
+                    .set_account_auth(&name, method, AuthState::Authenticated)
                     .await?;
-                self.vault.refresh().await?;
+                self.database
+                    .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
+                    .await?;
                 self.credentials.invalidate().await;
-                self.database.restore_account_auth_states().await?;
                 self.reload().await
             }
-            ControlRequest::LockVault => {
-                self.vault.lock();
-                self.credentials.invalidate().await;
-                if self.vault.is_configured_cached() {
-                    self.database.mark_all_account_auth_locked().await?;
-                }
-                self.reload().await
-            }
-            ControlRequest::RefreshVault => {
-                if !self.vault.is_unlocked() {
-                    return Err(Error::Authentication(
-                        "credential vault is locked".to_string(),
-                    ));
-                }
-                self.vault.refresh().await?;
+            ControlRequest::ClearCredential { name } => {
+                let account = self.database.account_config_by_name(&name).await?;
+                let reference = AuthReference::new(account.auth_reference)?
+                    .as_str()
+                    .to_string();
+                self.credential_store.remove(&reference);
+                let method = self.database.account_auth_method(&name).await?;
+                self.database
+                    .set_account_auth(&name, method, AuthState::Pending)
+                    .await?;
                 self.credentials.invalidate().await;
                 self.reload().await
             }
@@ -336,24 +386,27 @@ impl ControlRuntime {
 
     pub async fn status(&self) -> Result<ControlStatus> {
         let models = self.database.list_account_models().await?;
+        let mut accounts = Vec::with_capacity(models.len());
+        for model in models {
+            let credential_available = match AuthReference::new(model.auth_reference.clone()) {
+                Ok(reference) => self.credentials.is_available(&reference).await,
+                Err(_) => false,
+            };
+            accounts.push(AccountStatus {
+                name: model.local_name,
+                uuid: model.uuid,
+                lifecycle: model.lifecycle,
+                status: model.status,
+                cached_only_serving: model.cached_only_serving,
+                credential_available,
+            });
+        }
         Ok(ControlStatus {
             running: true,
             pid: std::process::id(),
             local_user: self.local_user.clone(),
             cached_only_serving: self.cached_only_serving_allowed,
-            vault_configured: self.vault.is_configured_cached(),
-            vault_unlocked: self.vault.is_unlocked(),
-            accounts: models
-                .into_iter()
-                .map(|model| AccountStatus {
-                    name: model.local_name,
-                    uuid: model.uuid,
-                    lifecycle: model.lifecycle,
-                    status: model.status,
-                    local_users: serde_json::from_str(&model.local_users).unwrap_or_default(),
-                    cached_only_serving: model.cached_only_serving,
-                })
-                .collect(),
+            accounts,
         })
     }
 
@@ -366,20 +419,12 @@ impl ControlRuntime {
             .collect();
         let allowed = configs
             .iter()
-            .filter(|config| {
-                let user_allowed = config.local_users.is_empty()
-                    || config
-                        .local_users
-                        .iter()
-                        .any(|user| user.eq_ignore_ascii_case(&self.local_user));
-                let lifecycle_allowed = match config.lifecycle {
-                    AccountLifecycle::Active => true,
-                    AccountLifecycle::CachedOnly => {
-                        self.cached_only_serving_allowed && config.cached_only_serving
-                    }
-                    AccountLifecycle::PendingAuth | AccountLifecycle::Disabled => false,
-                };
-                user_allowed && lifecycle_allowed
+            .filter(|config| match config.lifecycle {
+                AccountLifecycle::Active => true,
+                AccountLifecycle::CachedOnly => {
+                    self.cached_only_serving_allowed && config.cached_only_serving
+                }
+                AccountLifecycle::PendingAuth | AccountLifecycle::Disabled => false,
             })
             .filter_map(|config| {
                 account_ids
@@ -416,9 +461,6 @@ impl ControlRuntime {
             }
         }
 
-        if self.vault.is_unlocked() {
-            self.vault.refresh().await?;
-        }
         let updated =
             PolicyRegistry::from_account_configs(&configs, &account_ids, self.global_retention)?;
         *self
@@ -598,7 +640,6 @@ mod tests {
     use crate::database::DatabaseConfig;
     use crate::server::LocalAuthenticator;
     use crate::upstream::scheduler::SchedulerConfig;
-    use crate::vault::VaultKdfParams;
 
     use super::*;
 
@@ -639,6 +680,7 @@ mod tests {
         let policies = Arc::new(RwLock::new(
             PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
         ));
+        let credential_store = Arc::new(CredentialStore::new());
         Arc::new(ControlRuntime::new(ControlRuntimeConfig {
             database: Arc::clone(&database),
             store,
@@ -648,9 +690,10 @@ mod tests {
             local_user: "local".to_string(),
             global_retention: None,
             cached_only_serving_allowed: false,
-            credentials: Arc::new(crate::upstream::EnvironmentCredentialProvider),
-            vault: Arc::new(Vault::new(Arc::clone(&database))),
-            vault_username: None,
+            credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
+                &credential_store,
+            ))),
+            credential_store,
         }))
     }
 
@@ -666,7 +709,6 @@ mod tests {
             allow_plaintext: false,
             connection_limit: 1,
             backoff_seconds: 30,
-            local_users: vec!["local".to_string()],
             lifecycle: "active".to_string(),
             cached_only_serving: false,
         }
@@ -811,6 +853,70 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn control_sets_and_clears_runtime_credentials() {
+        let dir = TestDir::new();
+        let runtime = runtime(&dir).await;
+        let response = runtime
+            .handle(ControlRequest::AddAccount {
+                account: spec("work"),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        assert!(!response.status.unwrap().accounts[0].credential_available);
+
+        let response = runtime
+            .handle(ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("runtime-secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let status = response.status.unwrap();
+        assert!(status.accounts[0].credential_available);
+        assert_eq!(
+            runtime
+                .scheduler
+                .as_ref()
+                .unwrap()
+                .registered_accounts()
+                .len(),
+            1
+        );
+        assert!(!format!(
+            "{:?}",
+            ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("runtime-secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+            }
+        )
+        .contains("runtime-secret"));
+
+        let response = runtime
+            .handle(ControlRequest::ClearCredential {
+                name: "work".to_string(),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        assert!(!response.status.unwrap().accounts[0].credential_available);
+        assert!(runtime
+            .scheduler
+            .as_ref()
+            .unwrap()
+            .registered_accounts()
+            .is_empty());
+    }
+
     #[test]
     fn account_spec_converts_to_config() {
         let spec = AccountSpec {
@@ -824,7 +930,6 @@ mod tests {
             allow_plaintext: false,
             connection_limit: 2,
             backoff_seconds: 10,
-            local_users: vec!["alice".to_string()],
             lifecycle: "active".to_string(),
             cached_only_serving: false,
         };
@@ -832,77 +937,5 @@ mod tests {
         assert_eq!(config.name, "work");
         assert_eq!(config.connection_limit, 2);
         assert_eq!(config.lifecycle, AccountLifecycle::Active);
-    }
-
-    #[tokio::test]
-    async fn control_unlocks_and_locks_the_vault() {
-        let dir = TestDir::new();
-        let database =
-            Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
-                .await
-                .unwrap();
-        database.run_migrations().await.unwrap();
-        let database = Arc::new(database);
-        let vault =
-            Arc::new(Vault::new(Arc::clone(&database)).with_kdf_params(VaultKdfParams::testing()));
-        vault.detect().await.unwrap();
-        vault
-            .initialize(&secrecy::SecretString::from("passphrase"))
-            .await
-            .unwrap();
-        let auth = Arc::new(EnvPasswordAuthenticator::new("local", "secret", Vec::new()).unwrap());
-        let store: Arc<dyn MessageStore> =
-            Arc::new(crate::storage::FilesystemMessageStore::open(dir.0.join("messages")).unwrap());
-        let runtime = Arc::new(ControlRuntime::new(ControlRuntimeConfig {
-            database: Arc::clone(&database),
-            store,
-            auth,
-            scheduler: None,
-            policies: Arc::new(RwLock::new(
-                PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
-            )),
-            local_user: "local".to_string(),
-            global_retention: None,
-            cached_only_serving_allowed: false,
-            credentials: Arc::new(crate::upstream::VaultCredentialProvider::new(Arc::clone(
-                &vault,
-            ))),
-            vault: Arc::clone(&vault),
-            vault_username: None,
-        }));
-
-        let status = runtime.handle(ControlRequest::Status).await;
-        assert!(status.ok);
-        let status = status.status.unwrap();
-        assert!(status.vault_configured);
-        assert!(status.vault_unlocked);
-
-        let wrong = runtime
-            .handle(ControlRequest::UnlockVault {
-                passphrase: "wrong".to_string(),
-            })
-            .await;
-        assert!(!wrong.ok);
-        let locked = runtime.handle(ControlRequest::LockVault).await;
-        assert!(locked.ok);
-        assert!(!locked.status.unwrap().vault_unlocked);
-        let denied = runtime.handle(ControlRequest::RefreshVault).await;
-        assert!(!denied.ok);
-
-        let unlocked = runtime
-            .handle(ControlRequest::UnlockVault {
-                passphrase: "passphrase".to_string(),
-            })
-            .await;
-        assert!(unlocked.ok, "{:?}", unlocked.error);
-        assert!(unlocked.status.unwrap().vault_unlocked);
-        assert!(!format!(
-            "{:?}",
-            ControlRequest::UnlockVault {
-                passphrase: "passphrase".to_string()
-            }
-        )
-        .contains("passphrase"));
-        database.close().await.unwrap();
     }
 }
