@@ -4050,7 +4050,8 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
   invalid credentials, and malformed responses.
 
 **Commit:** `b5af0fc` — `feat(G124): replace credential vault with runtime
-prompt auth`.
+prompt auth`. Follow-up fixes: `64a6b6e` — `fix(G124): accept local SASL PLAIN
+and skip inactive sync`.
 
 **Known limitations:**
 - The legacy `accounts.local_users` column remains in the schema for
