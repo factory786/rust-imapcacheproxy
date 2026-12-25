@@ -33,6 +33,58 @@ async fn local_server_serves_cached_mail_over_imap() {
 }
 
 #[tokio::test]
+async fn uid_fetch_open_range_lists_messages_with_large_uids() {
+    let fixture = Fixture::new().await;
+    let sent = fixture.add_mailbox("Sent Items").await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Sent Items".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: MailboxAttributes {
+                    special_use: Some(SpecialUse::Sent),
+                    ..MailboxAttributes::default()
+                },
+                uidvalidity: Some(41),
+                uidnext: Some(1_500_002),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    let sent = fixture.database.find_mailbox(sent.id).await.unwrap();
+    fixture
+        .add_message(
+            &sent,
+            1_500_001,
+            "sent message",
+            b"Subject: sent message\r\nFrom: Alice <alice@example.com>\r\n\r\nSent body\r\n",
+            Flags {
+                seen: true,
+                ..Flags::default()
+            },
+        )
+        .await;
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("U1", "U1 LOGIN alice secret").await;
+    assert!(login.contains("U1 OK"), "{login}");
+
+    let select = client.command("U2", "U2 SELECT \"work/Sent Items\"").await;
+    assert!(select.contains("* 1 EXISTS"), "{select}");
+    assert!(select.contains("[UIDNEXT 1500002]"), "{select}");
+
+    let uids = client.command("U3", "U3 UID FETCH 1:* (UID FLAGS)").await;
+    assert!(uids.contains("UID 1500001"), "{uids}");
+    assert!(uids.contains("FLAGS (\\Seen)"), "{uids}");
+    assert!(uids.contains("U3 OK"), "{uids}");
+}
+
+#[tokio::test]
 async fn namespace_and_hierarchical_list_expose_account_tree() {
     let fixture = Fixture::new().await;
     fixture

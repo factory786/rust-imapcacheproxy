@@ -108,6 +108,7 @@ are achieved, and G121 remains backlog.
 | D068 | General desktop notifications use a generic best-effort D-Bus subsystem with logging fallback. Authentication attention is separate: a per-account `ask`/`notify`/`silent` policy controls a native prompt or notification after an upstream authentication rejection. Startup only prints `auth start` directions. Attention is rate-limited, pauses the failed account's scheduler entry, and falls back to logging the exact `auth start` command. **Startup behavior is extended by D070:** after listeners are ready, startup applies the same policy to accounts that still lack credentials. | Keeps general notifications independent of authentication; avoids repeated prompts; keeps secrets out of notifications and prompt subprocess environments. D070 supplies the operator-requested proactive startup behavior without reintroducing a terminal prompt. | G125, G127, Milestone 28–29; `REQUIREMENTS.md` §11.2, `DESIGN.md` §10.4.1 |
 | D069 | The local hierarchy delimiter is always `/`. Upstream LIST delimiters (`.`, `/`, or NIL) are translated to `/` for local names; literal `/` and `%` in remote names are percent-encoded as `%2F` and `%25` when translation is needed. LIST synthesizes missing ancestor nodes with `\Noselect` and `\HasChildren`, and marks real parents with `\HasChildren` when descendants exist. Local `CREATE`/`RENAME` reject canonical-name collisions; upstream discovery skips and reports conflicting names without deleting existing data. | One stable client-facing delimiter avoids mixing server-specific separators. Percent encoding keeps the translation reversible, including flat namespaces and remote names that contain `/`. Synthetic parents let `%`-style hierarchy discovery reach nested mailboxes. A single canonical local path prevents ambiguous LIST and SELECT results. | G126; `REQUIREMENTS.md` §4.3, §5.4, `DESIGN.md` §2.1.3, §5.4, §2.5 |
 | D070 | Proactive startup authentication attention, a startup D-Bus notice, RFC 2342 `NAMESPACE`, and one transient upstream retry are enabled. Startup still prints `auth start` directions and never prompts on the terminal. | The operator explicitly reported that `ask` policy must open a GUI prompt when the server starts, that startup must produce a visible notification, that `Broken pipe` synchronization failures must be handled, and that Claws Mail must discover the account namespace. `NAMESPACE` gives clients the account prefix directly; a single retry handles a transient upstream close without retrying authentication or TLS failures. | G127; `REQUIREMENTS.md` §11.2, §12; `DESIGN.md` §2.5, §3.2, §9.1, §10.4.1 |
+| D071 | Sequence sets and UID ranges are represented as ranges rather than expanded value sets. The native authentication prompt is borderless, centered, fixed at a medium size, and dismissible with Close or Escape. | Claws Mail requests `UID FETCH 1:*`; expanding that range hit an implementation limit for mailboxes with large UIDs, leaving folders such as Sent Items with an empty message list. Range parsing keeps the operation bounded. A borderless prompt centered on the monitor avoids StumpWM window management while remaining dismissible. | G128; `REQUIREMENTS.md` §6, §11.2; `DESIGN.md` §5.1, §10.4.1 |
 
 ## 6. Partially decided
 
@@ -271,14 +272,14 @@ plan, and process documents.
 | §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
 | §4.6 operator GUI | D065 |
 | §5 online, offline, and degraded operation | D028, D060 |
-| §6 IMAP protocol requirements | D003, D028, D059 |
+| §6 IMAP protocol requirements | D003, D028, D059, D071 |
 | §7 synchronization consistency | D015, D028 |
 | §8 offline changes | D001, D018 |
 | §9 SMTP and Outbox | D020, D034, D063 |
 | §10 process and module architecture | D013, D014, D058 |
 | §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
 | §11.1 CLI structure | D019, D055 |
-| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071 |
 | §12 reliability and performance | D013, D014, D017, D026 |
 
 ### 11.2 DESIGN.md
@@ -295,13 +296,13 @@ plan, and process documents.
 | §2.7 search and indexing | D016 |
 | §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
 | §3.5 cache miss behaviour | D028, D038, D060 |
-| §5.1 UID and sequence numbers | D059 |
+| §5.1 UID and sequence numbers | D059, D071 |
 | §5.4 capabilities | D039, D040, D054 |
 | §7 process architecture | D013, D014 |
 | §10.1 plaintext listener and SMTP boundary | D012, D023, D033, D034 |
 | §10.2 local TLS review | D012, D048 |
 | §10.3 control socket security | D008, D021, D022 |
-| §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068 |
+| §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068, D071 |
 | §10.5 operator GUI | D065 |
 | §11.1 SMTP and Outbox | D020, D034, D063 |
 | §11.1.1 policy hot reload | D017 |
@@ -309,7 +310,7 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D069 |
+| §12 architectural decisions | D001–D071 |
 
 ### 11.3 GOALS.md
 
@@ -340,6 +341,8 @@ plan, and process documents.
 | G124 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 | G125 dynamic authentication attention | D068 |
 | G126 account namespace and hierarchy delimiters | D007, D024, D069 |
+| G127 runtime authentication and client compatibility | D007, D024, D068, D070 |
+| G128 mailbox visibility and prompt presentation | D071 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -360,6 +363,8 @@ plan, and process documents.
 | Milestone 26 operator GUI | D065 |
 | Milestone 27 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 | Milestone 28 dynamic authentication attention | D068 |
+| Milestone 29 runtime authentication and client compatibility | D007, D024, D068, D070 |
+| Milestone 30 mailbox visibility and prompt presentation | D071 |
 
 ### 11.5 Process and overview documents
 
@@ -368,4 +373,4 @@ plan, and process documents.
 | `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059 |
 | `WORKFLOW.md` | D027 |
 | `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065 |
-| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069, D070, D071 |

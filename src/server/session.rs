@@ -23,7 +23,7 @@ use crate::storage::StoredContent;
 
 use super::auth::LocalAuthenticator;
 use super::backend::{LocalBackend, MailboxSnapshot, ScopedMailbox};
-use super::command::{parse, parse_fetch_items, parse_sequence_set, split_first, ParsedCommand};
+use super::command::{parse, parse_fetch_items, split_first, ParsedCommand, SequenceSet};
 use super::response::{
     format_bodystructure, format_envelope, format_flags, format_internal_date, parse_imap_date,
     quote,
@@ -920,7 +920,7 @@ impl Session {
         } else {
             snapshot.messages.len() as u32
         };
-        let set = match parse_sequence_set(set_text, max) {
+        let set = match SequenceSet::parse(set_text, max) {
             Ok(set) => set,
             Err(error) => {
                 write_line(writer, &format!("{} BAD {error}", command.tag)).await?;
@@ -942,9 +942,9 @@ impl Session {
             let sequence = index as u32 + 1;
             let uid = message.identity.uid();
             let selected = if uid_mode {
-                set.contains(&uid)
+                set.contains(uid)
             } else {
-                set.contains(&sequence)
+                set.contains(sequence)
             };
             if selected {
                 selected_messages.push((sequence, message.clone()));
@@ -1950,15 +1950,16 @@ fn resolve_uids(
             .map(|message| message.identity.uid())
             .collect::<std::collections::BTreeSet<_>>();
         let max = available.iter().next_back().copied().unwrap_or(0);
-        return parse_sequence_set(set_text, max).map(|set| {
-            set.into_iter()
-                .filter(|uid| available.contains(uid))
+        return SequenceSet::parse(set_text, max).map(|set| {
+            available
+                .into_iter()
+                .filter(|uid| set.contains(*uid))
                 .collect()
         });
     }
-    let set = parse_sequence_set(set_text, snapshot.messages.len() as u32)?;
-    Ok(set
-        .into_iter()
+    let set = SequenceSet::parse(set_text, snapshot.messages.len() as u32)?;
+    Ok((1..=snapshot.messages.len() as u32)
+        .filter(|sequence| set.contains(*sequence))
         .filter_map(|sequence| {
             snapshot
                 .messages
@@ -2122,10 +2123,10 @@ fn parse_search(args: &[String]) -> std::result::Result<SearchQuery, String> {
                     .get(index)
                     .ok_or_else(|| "UID requires a set".to_string())?;
                 index += 1;
-                let set = parse_sequence_set(value, u32::MAX)?;
-                if let (Some(min), Some(max)) = (set.iter().next(), set.iter().next_back()) {
+                let set = SequenceSet::parse(value, u32::MAX)?;
+                if let Some((min, max)) = set.bounds() {
                     uid_range = Some(
-                        crate::mailbox::UidRange::new(*min, *max)
+                        crate::mailbox::UidRange::new(min, max)
                             .map_err(|error| error.to_string())?,
                     );
                 }

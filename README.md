@@ -209,7 +209,9 @@ Startup never prompts on the terminal. After the control socket and local IMAP
 listener are ready, missing credentials and later upstream authentication
 rejections trigger the account's prompt policy. The server prints the
 `auth start` command and keeps serving cached data. A successful start also
-sends a best-effort desktop notification with the local listener address:
+sends a best-effort desktop notification with the local listener address. Local
+message listing uses UID ranges, so `UID FETCH 1:*` works for mailboxes with
+large UIDs, including Sent and archive folders:
 
 ```sh
 cargo run -- account add work \
@@ -228,7 +230,7 @@ The policies are:
 
 | Policy | Behavior |
 |---|---|
-| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. |
+| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, and closes with its Close button or Escape. |
 | `notify` | Never open the window; send a desktop notification. |
 | `silent` | Log the required `auth start` command only. |
 

@@ -23,8 +23,10 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
     let account = account.to_string();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([820.0, 620.0])
-            .with_min_inner_size([640.0, 480.0])
+            .with_inner_size([640.0, 520.0])
+            .with_min_inner_size([520.0, 420.0])
+            .with_decorations(false)
+            .with_resizable(false)
             .with_title("imapcacheproxy authentication"),
         ..Default::default()
     };
@@ -35,6 +37,8 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
             context.egui_ctx.set_visuals(egui::Visuals::dark());
             let mut app = NativeApp::new(operator, GuiPage::Auth);
             app.auth_form.account = account;
+            app.prompt_mode = true;
+            app.center_on_first_frame = true;
             app.ensure_selections();
             Ok(Box::new(app))
         }),
@@ -144,6 +148,8 @@ struct NativeApp {
     receiver: Receiver<WorkerMessage>,
     account_form: AccountForm,
     auth_form: AuthForm,
+    prompt_mode: bool,
+    center_on_first_frame: bool,
 }
 
 impl NativeApp {
@@ -161,6 +167,8 @@ impl NativeApp {
             receiver,
             account_form: AccountForm::default(),
             auth_form: AuthForm::default(),
+            prompt_mode: false,
+            center_on_first_frame: false,
         };
         app.refresh();
         app
@@ -565,6 +573,9 @@ impl NativeApp {
         }
 
         ui.separator();
+        if self.prompt_mode {
+            return;
+        }
         let records = self.snapshot.auth.clone();
         let mut revoke = None;
         Grid::new("auth_records")
@@ -608,17 +619,36 @@ impl NativeApp {
 impl eframe::App for NativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if self.center_on_first_frame {
+            if let Some(command) = egui::ViewportCommand::center_on_screen(ui.ctx()) {
+                ui.ctx().send_viewport_cmd(command);
+                self.center_on_first_frame = false;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        if self.prompt_mode && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         egui::Frame::default()
             .inner_margin(12.0)
             .fill(ui.visuals().panel_fill)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("imapcacheproxy operator");
-                    ui.separator();
-                    ui.selectable_value(&mut self.page, GuiPage::Accounts, "Accounts");
-                    ui.selectable_value(&mut self.page, GuiPage::Auth, "Authentication");
+                    if self.prompt_mode {
+                        ui.heading("Authentication required");
+                    } else {
+                        ui.heading("imapcacheproxy operator");
+                        ui.separator();
+                        ui.selectable_value(&mut self.page, GuiPage::Accounts, "Accounts");
+                        ui.selectable_value(&mut self.page, GuiPage::Auth, "Authentication");
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Refresh").clicked() {
+                        if self.prompt_mode {
+                            if ui.button("Close").clicked() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        } else if ui.button("Refresh").clicked() {
                             self.refresh();
                         }
                     });

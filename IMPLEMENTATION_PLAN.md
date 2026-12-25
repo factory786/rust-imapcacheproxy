@@ -1629,18 +1629,38 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
+| 30 | Mailbox visibility and authentication prompt presentation | G128 | ✅ Complete | D071 |
 
-Milestones 10–25, 27, and 28 are complete, but Milestone 24's encrypted vault
+Milestones 10–25, 27, 28, and 30 are complete, but Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
 26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
 Milestone 28 adds per-account dynamic authentication attention and the generic
-desktop notification layer.
+desktop notification layer. Milestone 30 fixes large-UID mailbox listing and
+the native authentication prompt presentation.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G128 — Mailbox visibility and authentication prompt presentation
+
+- **Operator report:** Sent Items and most non-INBOX mailboxes showed no message
+  list even though INBOX worked. The native authentication prompt opened with
+  window-manager decorations and was not centered, which interfered with
+  StumpWM.
+- **Cause:** Claws Mail discovers message UIDs with `UID FETCH 1:*`. The local
+  sequence-set parser expanded every value and rejected ranges larger than
+  100,000, so mailboxes with large UIDs returned `BAD` and the client showed an
+  empty list. `UIDNEXT` also trusted a stale persisted value that could be lower
+  than the highest stored UID. The prompt used decorated, resizable viewport
+  defaults and no explicit centering.
+- **Fix:** Parse sequence sets as ranges; derive `UIDNEXT` from the highest
+  local UID; make the native prompt borderless, fixed-size, centered, and
+  dismissible with Close or Escape.
+- **Compatibility:** No database migration is required. Clients should re-select
+  affected mailboxes after upgrading.
+
 ## 2026-12-15 — G127 — Runtime authentication and client compatibility fixes
 
 - **Operator report:** `auth_prompt = ask` did not open a GUI prompt at startup,

@@ -1,4 +1,67 @@
-use std::collections::BTreeSet;
+/// A parsed IMAP sequence set that preserves ranges instead of expanding them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SequenceSet {
+    ranges: Vec<(u32, u32)>,
+}
+
+impl SequenceSet {
+    /// Parse a sequence set. `max` is the highest sequence number or UID.
+    pub fn parse(input: &str, max: u32) -> Result<Self, String> {
+        if max == 0 {
+            return Ok(Self::default());
+        }
+        let mut ranges = Vec::new();
+        for part in input.split(',') {
+            if part.is_empty() {
+                return Err("empty sequence set element".to_string());
+            }
+            let (start, end) = match part.split_once(':') {
+                Some((start, end)) => (
+                    parse_sequence_bound(start, max)?,
+                    parse_sequence_bound(end, max)?,
+                ),
+                None => {
+                    let value = parse_sequence_bound(part, max)?;
+                    (value, value)
+                }
+            };
+            if start == 0 || end == 0 {
+                return Err("sequence numbers must be non-zero".to_string());
+            }
+            ranges.push(if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            });
+            if ranges.len() > 100_000 {
+                return Err("too many sequence set elements".to_string());
+            }
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some((_, previous_end)) = merged.last_mut() {
+                if start <= previous_end.saturating_add(1) {
+                    *previous_end = (*previous_end).max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        Ok(Self { ranges: merged })
+    }
+
+    pub fn contains(&self, value: u32) -> bool {
+        let index = self.ranges.partition_point(|(_, end)| *end < value);
+        self.ranges
+            .get(index)
+            .is_some_and(|(start, end)| *start <= value && value <= *end)
+    }
+
+    pub fn bounds(&self) -> Option<(u32, u32)> {
+        Some((self.ranges.first()?.0, self.ranges.last()?.1))
+    }
+}
 
 /// A parsed IMAP command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,42 +157,6 @@ pub fn tokenize(input: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-/// Parse a sequence set. `max` is the highest sequence number or UID.
-pub fn parse_sequence_set(input: &str, max: u32) -> Result<BTreeSet<u32>, String> {
-    let mut result = BTreeSet::new();
-    if max == 0 {
-        return Ok(result);
-    }
-    for part in input.split(',') {
-        if part.is_empty() {
-            return Err("empty sequence set element".to_string());
-        }
-        let (start, end) = match part.split_once(':') {
-            Some((start, end)) => (
-                parse_sequence_bound(start, max)?,
-                parse_sequence_bound(end, max)?,
-            ),
-            None => {
-                let value = parse_sequence_bound(part, max)?;
-                (value, value)
-            }
-        };
-        if start == 0 || end == 0 {
-            return Err("sequence numbers must be non-zero".to_string());
-        }
-        let (start, end) = if start <= end {
-            (start, end)
-        } else {
-            (end, start)
-        };
-        if end - start > 100_000 {
-            return Err("sequence range is too large".to_string());
-        }
-        result.extend(start..=end);
-    }
-    Ok(result)
-}
-
 fn parse_sequence_bound(value: &str, max: u32) -> Result<u32, String> {
     if value == "*" {
         return Ok(max);
@@ -219,16 +246,25 @@ mod tests {
 
     #[test]
     fn sequence_sets_handle_star_ranges_and_commas() {
-        assert_eq!(
-            parse_sequence_set("1,3:4,*", 5).unwrap(),
-            BTreeSet::from([1, 3, 4, 5])
-        );
-        assert_eq!(
-            parse_sequence_set("5:1", 5).unwrap(),
-            BTreeSet::from([1, 2, 3, 4, 5])
-        );
-        assert!(parse_sequence_set("0", 5).is_err());
-        assert!(parse_sequence_set("1", 0).unwrap().is_empty());
+        let set = SequenceSet::parse("1,3:4,*", 5).unwrap();
+        assert_eq!(set.bounds(), Some((1, 5)));
+        assert!(set.contains(1));
+        assert!(!set.contains(2));
+        assert!(set.contains(3));
+        assert!(set.contains(4));
+        assert!(set.contains(5));
+
+        let set = SequenceSet::parse("5:1", 5).unwrap();
+        assert_eq!(set.bounds(), Some((1, 5)));
+        assert!(SequenceSet::parse("0", 5).is_err());
+        assert!(SequenceSet::parse("1", 0).unwrap().bounds().is_none());
+    }
+
+    #[test]
+    fn sequence_sets_do_not_expand_large_uid_ranges() {
+        let set = SequenceSet::parse("1:*", 1_500_000).unwrap();
+        assert_eq!(set.bounds(), Some((1, 1_500_000)));
+        assert!(set.contains(1_000_001));
     }
 
     #[test]

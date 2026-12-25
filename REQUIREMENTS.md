@@ -639,6 +639,12 @@ literals must produce a clear tagged error without terminating the session.
 
 The proxy must correctly handle message bodies, partial FETCH requests, MIME sections, and binary-safe message content.
 
+Sequence sets and UID ranges must be handled without expanding every value into
+a bounded in-memory set. Open ranges such as `UID FETCH 1:*` must work for
+mailboxes whose UIDs exceed 100,000. Message visibility must not depend on a
+mailbox having unread messages. `SELECT` and `STATUS` must report a `UIDNEXT`
+greater than the highest locally stored UID in the selected mailbox generation.
+
 Mailbox names exposed to local clients must be account-scoped so that mailboxes from different upstream accounts cannot collide. The initial proposed namespace is `<account>/<remote-mailbox>`. The local server must route LIST, STATUS, SELECT, EXAMINE, SEARCH, FETCH, STORE, COPY, MOVE, and EXPUNGE operations to the account identified by the namespace.
 
 Mailboxes created locally with `CREATE` are local-only. `APPEND`, `DELETE`, and
@@ -659,7 +665,7 @@ The implementation must advertise only capabilities that it actually supports.
 
 The upstream server's capabilities must not be blindly exposed if the local endpoint cannot implement the corresponding semantics.
 
-**Decision references:** D003, D028, D059.
+**Decision references:** D003, D028, D059, D071.
 
 ## 7. Message Synchronization and Consistency
 
@@ -1028,9 +1034,13 @@ Requirements:
     accessible account contributes a personal namespace prefix
     `<account>/` with delimiter `/`, so clients that use `NAMESPACE` can
     discover the account-scoped hierarchy directly.
+18. The native authentication prompt is a borderless, non-resizable window of
+    medium size, centered on the active monitor. It must provide an explicit
+    Close control and respond to Escape so that it remains dismissible without
+    window-manager decorations.
 
 **Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067,
-D068, D070.
+D068, D070, D071.
 
 ## 12. Reliability and Performance
 
