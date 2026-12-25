@@ -975,11 +975,13 @@ Requirements:
 3. Secrets live only in the server process memory and are discarded when the
    process exits. There is no encrypted credential store and no vault
    passphrase.
-4. `server run` must not prompt for upstream credentials during startup. For
-   each active or pending account without a runtime credential or environment
-   fallback, it must print the command needed to supply authentication, such as
-   `imapcacheproxy auth start <account> --secret-prompt`, and must continue
-   serving cached data.
+4. `server run` must not prompt for upstream credentials on the terminal during
+   startup. Once the control socket and local listener are ready, each active or
+   pending account without a runtime credential or environment fallback follows
+   its `auth_prompt` policy: `ask` may open the native GUI prompt when a
+   graphical display is available, `notify` sends a desktop notification, and
+   `silent` logs the `auth start` command. Startup always prints the command
+   needed to supply authentication and continues serving cached data.
 5. A running server accepts authentication for an account through `auth start`
    and the GUI. Supplying a credential marks that account authenticated and
    activates it. `auth revoke` removes the in-memory credential without deleting
@@ -1003,16 +1005,18 @@ Requirements:
     design. Runtime authentication protects credential material only.
 11. General user notifications are a separate subsystem from authentication.
     They use the freedesktop D-Bus notification service where available and
-    fall back to structured logging. They must never carry credentials.
+    fall back to structured logging. They must never carry credentials. A
+    successful server start emits a general notification with the local
+    listener address, independent of how the server was launched.
 12. Each account has a non-secret proactive prompt policy: `ask`, `notify`, or
     `silent`. The policy is stored with account metadata and is configurable
     through `account add --auth-prompt` and `account auth-prompt`.
-13. Startup must not open a GUI or terminal credential prompt. Dynamic
-    attention applies only after the server is ready, when upstream
-    authentication is rejected or expires. `ask` opens the native prompt when a
-    graphical display is available; `notify` sends a desktop notification;
-    `silent` logs only. If a GUI cannot be opened, the notification or log must
-    include the exact `auth start` command.
+13. Startup must not open a terminal credential prompt. After the server is
+    ready, missing credentials and rejected or expired authentication trigger
+    the account's policy. `ask` opens the native prompt when a graphical display
+    is available; `notify` sends a desktop notification; `silent` logs only. If
+    a GUI cannot be opened, the notification or log must include the exact
+    `auth start` command.
 14. A failed authentication must emit at most one prompt or notification per
     account per cooldown window and must pause that account's synchronization
     schedule until a new credential is supplied.
@@ -1020,13 +1024,22 @@ Requirements:
     and use the existing control socket and in-memory credential path.
 16. Notifications and prompts must not expose secrets through arguments,
     environment variables, logs, diagnostics, or persistent state.
+17. The local server advertises and implements RFC 2342 `NAMESPACE`. Each
+    accessible account contributes a personal namespace prefix
+    `<account>/` with delimiter `/`, so clients that use `NAMESPACE` can
+    discover the account-scoped hierarchy directly.
 
 **Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067,
-D068.
+D068, D070.
 
 ## 12. Reliability and Performance
 
 The system must:
+
+- Retry one time with a fresh connection when an upstream command fails with a
+  transient network error such as `Broken pipe`, `Connection reset`, or
+  `Connection lost`; authentication, TLS, protocol, and configuration errors
+  are not retried.
 
 - Survive process restarts.
 - Preserve downloaded messages across restarts.

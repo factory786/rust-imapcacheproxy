@@ -1628,6 +1628,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
+| 29 | Runtime authentication and client compatibility fixes | G127 | 🟡 Partial | D007, D024, D068, D070 |
 
 Milestones 10–25, 27, and 28 are complete, but Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
@@ -1640,6 +1641,22 @@ G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G127 — Runtime authentication and client compatibility fixes
+
+- **Operator report:** `auth_prompt = ask` did not open a GUI prompt at startup,
+  no startup D-Bus notification appeared, a valid upstream credential still
+  produced repeated `Broken pipe` synchronization failures, and Claws Mail did
+  not show the account-scoped mailbox hierarchy.
+- **Cause:** Startup missing-credential handling only printed `auth start`
+  directions; it never invoked `AuthAttention`. No general notification was
+  emitted after a successful start. The synchronization path had no retry for a
+  transient upstream connection close. The local server did not implement
+  RFC 2342 `NAMESPACE`, leaving clients to infer the `<account>/` prefix.
+- **Fix:** Applies the account policy after listeners are ready, emits a startup
+  notice, advertises and implements `NAMESPACE`, and retries transient upstream
+  network failures once with a fresh connection.
+- **Compatibility:** Existing account, mailbox, and message data is unchanged.
+  Clients may re-run `LIST`/`NAMESPACE` after the server starts.
 
 ### 2026-12-15 — G126 — Fix account namespace roots and Exchange special-use
 

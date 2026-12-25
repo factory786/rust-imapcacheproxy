@@ -215,7 +215,7 @@ The front-facing adapter must:
   `\HasChildren` when they have descendants.
 - Reject attempts to access an account the authenticated client is not authorized to use.
 
-The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory.
+The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory. The local server advertises `NAMESPACE` and reports each accessible account as a personal namespace prefix `<account>/` with delimiter `/`. This gives clients that use RFC 2342 a direct way to discover the account tree before issuing `LIST`.
 
 ---
 
@@ -640,6 +640,13 @@ Fallback synchronization must work when they are unavailable.
 ### Connection management
 
 The synchronization engine should manage its own upstream connections.
+
+A synchronization attempt retries once with a fresh connection when an upstream
+command fails with a transient network error such as `Broken pipe` or
+`Connection reset`. Authentication, TLS, protocol, and configuration failures
+are returned without retrying. The retry must not duplicate durable state
+changes; mailbox checkpoints and idempotent upserts remain the recovery
+mechanism.
 
 The front-facing server should not own or control the synchronization engine's connections.
 
@@ -1373,6 +1380,10 @@ An upstream connectivity failure must not cause the local IMAP service to termin
 
 ## 9.1 Startup Recovery
 
+After listeners and the control socket are ready, startup emits a general
+notification describing the local IMAP address. Notification delivery remains
+best effort and never blocks serving mail.
+
 At startup:
 
 1. Load and validate configuration.
@@ -1628,10 +1639,11 @@ reach a session bus or notification daemon falls back to structured logging.
 Notification content never includes credentials.
 
 `src/auth_attention.rs` decides how to ask for an account credential after an
-authentication failure:
+authentication failure, and after startup finds an active or pending account
+without a runtime credential:
 
 ```text
-authentication failure
+authentication failure or missing startup credential
   -> read per-account auth_prompt policy
   -> ask:    native prompt when DISPLAY or WAYLAND_DISPLAY exists
              otherwise generic notification
@@ -1642,8 +1654,11 @@ authentication failure
 
 The per-account policy is `ask`, `notify`, or `silent`; its default is `ask`.
 It is persisted in the account's non-secret settings JSON and exposed through
-`account add --auth-prompt` and `account auth-prompt`. Startup does not open a
-GUI. Startup continues to print the same `auth start` directions.
+`account add --auth-prompt` and `account auth-prompt`. Startup never prompts on
+the terminal. After the control socket and local listener are ready, startup
+applies the policy to accounts still missing credentials, then prints the same
+`auth start` directions. A successful start also emits a general D-Bus notice
+with the local listener address.
 
 The native prompt is launched as the current executable:
 

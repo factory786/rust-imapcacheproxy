@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, and account namespace/Exchange special-use fixes G117–G120, G122–G126 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, and runtime usability fixes G127 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4387,6 +4387,41 @@ exposed.
 **Follow-up commit:** `8bab927`; collision guard `beed8a7`; discovery conflict reporting `f090ca6`.
 
 ---
+
+
+## G127 — Fix proactive authentication startup, notifications, sync recovery, and client namespace discovery 🟡 Partial
+
+**Decision links:** D007, D024, D068, D070.
+
+**Acceptance criteria:**
+- After the control socket and local listener are ready, every active or pending
+  account without a runtime credential applies its `auth_prompt` policy instead
+  of only printing a hint.
+- `ask` opens the native prompt when a graphical display is available; without a
+  display it falls back to a notification. `notify` sends a notification and
+  `silent` logs the `auth start` command.
+- A successful server start emits one best-effort general D-Bus notification
+  containing the local listener address, independent of launch method.
+- The local IMAP server advertises and implements RFC 2342 `NAMESPACE`, returning
+  one `<account>/` personal namespace per accessible account.
+- `LIST "" "%"`, `LIST "" "*"`, and `LIST "<account>/" "%"` expose the account
+  root and account-scoped mailboxes consistently for hierarchical clients.
+- A transient upstream network failure such as `Broken pipe` is retried once
+  with a fresh connection; authentication and TLS failures are not retried.
+- Tests cover startup policy dispatch, general notification dispatch, NAMESPACE
+  output, LIST hierarchy traversal, and transient retry classification.
+
+**Implementation evidence (2026-12-15):**
+- `src/auth_attention.rs` adds a shared attention path for missing credentials
+  and rejected authentication, plus a general notification entry point for
+  server startup.
+- `src/main.rs` applies missing-credential attention after the control socket
+  and listener are ready and emits the startup notice.
+- `src/server/session.rs` implements `NAMESPACE` and advertises `NAMESPACE`.
+- `src/upstream/sync.rs` retries transient network failures once with a fresh
+  upstream connection.
+
+**Status:** Implementation in progress.
 
 # 16. Completion criteria
 
