@@ -4055,7 +4055,8 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 
 **Commit:** `b5af0fc` — `feat(G124): replace credential vault with runtime
 prompt auth`. Follow-up fixes: `64a6b6e` — `fix(G124): accept local SASL PLAIN
-and skip inactive sync`.
+and skip inactive sync`; `28462f1` — `fix(G124): report startup auth commands
+instead of prompting`.
 
 **Known limitations:**
 - The legacy `accounts.local_users` column remains in the schema for
