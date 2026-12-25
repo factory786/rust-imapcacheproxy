@@ -1629,7 +1629,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility, prompt presentation, mailbox failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131 | 🟡 Partial (G129–G131 complete) | D068, D071, D072 |
+| 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1639,13 +1639,23 @@ them with runtime-only upstream credentials and one local IMAP login. Milestone
 Milestone 28 adds per-account dynamic authentication attention and the generic
 desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
 the native authentication prompt presentation, per-mailbox synchronization
-failure isolation, reconnection after a mailbox network failure, and
-notification/per-mailbox diagnostics.
+failure isolation, reconnection after a mailbox network failure,
+notification/per-mailbox diagnostics, and manual synchronization visibility.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G132 — Manual synchronization and scheduler visibility
+
+- **Operator report:** `server status` showed `credential_available: true`, but
+  `sync status` never updated. There was no way to tell whether the scheduler
+  was running, idle, or blocked.
+- **Fix:** expose scheduler and credential state, add `sync run [--account]`,
+  and print startup warnings when synchronization is idle or disabled.
+- **Compatibility:** New control response fields are additive; older responses
+  default to zero/false. No database or IMAP protocol change.
+
 ## 2026-12-15 — G131 — Reconnect after per-mailbox network failure
 
 - **Operator report:** `sync status --json` showed `INBOX/data` failed with

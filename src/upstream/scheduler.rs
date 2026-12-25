@@ -232,6 +232,10 @@ impl SyncScheduler {
         self.lock().queued.len()
     }
 
+    pub fn active_jobs(&self) -> usize {
+        self.lock().active.len()
+    }
+
     pub fn is_pending(&self, account: AccountId, kind: SyncJobKind) -> bool {
         let state = self.lock();
         state.active.contains(&(account, kind))

@@ -545,6 +545,17 @@ pub struct SyncStatusArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+pub struct SyncRunArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Restrict the manual synchronization to one configured account.
+    #[arg(long)]
+    pub account: Option<String>,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
 pub struct OutboxListArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
@@ -640,6 +651,8 @@ pub enum PolicyCommand {
 pub enum SyncCommand {
     /// Show synchronization status.
     Status(SyncStatusArgs),
+    /// Queue an immediate synchronization pass.
+    Run(SyncRunArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -1101,6 +1114,28 @@ mod tests {
             Some(Command::Auth {
                 command: AuthCommand::Gui(args),
             }) => assert!(args.native),
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn parses_sync_run_with_account_filter() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "sync",
+            "run",
+            "--account",
+            "work",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Sync {
+                command: SyncCommand::Run(args),
+            }) => {
+                assert_eq!(args.account.as_deref(), Some("work"));
+                assert!(args.output.json);
+            }
             _ => panic!("unexpected command"),
         }
     }

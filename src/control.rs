@@ -21,7 +21,7 @@ use crate::mailbox::{AccountId, AuthReference};
 use crate::server::EnvPasswordAuthenticator;
 use crate::storage::{recover_storage, MessageStore};
 use crate::sync::epoch_seconds;
-use crate::upstream::scheduler::SyncScheduler;
+use crate::upstream::scheduler::{SyncJobKind, SyncScheduler};
 use crate::upstream::CredentialProvider;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -157,6 +157,9 @@ pub enum ControlRequest {
         method: String,
         state: String,
     },
+    SyncNow {
+        account: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for ControlRequest {
@@ -172,6 +175,7 @@ impl std::fmt::Debug for ControlRequest {
             Self::SetCredential { .. } => "SetCredential(<redacted>)",
             Self::ClearCredential { .. } => "ClearCredential",
             Self::SetAccountAuth { .. } => "SetAccountAuth",
+            Self::SyncNow { .. } => "SyncNow",
         };
         formatter.write_str(name)
     }
@@ -196,6 +200,25 @@ pub struct ControlStatus {
     pub local_user: String,
     pub cached_only_serving: bool,
     pub accounts: Vec<AccountStatus>,
+    #[serde(default)]
+    pub scheduler_running: bool,
+    #[serde(default)]
+    pub registered_accounts: usize,
+    #[serde(default)]
+    pub queued_jobs: usize,
+    #[serde(default)]
+    pub active_jobs: usize,
+    #[serde(default)]
+    pub sync_control_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_request: Option<SyncRequestStatus>,
+}
+
+/// Result of a manual synchronization request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncRequestStatus {
+    pub queued: usize,
+    pub already_running: usize,
 }
 
 /// Response returned for every control request.
@@ -397,6 +420,72 @@ impl ControlRuntime {
                 recover_storage(self.store.as_ref(), self.database.as_ref()).await?;
                 self.reload().await
             }
+            ControlRequest::SyncNow { account } => {
+                let Some(scheduler) = &self.scheduler else {
+                    return Err(Error::Config(
+                        "synchronization scheduler is not running; restart the server and check its startup log"
+                            .to_string(),
+                    ));
+                };
+                let configs = self.database.account_configs().await?;
+                let models = self.database.list_account_models().await?;
+                let ids: Vec<(String, AccountId)> = models
+                    .iter()
+                    .map(|model| (model.local_name.clone(), AccountId::new(model.id as u64)))
+                    .collect();
+                let targets: Vec<&AccountConfig> = configs
+                    .iter()
+                    .filter(|config| {
+                        matches!(config.lifecycle, AccountLifecycle::Active)
+                            && account.as_ref().is_none_or(|name| name == &config.name)
+                    })
+                    .collect();
+                if targets.is_empty() {
+                    return Err(Error::NotFound(match account {
+                        Some(name) => format!("no active account named {name}"),
+                        None => "no active accounts are configured".to_string(),
+                    }));
+                }
+                let now = epoch_seconds();
+                let mut request = SyncRequestStatus::default();
+                for config in targets {
+                    let Some((_, id)) = ids.iter().find(|(name, _)| name == &config.name) else {
+                        continue;
+                    };
+                    let Ok(reference) = AuthReference::new(&config.auth_reference) else {
+                        continue;
+                    };
+                    if !self.credentials.is_available(&reference).await {
+                        if account.is_some() {
+                            return Err(Error::Authentication(format!(
+                                "account {} has no upstream credential; run auth start {}",
+                                config.name, config.name
+                            )));
+                        }
+                        continue;
+                    }
+                    if !scheduler.registered_accounts().contains(id) {
+                        scheduler.register_account_with_backoff(
+                            *id,
+                            now,
+                            config.backoff.as_secs().max(1),
+                        );
+                        request.queued += 1;
+                    } else if scheduler.enqueue(*id, SyncJobKind::Manual, now) {
+                        request.queued += 1;
+                    } else {
+                        request.already_running += 1;
+                    }
+                }
+                if request.queued == 0 && request.already_running == 0 {
+                    return Err(Error::Authentication(
+                        "no account with an available credential was selected".to_string(),
+                    ));
+                }
+                let mut status = self.status().await?;
+                status.sync_request = Some(request);
+                Ok(status)
+            }
         }
     }
 
@@ -423,6 +512,21 @@ impl ControlRuntime {
             local_user: self.local_user.clone(),
             cached_only_serving: self.cached_only_serving_allowed,
             accounts,
+            scheduler_running: self.scheduler.is_some(),
+            registered_accounts: self
+                .scheduler
+                .as_ref()
+                .map_or(0, |scheduler| scheduler.registered_accounts().len()),
+            queued_jobs: self
+                .scheduler
+                .as_ref()
+                .map_or(0, |scheduler| scheduler.pending()),
+            active_jobs: self
+                .scheduler
+                .as_ref()
+                .map_or(0, |scheduler| scheduler.active_jobs()),
+            sync_control_version: 1,
+            sync_request: None,
         })
     }
 
@@ -713,6 +817,36 @@ mod tests {
         }))
     }
 
+    async fn runtime_without_scheduler(dir: &TestDir) -> Arc<ControlRuntime> {
+        let database =
+            Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
+                .await
+                .unwrap();
+        database.run_migrations().await.unwrap();
+        let database = Arc::new(database);
+        let auth = Arc::new(EnvPasswordAuthenticator::new("local", "secret", Vec::new()).unwrap());
+        let store: Arc<dyn MessageStore> =
+            Arc::new(crate::storage::FilesystemMessageStore::open(dir.0.join("messages")).unwrap());
+        let policies = Arc::new(RwLock::new(
+            PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
+        ));
+        let credential_store = Arc::new(CredentialStore::new());
+        Arc::new(ControlRuntime::new(ControlRuntimeConfig {
+            database: Arc::clone(&database),
+            store,
+            auth,
+            scheduler: None,
+            policies,
+            local_user: "local".to_string(),
+            global_retention: None,
+            cached_only_serving_allowed: false,
+            credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
+                &credential_store,
+            ))),
+            credential_store,
+        }))
+    }
+
     fn spec(name: &str) -> AccountSpec {
         AccountSpec {
             name: name.to_string(),
@@ -930,6 +1064,84 @@ mod tests {
             .unwrap()
             .registered_accounts()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_sync_queues_a_job_and_reports_scheduler_state() {
+        let dir = TestDir::new();
+        let runtime = runtime(&dir).await;
+        let mut account = spec("work");
+        account.auth_reference = "manual-sync-credentials".to_string();
+        assert!(
+            runtime
+                .handle(ControlRequest::AddAccount {
+                    account: account.clone()
+                })
+                .await
+                .ok
+        );
+        let response = runtime
+            .handle(ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("runtime-secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let initial = runtime.scheduler.as_ref().unwrap().next_job().unwrap();
+        assert!(runtime.scheduler.as_ref().unwrap().complete(&initial));
+
+        let response = runtime
+            .handle(ControlRequest::SyncNow {
+                account: Some("work".to_string()),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let status = response.status.unwrap();
+        assert!(status.scheduler_running);
+        assert_eq!(status.registered_accounts, 1);
+        let request = status.sync_request.unwrap();
+        assert_eq!(request.queued, 1);
+        assert_eq!(request.already_running, 0);
+        let job = runtime.scheduler.as_ref().unwrap().next_job().unwrap();
+        assert_eq!(job.kind, SyncJobKind::Manual);
+        assert!(runtime.scheduler.as_ref().unwrap().complete(&job));
+    }
+
+    #[tokio::test]
+    async fn manual_sync_reports_missing_scheduler_or_credential() {
+        let dir = TestDir::new();
+        let without_scheduler = runtime_without_scheduler(&dir).await;
+        let response = without_scheduler
+            .handle(ControlRequest::SyncNow { account: None })
+            .await;
+        assert!(!response.ok);
+        assert!(response
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("scheduler is not running")));
+
+        let runtime = runtime(&dir).await;
+        let response = runtime
+            .handle(ControlRequest::AddAccount {
+                account: spec("work"),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let response = runtime
+            .handle(ControlRequest::SyncNow {
+                account: Some("work".to_string()),
+            })
+            .await;
+        assert!(!response.ok);
+        assert!(response
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("no upstream credential")));
     }
 
     #[test]

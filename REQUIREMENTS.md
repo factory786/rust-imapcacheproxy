@@ -717,7 +717,16 @@ fails. The account-level result must report any mailbox failures. Account-wide
 authentication or TLS failures may stop the pass; a network failure is
 recoverable by reconnecting.
 
-**Decision references:** D015, D028, D072.
+The local control interface must report whether the synchronization scheduler
+is running, how many accounts are registered, and how many jobs are queued or
+active. It must report whether each account has an available credential.
+
+The operator must be able to request an immediate synchronization pass without
+restarting the server. The request may target one account or all active
+accounts. If the scheduler is not running or the selected account has no
+credential, the request must fail with an actionable error.
+
+**Decision references:** D015, D028, D072, D073.
 
 ## 8. Client Operations and Offline Changes
 

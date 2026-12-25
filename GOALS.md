@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G131 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G132 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, and G132 exposes scheduler state and adds a manual synchronization command. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4586,6 +4586,40 @@ G131 then added reconnect-and-continue for that network failure.
   configured test targets passing.
 
 **Commit:** `4f917f4`.
+
+## G132 — Manual synchronization and scheduler visibility ✅
+
+**Decision links:** D073.
+
+**Acceptance criteria:**
+- `server status` reports scheduler liveness, registered accounts, queued jobs,
+  and active jobs.
+- `sync status` reports the per-account credential state and scheduler state
+  when the server is running.
+- `sync run [--account NAME]` queues an immediate synchronization pass and
+  reports whether it was queued or already running.
+- A missing scheduler or missing credential produces an actionable error.
+- Startup prints a warning when synchronization is idle because no credential is
+  available, or when TLS initialization disables synchronization.
+
+**Implementation evidence (2026-12-15):**
+- `src/control.rs` adds `SyncNow`, scheduler counters in `ControlStatus`, and
+  `SyncRequestStatus`.
+- `src/upstream/scheduler.rs` exposes `active_jobs`.
+- `src/cli.rs` adds `sync run` with an optional `--account` filter.
+- `src/main.rs` implements the command, enriches `sync status`, expands
+  `server status`, and prints startup warnings for idle or disabled
+  synchronization.
+- Tests:
+  `control::tests::manual_sync_queues_a_job_and_reports_scheduler_state`,
+  `control::tests::manual_sync_reports_missing_scheduler_or_credential`, and
+  `cli::tests::parses_sync_run_with_account_filter`.
+- Validation: `cargo fmt --check`, `cargo check --all-targets`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 351 library tests, 27 IMAP integration tests, and all other
+  configured test targets passing.
+
+**Commit:** `3cf821e`.
 
 # 16. Completion criteria
 

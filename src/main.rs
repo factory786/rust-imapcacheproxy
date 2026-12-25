@@ -136,11 +136,15 @@ async fn start_sync_scheduler(
         }
     }
     if enabled == 0 {
+        eprintln!(
+            "warning: synchronization is idle because no active account has an available credential; run `auth start <account>`"
+        );
         log::info!("no upstream credentials configured; running in cache-only mode");
     }
     let tls = match TlsConnectorFactory::from_system(None) {
         Ok(tls) => tls,
         Err(error) => {
+            eprintln!("warning: synchronization is disabled: {error}");
             log::warn!("synchronization disabled: {error}");
             return Ok(None);
         }
@@ -633,11 +637,24 @@ async fn server_status(args: &imapcacheproxy::cli::ServerStatusArgs) -> Result<(
                 println!("{}", serde_json::to_value(&status)?);
             } else {
                 println!(
-                    "running: yes\npid: {}\nlocal_user: {}\naccounts: {}",
+                    "running: yes\npid: {}\nlocal_user: {}\nscheduler_running: {}\nregistered_accounts: {}\nqueued_jobs: {}\nactive_jobs: {}\naccounts: {}",
                     status.pid,
                     status.local_user,
+                    status.scheduler_running,
+                    status.registered_accounts,
+                    status.queued_jobs,
+                    status.active_jobs,
                     status.accounts.len()
                 );
+                for account in &status.accounts {
+                    println!(
+                        "  {}\t{}\tcredential={}\tlifecycle={}",
+                        account.name,
+                        account.status,
+                        account.credential_available,
+                        account.lifecycle
+                    );
+                }
                 for account in &status.accounts {
                     println!(
                         "  {}\t{}\t{}\t{}",
@@ -1361,6 +1378,11 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
     let database = open_readonly_database(&config.database_path).await?;
     let report = database.health_report().await?;
     let account_models = database.list_account_models().await?;
+    let control_status = control_request(&config, &ControlRequest::Status)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|response| response.status);
     if args.output.json {
         let accounts = report
             .accounts
@@ -1369,11 +1391,22 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
                 let model = account_models
                     .iter()
                     .find(|model| model.local_name == account.name);
+                let server_account = control_status.as_ref().and_then(|status| {
+                    status
+                        .accounts
+                        .iter()
+                        .find(|candidate| candidate.name == account.name)
+                });
                 serde_json::json!({
                     "name": account.name,
                     "status": format!("{:?}", account.status),
                     "lifecycle": model.map(|model| model.lifecycle.as_str()),
                     "cached_only_serving": model.map(|model| model.cached_only_serving),
+                    "credential_available": server_account.map(|account| account.credential_available),
+                    "scheduler_running": control_status.as_ref().map(|status| status.scheduler_running),
+                    "registered_accounts": control_status.as_ref().map(|status| status.registered_accounts),
+                    "queued_jobs": control_status.as_ref().map(|status| status.queued_jobs),
+                    "active_jobs": control_status.as_ref().map(|status| status.active_jobs),
                     "last_successful_sync": account.last_successful_sync,
                     "last_attempted_sync": account.last_attempted_sync,
                     "last_error": account.last_error,
@@ -1396,10 +1429,21 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
         println!("{}", serde_json::Value::Array(accounts));
     } else {
         for account in &report.accounts {
+            let credential = control_status
+                .as_ref()
+                .and_then(|status| {
+                    status
+                        .accounts
+                        .iter()
+                        .find(|candidate| candidate.name == account.name)
+                })
+                .map(|account| account.credential_available.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
             println!(
-                "{}\t{:?}\tlast_success={:?}\tpending_downloads={}\tpending_operations={}",
+                "{}\t{:?}\tcredential={credential}\tscheduler={:?}\tlast_success={:?}\tpending_downloads={}\tpending_operations={}",
                 account.name,
                 account.status,
+                control_status.as_ref().map(|status| status.scheduler_running),
                 account.last_successful_sync,
                 account.pending_downloads,
                 account.pending_operations
@@ -1423,6 +1467,44 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
         }
     }
     database.close().await?;
+    Ok(())
+}
+
+async fn sync_run(args: &imapcacheproxy::cli::SyncRunArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let Some(response) = control_request(
+        &config,
+        &ControlRequest::SyncNow {
+            account: args.account.clone(),
+        },
+    )
+    .await?
+    else {
+        anyhow::bail!("no running server control socket was found");
+    };
+    ensure_control_ok(&response)?;
+    let status = response
+        .status
+        .ok_or_else(|| anyhow::anyhow!("control response omitted status"))?;
+    if args.output.json {
+        println!("{}", serde_json::to_value(&status)?);
+        return Ok(());
+    }
+    let request = status
+        .sync_request
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("control response omitted synchronization result"))?;
+    println!(
+        "scheduler_running: {}\nqueued: {}\nalready_running: {}\nqueued_jobs: {}\nactive_jobs: {}",
+        status.scheduler_running,
+        request.queued,
+        request.already_running,
+        status.queued_jobs,
+        status.active_jobs
+    );
+    if request.queued > 0 {
+        println!("run `sync status --json` after the pass completes");
+    }
     Ok(())
 }
 
@@ -1612,6 +1694,7 @@ async fn main() -> Result<()> {
         },
         Some(Command::Sync { command }) => match command {
             SyncCommand::Status(args) => sync_status(&args).await,
+            SyncCommand::Run(args) => sync_run(&args).await,
         },
         Some(Command::Outbox { command }) => match command {
             OutboxCommand::List(args) => outbox_list(&args).await,
