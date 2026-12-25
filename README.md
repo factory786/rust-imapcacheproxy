@@ -111,7 +111,7 @@ constrain it.
 Milestones 10–25 are complete. G122 (capability-based auto authentication) and
 G123 (operator web and native GUI) are achieved. G124 removed local multi-user
 support and encrypted credential storage; upstream credentials now behave like a
-standard IMAP client prompt and live only in server memory. G121 (vault-unlock
+runtime authentication and live only in server memory. G121 (vault-unlock
 throttling and audit) is obsolete because the vault was removed. The final
 required milestones were governed by these decisions:
 
@@ -153,8 +153,8 @@ migrations, prepares message storage, and starts the local IMAP listener. There
 is one local IMAP account, selected with `IMAPCACHEPROXY_LOCAL_USER` and
 authenticated with `IMAPCACHEPROXY_LOCAL_PASSWORD`.
 
-Upstream credentials are not stored in the database. Add an account and let the
-server prompt for its upstream password at startup:
+Upstream credentials are not stored in the database. Add an account, start the
+server, and supply its upstream password while the server runs:
 
 ```sh
 export IMAPCACHEPROXY_LOCAL_PASSWORD='change-me'
@@ -167,12 +167,15 @@ cargo run -- account add work \
 cargo run -- server run
 ```
 
-`server run` prompts once for each active account that has no credential in
-memory or the environment. When no terminal is available, start the server in
-one terminal and supply credentials from another:
+`server run` does not prompt for upstream credentials. For every active or
+pending account without a runtime credential or environment fallback, it prints
+the command needed to authenticate. Supply credentials from another terminal:
 
 ```sh
 cargo run -- server run
+# The server prints, for example:
+# imapcacheproxy: authentication required for:
+#   work: imapcacheproxy auth start work --secret-prompt
 cargo run -- auth start work --secret-prompt
 cargo run -- auth start work --secret-file ./upstream.pass
 cargo run -- auth list
@@ -601,9 +604,8 @@ The authoritative state is the metadata database (`--database-path`) and the
 message content directory (`--storage-path`). Account definitions and policy
 overrides live in the database. `account export` produces a metadata-only TOML
 file for declarative redeployment. Upstream credentials are not stored in the
-database or the backup. Supply them again after a restore through the startup
-prompt, `auth start`, a protected file/descriptor, or an environment credential
-reference.
+database or the backup. Supply them again after a restore through `auth start`, a
+protected file/descriptor, or an environment credential reference.
 
 1. Stop the service cleanly so SQLite checkpoints its WAL and queued operations
    are no longer being written. Do not copy a live SQLite database file alone.

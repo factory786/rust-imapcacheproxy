@@ -1,11 +1,10 @@
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use imapcacheproxy::auth::{AuthMethod, CredentialStore, StoredCredential};
+use imapcacheproxy::auth::{AuthMethod, CredentialStore};
 use imapcacheproxy::cli::{
     AccountCommand, AuthCommand, AuthFilterArg, AuthMethodArg, CacheCommand, Command,
     ConfigCommand, HealthArgs, InternalCommand, OutboxCommand, PolicyCommand, ServerCommand,
@@ -1794,15 +1793,11 @@ async fn activate_authenticated_account(database: &Database, name: &str, method:
     }
 }
 
-async fn prompt_missing_credentials(
+async fn activate_environment_credentials(
     database: &Database,
     accounts: &[AccountConfig],
     store: &CredentialStore,
 ) {
-    if !std::io::stdin().is_terminal() {
-        log::debug!("no terminal available; upstream credentials must come from auth start or the environment");
-        return;
-    }
     for account in accounts {
         if !matches!(
             account.lifecycle,
@@ -1820,47 +1815,78 @@ async fn prompt_missing_credentials(
                 continue;
             }
         };
-        if method == AuthMethod::Kerberos {
-            continue;
-        }
-        if !matches!(method, AuthMethod::Password | AuthMethod::Auto) {
-            log::info!(
-                "account {} uses {}; run `auth start` to supply its runtime credential",
-                account.name,
-                method.as_str()
-            );
-            continue;
-        }
         let Ok(reference) = AuthReference::new(&account.auth_reference) else {
             continue;
         };
-        if store.get(reference.as_str()).is_some() {
-            continue;
-        }
-        if std::env::var(environment_key(reference.as_str())).is_ok() {
+        if store.get(reference.as_str()).is_some()
+            || std::env::var(environment_key(reference.as_str())).is_ok()
+        {
             activate_authenticated_account(database, &account.name, method).await;
-            continue;
-        }
-        let label = format!(
-            "Upstream password for {} ({}@{}:{})",
-            account.name, account.upstream.username, account.upstream.host, account.upstream.port
-        );
-        match SecretInput::Prompt.read_labeled(&label) {
-            Ok(password) => {
-                store.set(
-                    reference.as_str(),
-                    StoredCredential::password(method, password),
-                );
-                activate_authenticated_account(database, &account.name, method).await;
-            }
-            Err(error) => {
-                log::warn!(
-                    "no upstream credential for {}: {error}; run `auth start` while the server is running",
-                    account.name
-                );
-            }
         }
     }
+}
+
+fn auth_start_hint(account: &str, method: AuthMethod) -> String {
+    let binary = env!("CARGO_PKG_NAME");
+    match method {
+        AuthMethod::Password => format!("{binary} auth start {account} --secret-prompt"),
+        AuthMethod::Auto => {
+            format!("{binary} auth start {account} --method auto --secret-prompt")
+        }
+        AuthMethod::OAuth => format!(
+            "{binary} auth start {account} --method oauth --oauth-token-endpoint <token-endpoint> --oauth-client-id <client-id> --secret-prompt"
+        ),
+        AuthMethod::ClientCertificate => format!(
+            "{binary} auth start {account} --method client-certificate --certificate-file <certificate.pem> --secret-file <private-key.pem>"
+        ),
+        AuthMethod::Kerberos => format!(
+            "{binary} auth start {account} --method kerberos  # after kinit"
+        ),
+    }
+}
+
+async fn report_missing_credentials(
+    database: &Database,
+    accounts: &[AccountConfig],
+    store: &CredentialStore,
+) {
+    let mut pending = Vec::new();
+    for account in accounts {
+        if !matches!(
+            account.lifecycle,
+            AccountLifecycle::Active | AccountLifecycle::PendingAuth
+        ) {
+            continue;
+        }
+        let method = match database.account_auth_method(&account.name).await {
+            Ok(method) => method,
+            Err(error) => {
+                log::warn!(
+                    "could not read authentication method for {}: {error}",
+                    account.name
+                );
+                AuthMethod::Password
+            }
+        };
+        let Ok(reference) = AuthReference::new(&account.auth_reference) else {
+            continue;
+        };
+        if store.get(reference.as_str()).is_some()
+            || std::env::var(environment_key(reference.as_str())).is_ok()
+        {
+            continue;
+        }
+        pending.push((account.name.clone(), auth_start_hint(&account.name, method)));
+    }
+    if pending.is_empty() {
+        return;
+    }
+    println!("imapcacheproxy: authentication required for:");
+    for (account, command) in &pending {
+        println!("  {account}: {command}");
+        log::info!("authentication required for {account}: {command}");
+    }
+    println!("imapcacheproxy: cached content remains available until authentication is supplied.");
 }
 
 async fn run_server(config: Config, mode: RunMode) -> Result<()> {
@@ -2004,7 +2030,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let database = Arc::new(database);
     let credential_store = Arc::new(CredentialStore::new());
     database.reset_transient_auth_states().await?;
-    prompt_missing_credentials(&database, &account_configs, &credential_store).await;
+    activate_environment_credentials(&database, &account_configs, &credential_store).await;
     account_configs = database
         .account_configs()
         .await
@@ -2281,6 +2307,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
+    report_missing_credentials(&database, &account_configs, &credential_store).await;
     let internal_wait = async {
         match internal_sync_server {
             Some(server) => server.wait().await.map_err(anyhow::Error::from),

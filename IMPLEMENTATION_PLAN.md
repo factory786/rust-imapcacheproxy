@@ -1641,16 +1641,16 @@ implementation.
 ### 2026-12-15 — G124 — Single-user prompt authentication
 
 - **Operator request:** Remove local multi-user support and remove encrypted
-  local-password storage of upstream credentials. Behave like a standard IMAP
-  client that prompts for username and password.
+  local-password storage of upstream credentials. Supply upstream credentials
+  at runtime like a standard IMAP client.
 - **Outcome:** Added `src/auth.rs` with an in-memory `CredentialStore`;
   replaced `VaultCredentialProvider` with `PromptCredentialProvider`; removed
   `local_users` from configuration, account files, database entities, control
   requests, CLI, and GUIs; deleted `src/vault.rs` and `tests/auth_vault.rs`;
   reduced the CLI to `auth status|list|start|revoke`; added a migration that
-  drops vault tables. `server run` prompts for missing active-account
-  credentials when stdin is a terminal. A running server accepts `auth start`
-  and `auth revoke` through the control socket.
+  drops vault tables. `server run` prints authentication commands for
+  active or pending accounts without credentials but does not prompt. A running
+  server accepts `auth start` and `auth revoke` through the control socket.
 - **Security:** Secrets remain in server memory only. They are never stored in
   SQLite, TOML, argv, URLs, logs, or browser storage. The existing protected
   file and inherited file-descriptor paths remain available for container and

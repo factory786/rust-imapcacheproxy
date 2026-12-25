@@ -4007,8 +4007,10 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 - Upstream passwords, tokens, and private keys are never encrypted or
   persisted by the project. There is no vault passphrase or secret database
   column.
-- `server run` prompts for missing active-account upstream credentials when
-  stdin is a terminal. A running server accepts `auth start` and `auth revoke`.
+- `server run` does not prompt for upstream credentials. It prints the
+  applicable `auth start` command for active or pending accounts without a
+  runtime credential or environment fallback. A running server accepts
+  `auth start` and `auth revoke`.
 - Secrets remain in process memory only and are cleared when the process exits.
 - CLI and GUI help do not advertise removed vault or local-user commands.
 - Existing databases migrate without losing accounts, mailboxes, or messages.
@@ -4019,7 +4021,8 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 - `src/upstream/credentials.rs` replaces `VaultCredentialProvider` with
   `PromptCredentialProvider`, which resolves from `CredentialStore` and then the
   environment fallback. `EnvironmentCredentialProvider` remains.
-- `src/main.rs` prompts for missing credentials at startup, handles
+- `src/main.rs` activates accounts with environment credentials, prints
+  `auth start` commands for accounts still missing credentials, handles
   `auth status|list|start|revoke`, and no longer unlocks a vault.
 - `src/control.rs` exposes `SetCredential` and `ClearCredential`; `status`
   reports `credential_available`; previously authenticated rows reset to pending
@@ -4039,7 +4042,7 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
   (`AccountLifecycle::synchronizes`, `src/main.rs`).
 
 **Verification:**
-- `cargo test`: 326 library tests passed, plus 1 control-plane, 1 GUI, 4
+- `cargo test`: 326 library tests passed, plus 2 control-plane, 1 GUI, 4
   IMAP codec, 21 IMAP integration, 3 RPC adapter, and 3 sync adapter tests.
   One real-client test was ignored because it requires external clients.
 - `cargo check` passed before the test run.
@@ -4047,7 +4050,8 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
   toggling, purge, and that authentication start/revoke correctly report that a
   running server is required.
 - IMAP integration tests cover SASL PLAIN continuation, initial response,
-  invalid credentials, and malformed responses.
+  invalid credentials, and malformed responses. A control-plane test verifies
+  that startup prints the `auth start` command without prompting.
 
 **Commit:** `b5af0fc` — `feat(G124): replace credential vault with runtime
 prompt auth`. Follow-up fixes: `64a6b6e` — `fix(G124): accept local SASL PLAIN
