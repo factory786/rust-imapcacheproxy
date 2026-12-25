@@ -70,6 +70,11 @@ pub enum AccountLifecycle {
 }
 
 impl AccountLifecycle {
+    /// Only active accounts synchronize with their upstream server.
+    pub const fn synchronizes(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::PendingAuth => "pending_auth",
@@ -656,6 +661,14 @@ mod tests {
             SecurityMode::Tls
         );
         assert!(!config.allow_external_listener);
+    }
+
+    #[test]
+    fn only_active_accounts_synchronize() {
+        assert!(AccountLifecycle::Active.synchronizes());
+        assert!(!AccountLifecycle::PendingAuth.synchronizes());
+        assert!(!AccountLifecycle::CachedOnly.synchronizes());
+        assert!(!AccountLifecycle::Disabled.synchronizes());
     }
 
     #[test]

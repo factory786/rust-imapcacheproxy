@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defers authentication; a running server is required to store the credential
   in memory (G124).
 
+### Fixed
+
+- Only active accounts are registered with the synchronization scheduler at
+  startup. Disabled, pending-authentication, and cached-only accounts no longer
+  contact their upstream server.
+
 ### Removed
 
 - Encrypted credential vault, Argon2id/XChaCha20-Poly1305 key wrapping,
@@ -34,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `argon2` and `chacha20poly1305` dependencies and `src/vault.rs`.
 
 ### Added
+
+- Local IMAP `AUTHENTICATE PLAIN` support, including SASL continuation and
+  initial-response forms, so standard clients that prefer SASL PLAIN can log in
+  without falling back to `LOGIN`. `IMAPCACHEPROXY_LOCAL_USERNAME` is accepted
+  as a compatibility alias for `IMAPCACHEPROXY_LOCAL_USER`.
 
 - Runtime credential store and prompt provider with control-socket
   `SetCredential`/`ClearCredential`, startup prompting, and pending-state reset

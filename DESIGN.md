@@ -697,7 +697,8 @@ The scheduler must schedule each account independently. Per-account backoff, sta
 The runtime implementation is `src/sync/runtime.rs::run_scheduler`. It drains the
 priority queue from `src/upstream/scheduler.rs`, completes every job even when it
 fails, and retries on the next polling interval instead of spinning. `main.rs`
-registers accounts only when their credential environment variable is present;
+registers only active accounts whose runtime credential is available. Pending,
+cached-only, and disabled accounts are never registered for upstream work;
 without credentials the local listener continues in cache-only mode.
 
 ---
@@ -849,6 +850,9 @@ purge                  -> deleted
 synchronizes and never contacts upstream. Serving it is disabled by default and
 requires both a global permission and a per-account opt-in. When serving is
 enabled, the account is read-only and available through the single local IMAP login.
+That login accepts IMAP `LOGIN` and `AUTHENTICATE PLAIN`; the local username is
+read from `IMAPCACHEPROXY_LOCAL_USER`, with
+`IMAPCACHEPROXY_LOCAL_USERNAME` accepted as a compatibility alias.
 
 The server starts with zero accounts. A local Unix-domain control socket accepts
 account and authentication mutations and reconfigures the scheduler and local

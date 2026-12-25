@@ -2,6 +2,7 @@ mod support;
 
 use std::sync::Arc;
 
+use base64::Engine;
 use imapcacheproxy::mailbox::Flags;
 use support::{FakeContentSource, Fixture, TestClient};
 
@@ -119,6 +120,75 @@ async fn authentication_failure_and_missing_mailbox_are_reported() {
     assert!(
         missing.contains("C4 NO [NONEXISTENT]"),
         "missing response: {missing}"
+    );
+}
+
+#[tokio::test]
+async fn authenticate_plain_supports_continuation_and_initial_response() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let encoded = base64::engine::general_purpose::STANDARD.encode("\0alice\0secret");
+
+    let mut client = TestClient::connect(server.local_addr).await;
+    let greeting = client.line().await;
+    assert!(greeting.contains("AUTH=PLAIN"), "greeting: {greeting}");
+
+    let response = client
+        .command_with_literal("D1", "D1 AUTHENTICATE PLAIN", encoded.as_bytes())
+        .await;
+    assert!(response.contains("+ \r\n"), "continuation: {response}");
+    assert!(
+        response.contains("D1 OK AUTHENTICATE completed"),
+        "auth response: {response}"
+    );
+    let list = client.command("D2", "D2 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/INBOX\""), "list response: {list}");
+
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let response = client
+        .command("D3", &format!("D3 AUTHENTICATE plain {encoded}"))
+        .await;
+    assert!(
+        response.contains("D3 OK AUTHENTICATE completed"),
+        "initial-response auth: {response}"
+    );
+
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let response = client
+        .command_with_literal("D4", "D4 AUTHENTICATE PLAIN", encoded.as_bytes())
+        .await;
+    assert!(
+        response.contains("D4 OK AUTHENTICATE completed"),
+        "continuation auth: {response}"
+    );
+}
+
+#[tokio::test]
+async fn authenticate_plain_rejects_bad_credentials_and_malformed_responses() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start_server().await;
+    let encoded = base64::engine::general_purpose::STANDARD.encode("\0alice\0wrong");
+
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let response = client
+        .command_with_literal("E1", "E1 AUTHENTICATE PLAIN", encoded.as_bytes())
+        .await;
+    assert!(
+        response.contains("E1 NO [AUTHENTICATIONFAILED]"),
+        "bad-password response: {response}"
+    );
+
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let response = client
+        .command_with_literal("E2", "E2 AUTHENTICATE PLAIN", b"not-base64!")
+        .await;
+    assert!(
+        response.contains("E2 BAD invalid SASL PLAIN response"),
+        "malformed response: {response}"
     );
 }
 
