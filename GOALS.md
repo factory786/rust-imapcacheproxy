@@ -4355,6 +4355,8 @@ remains ignored by design.
 than a hierarchy tree will still show `<account>/<mailbox>` as a flat name. The
 server now supplies the standard account root for hierarchy-aware clients.
 
+**Commit:** `6180109`.
+
 ---
 
 # 16. Completion criteria
