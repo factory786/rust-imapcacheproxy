@@ -4384,7 +4384,7 @@ exposed.
 
 **Commit:** `6180109`; delimiter follow-up commit recorded below.
 
-**Follow-up commit:** `8bab927`; collision guard `beed8a7`; discovery conflict reporting pending.
+**Follow-up commit:** `8bab927`; collision guard `beed8a7`; discovery conflict reporting `f090ca6`.
 
 ---
 
