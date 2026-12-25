@@ -4042,7 +4042,7 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
   toggling, purge, and that authentication start/revoke correctly report that a
   running server is required.
 
-**Commit:** `90dd8f1` — `feat(G124): replace credential vault with runtime
+**Commit:** `b5af0fc` — `feat(G124): replace credential vault with runtime
 prompt auth`.
 
 **Known limitations:**
