@@ -4435,7 +4435,7 @@ exposed.
   tests, 25 IMAP integration tests, 3 RPC adapter tests, and 3 sync adapter
   tests; the real-client test remains ignored by design.
 
-**Commit:** pending merge of `fix/G127-runtime-auth-and-claws`.
+**Commit:** `3313d62`; merge commit recorded after merging `fix/G127-runtime-auth-and-claws`.
 
 # 16. Completion criteria
 
