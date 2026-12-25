@@ -104,6 +104,35 @@ async fn upstream_hierarchy_delimiters_translate_to_local_slashes() {
 }
 
 #[tokio::test]
+async fn create_rejects_collision_with_translated_upstream_name() {
+    let fixture = Fixture::new().await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "INBOX.Sub".to_string(),
+                delimiter: Some(".".to_string()),
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(4),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("C1", "C1 LOGIN alice secret").await;
+    assert!(login.contains("C1 OK"), "{login}");
+
+    let create = client.command("C2", "C2 CREATE \"work/INBOX/Sub\"").await;
+    assert!(create.contains("C2 NO [CONFLICT]"), "{create}");
+}
+
+#[tokio::test]
 async fn list_exposes_account_root_and_exchange_special_use() {
     let fixture = Fixture::new().await;
     fixture

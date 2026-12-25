@@ -4337,6 +4337,9 @@ delivery depends on a freedesktop notification daemon in the operator session.
   mapping for rename and upstream operations.
 - `src/server/session.rs::list` synthesizes missing account and intermediate
   ancestor nodes and marks real parents with `\HasChildren`.
+- `MailboxService::ensure_local_name_available` rejects local `CREATE` and
+  `RENAME` requests whose canonical local name collides with another mailbox,
+  including an upstream hierarchy translated from a different delimiter.
 - `MailboxAttributes` in `src/mailbox/model.rs` stores
   `special_use: Option<SpecialUse>`.
 - `src/upstream/client.rs::list_mailboxes` maps `NameAttribute::{All, Archive,
@@ -4352,20 +4355,23 @@ delivery depends on a freedesktop notification daemon in the operator session.
 - `upstream::client::tests::list_mailboxes_preserves_special_use_attributes`
 - `tests/imap_integration.rs::list_exposes_account_root_and_exchange_special_use`
 - `tests/imap_integration.rs::upstream_hierarchy_delimiters_translate_to_local_slashes`
+- `tests/imap_integration.rs::create_rejects_collision_with_translated_upstream_name`
 - `mailbox::namespace` unit tests for translation, escaping, and round-trips
 
 **Validation:** `cargo fmt --check`, `cargo check`,
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
 passed. The suite has 336 library tests, 3 control-plane tests, 1 GUI test, 4
-codec smoke tests, 23 IMAP integration tests, 3 RPC adapter tests, and 3
-synchronization adapter tests passing (373 passed total). The real-client test
+codec smoke tests, 24 IMAP integration tests, 3 RPC adapter tests, and 3
+synchronization adapter tests passing (374 passed total). The real-client test
 remains ignored by design.
 
 **Known limitation:** A client that displays only full mailbox names rather
 than a hierarchy tree will still show `<account>/<mailbox>` as a flat name. The
 server supplies the standard account and synthetic ancestor nodes for
 hierarchy-aware clients. Mailbox names containing `%2F` or `%25` are escaped
-local representations, not raw upstream names.
+local representations, not raw upstream names. Local `CREATE` and `RENAME`
+reject canonical-name collisions; upstream discovery of a newly colliding name
+is not automatically resolved and would require operator action.
 
 **Commit:** `6180109`; delimiter follow-up commit recorded below.
 

@@ -473,6 +473,35 @@ impl MailboxService {
         Ok(())
     }
 
+    async fn ensure_local_name_available(
+        &self,
+        account_id: AccountId,
+        local_name: &str,
+        except: Option<MailboxId>,
+        allow_local_only: bool,
+    ) -> Result<()> {
+        let account = self.database.find_account(account_id).await?;
+        for mailbox in self.database.list_mailboxes(account_id).await? {
+            if Some(mailbox.id) == except {
+                continue;
+            }
+            let candidate = local_mailbox_name(
+                &account.name,
+                &mailbox.remote_name,
+                mailbox.delimiter.as_deref(),
+            )?;
+            if candidate == local_name {
+                if allow_local_only && mailbox.local_only {
+                    continue;
+                }
+                return Err(Error::Conflict(format!(
+                    "mailbox {local_name} already exists"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn list_mailboxes(&self, account_ids: &[AccountId]) -> Result<Vec<ScopedMailbox>> {
         let mut result = Vec::new();
         for account_id in account_ids {
@@ -656,6 +685,18 @@ impl MailboxService {
                 ));
             }
         };
+        let new_local_name = local_mailbox_name(
+            &account.name,
+            &remote_name,
+            scoped.mailbox.delimiter.as_deref(),
+        )?;
+        self.ensure_local_name_available(
+            scoped.mailbox.account,
+            &new_local_name,
+            Some(scoped.mailbox.id),
+            false,
+        )
+        .await?;
         let old_name = scoped.mailbox.remote_name.clone();
         let mailbox = self
             .database
@@ -852,6 +893,9 @@ impl MailboxService {
                     continue;
                 }
                 self.ensure_writable(*account_id).await?;
+                let local_name = local_mailbox_name(&account.name, remote_name, Some("/"))?;
+                self.ensure_local_name_available(*account_id, &local_name, None, true)
+                    .await?;
                 let mailbox = self
                     .database
                     .create_local_mailbox(*account_id, remote_name)
@@ -870,6 +914,9 @@ impl MailboxService {
             let account_id = account_ids[0];
             let account = self.database.find_account(account_id).await?;
             self.ensure_writable(account_id).await?;
+            let canonical_name = local_mailbox_name(&account.name, local_name, Some("/"))?;
+            self.ensure_local_name_available(account_id, &canonical_name, None, true)
+                .await?;
             let mailbox = self
                 .database
                 .create_local_mailbox(account_id, local_name)
