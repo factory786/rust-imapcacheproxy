@@ -318,6 +318,7 @@ async fn sync_account_with_qresync(
         operations_conflicted: replay.conflicts,
     };
 
+    let mut failures = Vec::new();
     for mailbox in mailboxes
         .iter()
         .filter(|mailbox| !mailbox.local_only && !mailbox.attributes.no_select)
@@ -358,9 +359,26 @@ async fn sync_account_with_qresync(
                         .save_mailbox_cursor(mailbox.id, cursor, "failed", Some(&error.to_string()))
                         .await;
                 }
-                return Err(error);
+                log::warn!(
+                    "mailbox {} synchronization failed: {error}; continuing with the next mailbox",
+                    mailbox.remote_name
+                );
+                failures.push(format!("{}: {error}", mailbox.remote_name));
+                if matches!(
+                    error,
+                    Error::Authentication(_) | Error::Network(_) | Error::Tls(_)
+                ) {
+                    return Err(error);
+                }
             }
         }
+    }
+    if !failures.is_empty() {
+        return Err(Error::Protocol(format!(
+            "{} mailbox(es) failed to synchronize: {}",
+            failures.len(),
+            failures.join("; ")
+        )));
     }
     Ok(report)
 }
@@ -661,6 +679,61 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_mailbox_failure_does_not_stop_later_mailboxes() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Archive", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("INBOX", "\\HasNoChildren", 2, 20, Some(2)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 3, 30, Some(3)),
+            ],
+            uids: vec![101],
+            fail_examine: vec!["Archive".to_string()],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), 993).await;
+        let context = AccountSyncContext::new(&service);
+
+        let result = sync_account(&mut source, &context, &work).await;
+        assert!(result.is_err(), "account should report the failed mailbox");
+        assert!(
+            result.unwrap_err().to_string().contains("Archive"),
+            "failure should name the mailbox"
+        );
+
+        let mailboxes = database.list_mailboxes(work.id).await.unwrap();
+        assert_eq!(mailboxes.len(), 3);
+        let archive = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "Archive")
+            .unwrap();
+        assert_eq!(
+            archive.sync_state.status,
+            crate::mailbox::SyncStatus::Failed
+        );
+        for name in ["INBOX", "Sent Items"] {
+            let mailbox = mailboxes
+                .iter()
+                .find(|mailbox| mailbox.remote_name == name)
+                .unwrap();
+            assert_eq!(mailbox.sync_state.status, crate::mailbox::SyncStatus::Idle);
+            assert!(
+                database
+                    .find_message_in_mailbox(mailbox, mailbox.uidvalidity.unwrap(), 101)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "mailbox {name} should have synchronized after Archive failed"
+            );
+        }
+        database.close().await.unwrap();
     }
 
     #[tokio::test]

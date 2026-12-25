@@ -109,6 +109,7 @@ are achieved, and G121 remains backlog.
 | D069 | The local hierarchy delimiter is always `/`. Upstream LIST delimiters (`.`, `/`, or NIL) are translated to `/` for local names; literal `/` and `%` in remote names are percent-encoded as `%2F` and `%25` when translation is needed. LIST synthesizes missing ancestor nodes with `\Noselect` and `\HasChildren`, and marks real parents with `\HasChildren` when descendants exist. Local `CREATE`/`RENAME` reject canonical-name collisions; upstream discovery skips and reports conflicting names without deleting existing data. | One stable client-facing delimiter avoids mixing server-specific separators. Percent encoding keeps the translation reversible, including flat namespaces and remote names that contain `/`. Synthetic parents let `%`-style hierarchy discovery reach nested mailboxes. A single canonical local path prevents ambiguous LIST and SELECT results. | G126; `REQUIREMENTS.md` §4.3, §5.4, `DESIGN.md` §2.1.3, §5.4, §2.5 |
 | D070 | Proactive startup authentication attention, a startup D-Bus notice, RFC 2342 `NAMESPACE`, and one transient upstream retry are enabled. Startup still prints `auth start` directions and never prompts on the terminal. | The operator explicitly reported that `ask` policy must open a GUI prompt when the server starts, that startup must produce a visible notification, that `Broken pipe` synchronization failures must be handled, and that Claws Mail must discover the account namespace. `NAMESPACE` gives clients the account prefix directly; a single retry handles a transient upstream close without retrying authentication or TLS failures. | G127; `REQUIREMENTS.md` §11.2, §12; `DESIGN.md` §2.5, §3.2, §9.1, §10.4.1 |
 | D071 | Sequence sets and UID ranges are represented as ranges rather than expanded value sets. The native authentication prompt is borderless, centered, fixed at a medium size, and dismissible with Close or Escape. | Claws Mail requests `UID FETCH 1:*`; expanding that range hit an implementation limit for mailboxes with large UIDs, leaving folders such as Sent Items with an empty message list. Range parsing keeps the operation bounded. A borderless prompt centered on the monitor avoids StumpWM window management while remaining dismissible. | G128; `REQUIREMENTS.md` §6, §11.2; `DESIGN.md` §5.1, §10.4.1 |
+| D072 | Mailbox discovery and synchronization failures are isolated per mailbox. A mailbox that cannot be examined or synchronized is marked failed, its error is logged, and the pass continues with later mailboxes. Authentication, TLS, and network failures still stop the account pass. The account result is an aggregated protocol error when any mailbox failed. | Claws Mail still showed Sent Items empty after the large-UID fix. A failing mailbox processed earlier in the account aborted the whole pass, leaving later mailboxes unsynchronized even though INBOX and earlier folders worked. Isolation makes one broken folder unable to hide the rest of the account. | G129; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.5 |
 
 ## 6. Partially decided
 
@@ -273,7 +274,7 @@ plan, and process documents.
 | §4.6 operator GUI | D065 |
 | §5 online, offline, and degraded operation | D028, D060 |
 | §6 IMAP protocol requirements | D003, D028, D059, D071 |
-| §7 synchronization consistency | D015, D028 |
+| §7 synchronization consistency | D015, D028, D072 |
 | §8 offline changes | D001, D018 |
 | §9 SMTP and Outbox | D020, D034, D063 |
 | §10 process and module architecture | D013, D014, D058 |
@@ -292,7 +293,7 @@ plan, and process documents.
 | §2.2 M1-service and adapters | D013, D014, D058 |
 | §2.3 mailbox database | D004, D007, D024, D025, D035, D049 |
 | §2.4 message storage | D005 |
-| §2.5 synchronization engine | D006, D015 |
+| §2.5 synchronization engine | D006, D015, D072 |
 | §2.7 search and indexing | D016 |
 | §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
 | §3.5 cache miss behaviour | D028, D038, D060 |
@@ -310,7 +311,7 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D071 |
+| §12 architectural decisions | D001–D072 |
 
 ### 11.3 GOALS.md
 
@@ -343,6 +344,7 @@ plan, and process documents.
 | G126 account namespace and hierarchy delimiters | D007, D024, D069 |
 | G127 runtime authentication and client compatibility | D007, D024, D068, D070 |
 | G128 mailbox visibility and prompt presentation | D071 |
+| G129 per-mailbox synchronization isolation | D072 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 

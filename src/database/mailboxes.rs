@@ -64,13 +64,17 @@ impl Database {
         }
 
         let model = if let Some(existing) = existing {
+            let previous_uidvalidity = existing.uidvalidity;
+            let previous_uidnext = existing.uidnext;
+            let previous_highest_modseq = existing.highest_modseq;
             let mut active: mailbox::ActiveModel = existing.into();
             active.attributes = Set(attributes);
-            active.uidvalidity = Set(remote.uidvalidity.map(i64::from));
-            active.uidnext = Set(remote.uidnext.map(i64::from));
+            active.uidvalidity = Set(remote.uidvalidity.map(i64::from).or(previous_uidvalidity));
+            active.uidnext = Set(remote.uidnext.map(i64::from).or(previous_uidnext));
             active.highest_modseq = Set(remote
                 .highest_modseq
-                .and_then(|value| i64::try_from(value).ok()));
+                .and_then(|value| i64::try_from(value).ok())
+                .or(previous_highest_modseq));
             active.updated_at = Set(now_epoch());
             active.update(self.connection()).await.map_err(db_error)?
         } else {

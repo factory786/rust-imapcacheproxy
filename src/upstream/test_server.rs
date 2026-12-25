@@ -62,6 +62,7 @@ pub struct TestServerOptions {
     pub unsolicited_fetch: bool,
     pub flags: String,
     pub internal_date: String,
+    pub fail_examine: Vec<String>,
     pub header: Vec<u8>,
     pub body: Vec<u8>,
     pub vanished: Vec<u32>,
@@ -92,6 +93,7 @@ impl Default for TestServerOptions {
             unsolicited_fetch: false,
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
+            fail_examine: Vec::new(),
             header,
             body,
             vanished: Vec::new(),
@@ -295,6 +297,14 @@ where
             write_line(stream, &format!("{tag} OK LIST completed")).await?;
         } else if upper.starts_with("EXAMINE ") || upper.starts_with("SELECT ") {
             let mailbox = selected_mailbox(command, options);
+            if options
+                .fail_examine
+                .iter()
+                .any(|name| name == &mailbox.name)
+            {
+                write_line(stream, &format!("{tag} NO [CANNOT] mailbox unavailable")).await?;
+                continue;
+            }
             if upper.contains("QRESYNC") && !options.vanished.is_empty() {
                 let uids = options
                     .vanished
@@ -398,9 +408,10 @@ where
 
 fn selected_mailbox<'a>(command: &str, options: &'a TestServerOptions) -> &'a TestMailbox {
     let name = command
-        .split_whitespace()
-        .nth(1)
+        .split_once(' ')
+        .map(|(_, rest)| rest)
         .unwrap_or("")
+        .trim()
         .trim_matches('"');
     options
         .mailboxes

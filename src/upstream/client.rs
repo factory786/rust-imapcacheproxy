@@ -169,12 +169,22 @@ impl ImapUpstream {
             let (uidvalidity, uidnext, highest_modseq) = if attributes.no_select {
                 (None, None, None)
             } else {
-                let status = self
-                    .session
-                    .examine(&remote_name)
-                    .await
-                    .map_err(map_imap_error)?;
-                (status.uid_validity, status.uid_next, status.highest_modseq)
+                match self.session.examine(&remote_name).await {
+                    Ok(status) => (status.uid_validity, status.uid_next, status.highest_modseq),
+                    Err(error) => {
+                        let error = map_imap_error(error);
+                        if matches!(
+                            error,
+                            Error::Authentication(_) | Error::Network(_) | Error::Tls(_)
+                        ) {
+                            return Err(error);
+                        }
+                        log::warn!(
+                            "could not EXAMINE upstream mailbox {remote_name}: {error}; keeping it for a later synchronization pass"
+                        );
+                        (None, None, None)
+                    }
+                }
             };
 
             mailboxes.push(RemoteMailbox {
@@ -1070,6 +1080,44 @@ mod tests {
         let flags = client.fetch_flags(&[101]).await.unwrap();
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].uid, 101);
+    }
+
+    #[tokio::test]
+    async fn list_mailboxes_continues_after_one_examine_failure() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Archive", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("INBOX", "\\HasNoChildren", 2, 20, Some(2)),
+            ],
+            fail_examine: vec!["Archive".to_string()],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+
+        let mailboxes = client.list_mailboxes().await.unwrap();
+        assert_eq!(mailboxes.len(), 2);
+        let archive = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "Archive")
+            .unwrap();
+        assert_eq!(archive.uidvalidity, None);
+        let inbox = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
+        assert_eq!(inbox.uidvalidity, Some(2));
+        assert_eq!(inbox.uidnext, Some(20));
     }
 
     #[tokio::test]
