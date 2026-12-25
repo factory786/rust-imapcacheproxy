@@ -31,8 +31,11 @@ into a local-only mailbox stays local. `LIST` exposes a non-selectable
 `<account>/INBOX`, so clients can discover each account as a folder tree.
 The local hierarchy delimiter is always `/`; upstream delimiters such as `.`
 are translated to local `/`, and literal `/` or `%` in upstream names is
-percent-encoded as `%2F` or `%25` when needed. Missing intermediate hierarchy
-nodes are synthesized as `\Noselect \HasChildren` entries.
+percent-encoded as `%2F` or `%25` when needed. Translated names are canonical:
+a remote `dir1.subdir2` with delimiter `.` and the local path
+`dir1/subdir2` denote the same client-visible mailbox, so only one mailbox may
+occupy that local path. Missing intermediate hierarchy nodes are synthesized as
+`\Noselect \HasChildren` entries.
 `SPECIAL-USE` marks Sent, Drafts, Trash, and Junk mailboxes in LIST responses,
 preferring upstream RFC 6154 attributes and falling back to common localized
 folder names such as Exchange's `Sent Items` or `Gesendete Elemente`. Header sections are served

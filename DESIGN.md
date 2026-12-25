@@ -206,6 +206,9 @@ The front-facing adapter must:
 - Use `/` as the local hierarchy delimiter regardless of the upstream
   delimiter. Translate an upstream `.` hierarchy to `/`; percent-encode literal
   `/` and `%` in upstream names as `%2F` and `%25` when translation is needed.
+  Treat the translated local path as canonical: remote `dir1.subdir2` with
+  delimiter `.` and local `dir1/subdir2` are the same client-visible mailbox,
+  and only one mailbox may occupy it.
 - Return synthetic ancestor nodes with `\Noselect` and `\HasChildren` in LIST,
   including the `<account>` root, so clients that discover hierarchy with `%`
   can render the account root and nested mailboxes. Mark real parents with
