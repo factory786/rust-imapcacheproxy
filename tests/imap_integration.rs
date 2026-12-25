@@ -33,6 +33,72 @@ async fn local_server_serves_cached_mail_over_imap() {
 }
 
 #[tokio::test]
+async fn namespace_and_hierarchical_list_expose_account_tree() {
+    let fixture = Fixture::new().await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Archive/2026".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(9),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("N1", "N1 LOGIN alice secret").await;
+    assert!(login.contains("N1 OK"), "{login}");
+
+    let namespace = client.command("N2", "N2 NAMESPACE").await;
+    assert!(namespace.contains("(\"work/\" \"/\")"), "{namespace}");
+    assert!(namespace.contains("N2 OK"), "{namespace}");
+
+    let roots = client.command("N3", "N3 LIST \"\" \"%\"").await;
+    assert!(
+        roots.contains("(\\Noselect \\HasChildren) \"/\" \"work\""),
+        "{roots}"
+    );
+
+    let children = client.command("N4", "N4 LIST \"work/\" \"%\"").await;
+    assert!(children.contains("\"work/INBOX\""), "{children}");
+    let children_without_trailing_separator =
+        client.command("N4a", "N4a LIST \"work\" \"%\"").await;
+    assert!(
+        children_without_trailing_separator.contains("\"work/INBOX\""),
+        "{children_without_trailing_separator}"
+    );
+    let archive = children
+        .lines()
+        .find(|line| line.contains("\"work/Archive\""))
+        .expect("archive parent in LIST");
+    assert!(archive.contains("\\HasChildren"), "{children}");
+
+    let all = client.command("N5", "N5 LIST \"\" \"*\"").await;
+    assert!(all.contains("\"work/INBOX\""), "{all}");
+    assert!(all.contains("\"work/Archive/2026\""), "{all}");
+
+    let subscribed = client.command("N6", "N6 LSUB \"\" \"*\"").await;
+    assert!(subscribed.contains("\"work/INBOX\""), "{subscribed}");
+    assert!(subscribed.contains("\"work/Archive/2026\""), "{subscribed}");
+    assert!(
+        subscribed.lines().any(|line| line.starts_with("* LSUB")),
+        "{subscribed}"
+    );
+    assert!(
+        !subscribed.lines().any(|line| line.starts_with("* LIST")),
+        "{subscribed}"
+    );
+}
+
+#[tokio::test]
 async fn upstream_hierarchy_delimiters_translate_to_local_slashes() {
     let fixture = Fixture::new().await;
     fixture

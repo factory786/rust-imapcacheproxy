@@ -1628,7 +1628,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
-| 29 | Runtime authentication and client compatibility fixes | G127 | 🟡 Partial | D007, D024, D068, D070 |
+| 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
 
 Milestones 10–25, 27, and 28 are complete, but Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces

@@ -1878,7 +1878,7 @@ async fn report_missing_credentials(
     database: &Database,
     accounts: &[AccountConfig],
     store: &CredentialStore,
-) {
+) -> Vec<String> {
     let mut pending = Vec::new();
     for account in accounts {
         if !matches!(
@@ -1908,14 +1908,14 @@ async fn report_missing_credentials(
         pending.push((account.name.clone(), auth_start_hint(&account.name, method)));
     }
     if pending.is_empty() {
-        return;
+        return Vec::new();
     }
     println!("imapcacheproxy: authentication required for:");
     for (account, command) in &pending {
         println!("  {account}: {command}");
-        log::info!("authentication required for {account}: {command}");
     }
     println!("imapcacheproxy: cached content remains available until authentication is supplied.");
+    pending.into_iter().map(|(account, _)| account).collect()
 }
 
 async fn run_server(config: Config, mode: RunMode) -> Result<()> {
@@ -2256,7 +2256,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         config.polling_interval,
         config.full_reconciliation_interval,
         &syncable_accounts,
-        attention,
+        Arc::clone(&attention),
     )
     .await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
@@ -2284,7 +2284,6 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
             .context("local IMAP authentication configuration")?,
     );
-    report_missing_credentials(&database, &account_configs, &credential_store).await;
     let _control_task = if mode == RunMode::Full {
         let control_runtime = Arc::new(ControlRuntime::new(
             imapcacheproxy::control::ControlRuntimeConfig {
@@ -2339,6 +2338,14 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
+    let missing_credentials =
+        report_missing_credentials(&database, &account_configs, &credential_store).await;
+    if mode == RunMode::Full {
+        attention.startup_notice(&server.local_addr.to_string());
+        for account in missing_credentials {
+            attention.authentication_required(&account).await;
+        }
+    }
     let internal_wait = async {
         match internal_sync_server {
             Some(server) => server.wait().await.map_err(anyhow::Error::from),

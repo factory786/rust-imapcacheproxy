@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, and D069.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, and D070.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Startup emits a best-effort desktop notification with the local IMAP listener
+  address after the server is ready (G127; D070).
+- The local IMAP server advertises and implements RFC 2342 `NAMESPACE` with one
+  `<account>/` personal namespace per accessible account (G127; D070).
 - General desktop notifications use a best-effort freedesktop D-Bus backend
   (`notify-rust`) with a structured-log fallback. Authentication notifications
   never contain credentials (G125; D068).
@@ -22,15 +26,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Accounts without a runtime credential now follow their `auth_prompt` policy
+  after the server is ready: `ask` can open the native prompt, `notify` sends a
+  desktop notification, and `silent` only logs. Startup still never prompts on
+  the terminal (G127; D070).
+- `LSUB` now emits `* LSUB` responses instead of `* LIST`, so clients that
+  discover folders through subscriptions see the account hierarchy (G127;
+  D070).
+- A transient upstream network close such as `Broken pipe` is retried once with
+  a fresh connection; authentication and TLS failures are not retried (G127;
+  D070).
 - An upstream authentication rejection now triggers at most one prompt or
   desktop notification per account during a ten-minute cooldown, then pauses
   that account's synchronization schedule until a credential is supplied.
   Network and TLS failures do not trigger authentication prompts (G125; D068).
 
-- `server run` no longer prompts for upstream credentials. It prints the
-  applicable `auth start` command for each active or pending account that has no
-  runtime credential or environment fallback, then continues serving cached
-  data.
+- `server run` never prompts on the terminal. It prints the applicable
+  `auth start` command for each active or pending account that has no runtime
+  credential or environment fallback, continues serving cached data, and then
+  applies the account's prompt policy after the listeners are ready.
 
 - Upstream authentication now behaves like a standard IMAP client. Secrets are
   held only in server memory and are supplied by `auth start --secret-prompt`,

@@ -96,6 +96,9 @@ fn startup_reports_auth_command_without_prompting() {
         ])
         .env("IMAPCACHEPROXY_LOCAL_USER", "local")
         .env("IMAPCACHEPROXY_LOCAL_PASSWORD", "secret")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -104,7 +107,12 @@ fn startup_reports_auth_command_without_prompting() {
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("authentication required for:"), "{stdout}");
+    assert!(
+        stderr.contains("authentication required for office"),
+        "{stderr}"
+    );
     assert!(
         stdout.contains("office: imapcacheproxy auth start office --secret-prompt"),
         "{stdout}"
