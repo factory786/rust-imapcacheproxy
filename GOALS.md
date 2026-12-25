@@ -4301,7 +4301,7 @@ headless testing environment; the command path and GUI backend compile, and the
 shared operator backend is covered by existing GUI tests. Desktop notification
 delivery depends on a freedesktop notification daemon in the operator session.
 
-**Commit:** pending.
+**Commit:** `ea57399`.
 
 ---
 
