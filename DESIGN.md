@@ -600,6 +600,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
 - Recover from connection failures per account.
 - Maintain independent per-account connection and authentication state.
 - Isolate per-account failures.
+- Isolate per-mailbox discovery and synchronization failures, recording the
+  failed mailbox and continuing with later mailboxes. Authentication, TLS, and
+  network failures still stop the account pass because later mailboxes cannot
+  use the broken connection.
+- Preserve stored UID state when discovery cannot read it because an EXAMINE
+  failed; a temporary failure must not erase the mailbox generation or its
+  cached messages.
 
 ### Synchronization workflow
 
@@ -614,6 +621,8 @@ For each mailbox:
 7. Detect remote deletions.
 8. Persist the new checkpoint.
 9. Record synchronization results.
+10. On a mailbox-specific failure, persist the mailbox error and continue with
+    the next mailbox. Report the aggregated failure after the pass.
 
 ### Synchronization techniques
 

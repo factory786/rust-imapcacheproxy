@@ -708,7 +708,13 @@ After a process crash or system reboot, the engine must recover from persisted s
 
 Operations must be idempotent wherever possible.
 
-**Decision references:** D015, D028.
+Synchronization is isolated per mailbox. A failure while discovering,
+selecting, or fetching one mailbox must be recorded for that mailbox and must
+not prevent later mailboxes from synchronizing. The account-level result must
+report any mailbox failures. Account-wide authentication, TLS, or network
+failures may stop the pass.
+
+**Decision references:** D015, D028, D072.
 
 ## 8. Client Operations and Offline Changes
 

@@ -23,6 +23,9 @@ notifications, and retrieve selected header fields. Local flag changes, copy,
 move, and expunge are applied immediately and queued for upstream replay. A
 runtime scheduler drives periodic upstream synchronization when credentials
 are available; without credentials the listener runs in cache-only mode.
+Mailbox synchronization is isolated per mailbox: a failure in one folder is
+recorded and the pass continues with later mailboxes, while authentication,
+TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
 `DELETE`, and `RENAME` operate on local-only mailboxes, and `COPY` or `MOVE`

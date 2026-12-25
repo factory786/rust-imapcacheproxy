@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, and runtime usability fixes G127 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, and runtime usability fixes G127–G129 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4437,7 +4437,13 @@ exposed.
 
 **Commit:** `3313d62`; merge commit `e372eb1`.
 
-## G128 — Fix large-UID mailbox listing and authentication prompt presentation ✅
+## G128 — Fix large-UID mailbox listing and authentication prompt presentation 🟡 Partial
+
+**Reopened (2026-12-15):** The large-UID parser and prompt changes are
+implemented, but the operator reported that Sent Items still showed no message
+list. Follow-up G129 found that a mailbox-specific synchronization failure
+aborted the rest of the account pass. G128 remains partial until the operator
+confirms that affected folders now list messages.
 
 **Decision links:** D071.
 
@@ -4469,6 +4475,43 @@ exposed.
   configured test targets passing.
 
 **Commit:** `3e841e4`; merge commit `b849e5b`.
+
+## G129 — Isolate mailbox synchronization failures ✅
+
+**Decision links:** D072.
+
+**Acceptance criteria:**
+- A mailbox that cannot be examined during discovery does not discard the
+  account's other discovered mailboxes.
+- A mailbox that fails during synchronization is marked failed, and later
+  mailboxes still synchronize.
+- Mailbox failures are logged and included in the account-level result.
+- Authentication, TLS, and network failures still stop the account pass.
+- Tests cover discovery after an `EXAMINE` failure and synchronization of later
+  mailboxes after an earlier mailbox fails.
+
+**Implementation evidence (2026-12-15):**
+- `src/upstream/client.rs` keeps a mailbox whose `EXAMINE` fails with a
+  non-account-wide error and continues listing the remaining mailboxes.
+- `src/upstream/sync.rs` persists the failed mailbox state, logs the error,
+  continues with later mailboxes, and returns an aggregated protocol error after
+  the pass.
+- `src/database/mailboxes.rs` preserves an existing mailbox's UIDVALIDITY,
+  UIDNEXT, and HIGHESTMODSEQ when discovery has no replacement value because
+  `EXAMINE` failed, so a temporary failure cannot erase the cached generation.
+- `src/upstream/test_server.rs` supports injecting `EXAMINE` failures for a
+  named mailbox and parses quoted mailbox names containing spaces.
+- Tests:
+  `upstream::client::tests::list_mailboxes_continues_after_one_examine_failure`,
+  `upstream::sync::tests::one_mailbox_failure_does_not_stop_later_mailboxes`,
+  and
+  `database::tests::missing_examine_state_preserves_existing_mailbox_generation`.
+- Validation: `cargo fmt --check`, `cargo check --all-targets`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 345 library tests, 26 IMAP integration tests, and all other
+  configured test targets passing.
+
+**Commit:** pending.
 
 # 16. Completion criteria
 

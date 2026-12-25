@@ -1629,20 +1629,39 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility and authentication prompt presentation | G128 | ✅ Complete | D071 |
+| 30 | Mailbox visibility, prompt presentation, and mailbox failure isolation | G128, G129 | 🟡 Partial (G128), G129 complete | D071, D072 |
 
-Milestones 10–25, 27, 28, and 30 are complete, but Milestone 24's encrypted vault
+Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
+G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
 26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
 Milestone 28 adds per-account dynamic authentication attention and the generic
-desktop notification layer. Milestone 30 fixes large-UID mailbox listing and
-the native authentication prompt presentation.
+desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
+the native authentication prompt presentation, and per-mailbox synchronization
+failure isolation.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G129 — Per-mailbox synchronization isolation
+
+- **Operator report:** After the G128 large-UID fix, Sent Items still showed no
+  messages. In the account tree, INBOX and the folders listed before it had
+  content, while later folders including Sent Items were empty.
+- **Cause:** A mailbox-specific failure aborted the entire account
+  synchronization pass. Discovery also returned an error for the whole account
+  when one mailbox returned `EXAMINE` failure, and the synchronization loop
+  returned immediately on the first mailbox error.
+- **Fix:** Keep non-account-wide `EXAMINE` failures at mailbox scope during
+  discovery. During synchronization, persist the failed mailbox state, log the
+  error, and continue with later mailboxes. Return an aggregated protocol error
+  after the pass. Authentication, TLS, and network failures still stop the
+  account pass.
+- **Compatibility:** No schema change. A later pass retries failed mailboxes
+  while already synchronized mailboxes remain available.
+
 ## 2026-12-15 — G128 — Mailbox visibility and authentication prompt presentation
 
 - **Operator report:** Sent Items and most non-INBOX mailboxes showed no message

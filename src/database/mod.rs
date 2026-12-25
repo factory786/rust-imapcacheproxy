@@ -433,6 +433,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_examine_state_preserves_existing_mailbox_generation() {
+        use crate::config::{AccountConfig, SecurityMode, UpstreamConfig};
+        use crate::mailbox::{AccountId, MailboxAttributes};
+        use crate::upstream::RemoteMailbox;
+
+        let dir = TestDir::new();
+        let database = open(&dir).await;
+        database.run_migrations().await.unwrap();
+        let stored = database
+            .sync_accounts(&[AccountConfig {
+                name: "work".to_string(),
+                upstream: UpstreamConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 1,
+                    security: SecurityMode::Plaintext,
+                    username: "alice".to_string(),
+                },
+                auth_reference: "test".to_string(),
+                allow_plaintext: true,
+                ..AccountConfig::default()
+            }])
+            .await
+            .unwrap();
+        let account = AccountId::new(stored[0].id as u64);
+        let mailbox = database
+            .upsert_mailbox(
+                account,
+                &RemoteMailbox {
+                    remote_name: "Sent Items".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: Some(7),
+                    uidnext: Some(42),
+                    highest_modseq: Some(99),
+                },
+            )
+            .await
+            .unwrap();
+
+        let after_failed_examine = database
+            .upsert_mailbox(
+                account,
+                &RemoteMailbox {
+                    remote_name: "Sent Items".to_string(),
+                    delimiter: Some("/".to_string()),
+                    attributes: MailboxAttributes::default(),
+                    uidvalidity: None,
+                    uidnext: None,
+                    highest_modseq: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_failed_examine.id, mailbox.id);
+        assert_eq!(after_failed_examine.uidvalidity, Some(7));
+        assert_eq!(after_failed_examine.uidnext, Some(42));
+        assert_eq!(after_failed_examine.highest_modseq, Some(99));
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rolled_back_transaction_leaves_no_rows() {
         use sea_orm::{ActiveModelTrait, Set, TransactionTrait};
 
