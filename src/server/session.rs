@@ -29,7 +29,7 @@ use super::response::{
     quote,
 };
 
-const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE UIDPLUS SPECIAL-USE";
+const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE UIDPLUS SPECIAL-USE NAMESPACE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
 
@@ -264,6 +264,7 @@ impl Session {
                         command.name.as_str(),
                         "LIST"
                             | "LSUB"
+                            | "NAMESPACE"
                             | "STATUS"
                             | "SELECT"
                             | "EXAMINE"
@@ -289,6 +290,7 @@ impl Session {
                 }
                 let result = match command.name.as_str() {
                     "LIST" | "LSUB" => self.list(&command, writer).await,
+                    "NAMESPACE" => self.namespace(&command, writer).await,
                     "SELECT" => self.select(&command, writer, false).await,
                     "EXAMINE" => self.select(&command, writer, true).await,
                     "STATUS" => self.status(&command, writer).await,
@@ -465,6 +467,27 @@ impl Session {
             .unwrap_or(&[])
     }
 
+    async fn namespace(&self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
+        let namespaces = self.backend.account_namespaces(self.accounts()).await?;
+        let personal = if namespaces.is_empty() {
+            "NIL".to_string()
+        } else {
+            format!(
+                "({})",
+                namespaces
+                    .iter()
+                    .map(|(prefix, delimiter)| {
+                        format!("({} {})", quote(prefix), quote(delimiter))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        };
+        write_line(writer, &format!("* NAMESPACE {personal} NIL NIL")).await?;
+        write_line(writer, &format!("{} OK NAMESPACE completed", command.tag)).await?;
+        Ok(())
+    }
+
     async fn list(&self, command: &ParsedCommand, writer: &mut ClientWriter) -> Result<()> {
         if command.args.len() < 2 {
             write_line(
@@ -474,13 +497,29 @@ impl Session {
             .await?;
             return Ok(());
         }
+        let mailboxes = self.backend.list_mailboxes(self.accounts()).await?;
         let reference = &command.args[0];
+        let reference = if !reference.is_empty()
+            && !reference.ends_with('/')
+            && !command.args[1].starts_with('/')
+            && mailboxes
+                .iter()
+                .any(|mailbox| mailbox.local_name.starts_with(&format!("{reference}/")))
+        {
+            format!("{reference}/")
+        } else {
+            reference.clone()
+        };
         let pattern = if reference.is_empty() {
             command.args[1].clone()
         } else {
             format!("{reference}{}", command.args[1])
         };
-        let mailboxes = self.backend.list_mailboxes(self.accounts()).await?;
+        let response_name = if command.name == "LSUB" {
+            "LSUB"
+        } else {
+            "LIST"
+        };
         let real_names = mailboxes
             .iter()
             .map(|mailbox| mailbox.local_name.as_str())
@@ -500,7 +539,7 @@ impl Session {
                 write_line(
                     writer,
                     &format!(
-                        "* LIST (\\Noselect \\HasChildren) {} {}",
+                        "* {response_name} (\\Noselect \\HasChildren) {} {}",
                         quote("/"),
                         quote(&name)
                     ),
@@ -519,7 +558,7 @@ impl Session {
                 write_line(
                     writer,
                     &format!(
-                        "* LIST {} {} {}",
+                        "* {response_name} {} {} {}",
                         attributes,
                         quote("/"),
                         quote(&mailbox.local_name)

@@ -502,6 +502,21 @@ impl MailboxService {
         Ok(())
     }
 
+    /// Return each accessible account's RFC 2342 personal namespace prefix.
+    pub async fn account_namespaces(
+        &self,
+        account_ids: &[AccountId],
+    ) -> Result<Vec<(String, String)>> {
+        let mut namespaces = Vec::new();
+        for account_id in account_ids {
+            let account = self.database.find_account(*account_id).await?;
+            namespaces.push((format!("{}/", account.name), "/".to_string()));
+        }
+        namespaces.sort();
+        namespaces.dedup();
+        Ok(namespaces)
+    }
+
     pub async fn list_mailboxes(&self, account_ids: &[AccountId]) -> Result<Vec<ScopedMailbox>> {
         let mut result = Vec::new();
         for account_id in account_ids {

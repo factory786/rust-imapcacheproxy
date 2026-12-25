@@ -169,40 +169,74 @@ pub async fn sync_configured_accounts_with_limiter(
                 }
             }
         };
-        let config = connection_config(account);
-        let mut source = match ImapUpstream::connect(
-            &config,
-            &account.username,
-            &account.auth,
-            credentials,
-            tls,
-        )
-        .await
+        let mut result = connect_and_sync(service, credentials, tls, account).await;
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(is_transient_network_error)
         {
-            Ok(source) => source,
-            Err(error) => {
-                return AccountSyncOutcome {
-                    account: account.id,
-                    result: Err(error),
-                }
-            }
-        };
-        let context = AccountSyncContext::new(service);
-        let access = QresyncAccess {
-            config: &config,
-            username: &account.username,
-            auth_reference: &account.auth,
-            credentials,
-            tls,
-        };
-        let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
-        let _ = source.logout().await;
+            log::warn!(
+                "account {} synchronization hit a transient upstream failure: {}; retrying with a fresh connection",
+                account.name,
+                result.as_ref().err().map(ToString::to_string).unwrap_or_default()
+            );
+            result = connect_and_sync(service, credentials, tls, account).await;
+        }
         AccountSyncOutcome {
             account: account.id,
             result,
         }
     });
     join_all(futures).await
+}
+
+async fn connect_and_sync(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+) -> Result<AccountSyncReport> {
+    let config = connection_config(account);
+    let mut source =
+        ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?;
+    let context = AccountSyncContext::new(service);
+    let access = QresyncAccess {
+        config: &config,
+        username: &account.username,
+        auth_reference: &account.auth,
+        credentials,
+        tls,
+    };
+    let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
+    let _ = source.logout().await;
+    result
+}
+
+fn operation_error(error: Error, operation: &str) -> Error {
+    match error {
+        Error::Network(message) => Error::Network(format!("{operation}: {message}")),
+        other => other,
+    }
+}
+
+fn is_transient_network_error(error: &Error) -> bool {
+    let Error::Network(message) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    [
+        "broken pipe",
+        "connection reset",
+        "connection lost",
+        "connection closed",
+        "closed the connection",
+        "unexpected eof",
+        "peer closed connection",
+        "close_notify",
+        "timed out",
+    ]
+    .iter()
+    .any(|fragment| message.contains(fragment))
 }
 
 fn connection_config(account: &Account) -> UpstreamConnectionConfig {
@@ -253,15 +287,24 @@ async fn sync_account_with_qresync(
     account: &Account,
     qresync: Option<&QresyncAccess<'_>>,
 ) -> Result<AccountSyncReport> {
-    let capabilities = source.capabilities().await?;
-    discover_and_persist_mailboxes(source, context.service, account.id).await?;
+    let capabilities = source
+        .capabilities()
+        .await
+        .map_err(|error| operation_error(error, "CAPABILITY"))?;
+    discover_and_persist_mailboxes(source, context.service, account.id)
+        .await
+        .map_err(|error| operation_error(error, "discover mailboxes"))?;
     let replay = crate::sync::replay_pending_operations(
         context.service,
         account.id,
         &mut crate::sync::operations::ImapOperationApplier(source),
     )
     .await?;
-    let mailboxes = context.service.list_account_mailboxes(account.id).await?;
+    let mailboxes = context
+        .service
+        .list_account_mailboxes(account.id)
+        .await
+        .map_err(|error| operation_error(error, "load local mailboxes"))?;
 
     let mut report = AccountSyncReport {
         account: account.id,
@@ -283,7 +326,12 @@ async fn sync_account_with_qresync(
             .service
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
-        match sync_mailbox(source, context, account.id, mailbox, capabilities, qresync).await {
+        let result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
+            .await
+            .map_err(|error| {
+                operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
+            });
+        match result {
             Ok(result) => {
                 context
                     .service
@@ -1610,6 +1658,54 @@ mod tests {
         assert!(work_outcome.result.is_ok(), "{:?}", work_outcome.result);
         assert!(personal_outcome.result.is_err());
         assert_eq!(database.list_mailboxes(work_id).await.unwrap().len(), 1);
+        database.close().await.unwrap();
+    }
+
+    #[test]
+    fn transient_network_failures_are_retryable_but_auth_failures_are_not() {
+        assert!(is_transient_network_error(&Error::Network(
+            "Broken pipe (os error 32)".to_string()
+        )));
+        assert!(is_transient_network_error(&Error::Network(
+            "upstream connection lost".to_string()
+        )));
+        assert!(!is_transient_network_error(&Error::Authentication(
+            "upstream rejected the credentials".to_string()
+        )));
+        assert!(!is_transient_network_error(&Error::Tls(
+            "certificate verification failed".to_string()
+        )));
+        assert!(!is_transient_network_error(&Error::Protocol(
+            "upstream rejected the command".to_string()
+        )));
+    }
+
+    #[tokio::test]
+    async fn transient_connection_close_is_retried_with_a_fresh_connection() {
+        let server = spawn_tls(TestServerOptions {
+            close_after_login_once: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), server.addr.port()).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+
+        let outcomes =
+            sync_configured_accounts(&service, &credentials, &tls, std::slice::from_ref(&work))
+                .await;
+
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].result.is_ok(), "{:?}", outcomes[0].result);
+        assert_eq!(
+            database.list_mailboxes(work.id).await.unwrap().len(),
+            1,
+            "the retry should complete discovery"
+        );
         database.close().await.unwrap();
     }
 

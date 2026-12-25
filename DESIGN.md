@@ -215,7 +215,7 @@ The front-facing adapter must:
   `\HasChildren` when they have descendants.
 - Reject attempts to access an account the authenticated client is not authorized to use.
 
-The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory. The local server advertises `NAMESPACE` and reports each accessible account as a personal namespace prefix `<account>/` with delimiter `/`. This gives clients that use RFC 2342 a direct way to discover the account tree before issuing `LIST`.
+The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory. The local server advertises `NAMESPACE` and reports each accessible account as a personal namespace prefix `<account>/` with delimiter `/`. This gives clients that use RFC 2342 a direct way to discover the account tree before issuing `LIST`. `LIST` and `LSUB` share hierarchy building, but their untagged response names remain `LIST` and `LSUB` respectively so clients that discover folders through `LSUB` parse the response.
 
 ---
 

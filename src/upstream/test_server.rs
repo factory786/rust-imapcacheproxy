@@ -6,7 +6,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -58,6 +58,7 @@ pub struct TestServerOptions {
     pub idle_events: Vec<String>,
     pub close_on_idle: bool,
     pub close_on_fetch: bool,
+    pub close_after_login_once: bool,
     pub unsolicited_fetch: bool,
     pub flags: String,
     pub internal_date: String,
@@ -87,6 +88,7 @@ impl Default for TestServerOptions {
             idle_events: Vec::new(),
             close_on_idle: false,
             close_on_fetch: false,
+            close_after_login_once: false,
             unsolicited_fetch: false,
             flags: "\\Seen".to_string(),
             internal_date: "15-Dec-2026 12:00:00 +0000".to_string(),
@@ -134,10 +136,12 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
     let body_fetches = Arc::new(AtomicUsize::new(0));
+    let closed_after_login = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = {
         let body_fetches = Arc::clone(&body_fetches);
+        let closed_after_login = Arc::clone(&closed_after_login);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -146,19 +150,36 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
                 let acceptor = acceptor.clone();
                 let options = options.clone();
                 let body_fetches = Arc::clone(&body_fetches);
+                let closed_after_login = Arc::clone(&closed_after_login);
                 tokio::spawn(async move {
                     if implicit_tls {
                         if let Ok(mut stream) = acceptor.accept(stream).await {
-                            let _ = serve_connection(&mut stream, &options, &body_fetches).await;
+                            let _ = serve_connection(
+                                &mut stream,
+                                &options,
+                                &body_fetches,
+                                &closed_after_login,
+                            )
+                            .await;
                         }
                     } else {
                         let mut stream = stream;
-                        if let Ok(ConnectionAction::StartTls) =
-                            serve_connection(&mut stream, &options, &body_fetches).await
+                        if let Ok(ConnectionAction::StartTls) = serve_connection(
+                            &mut stream,
+                            &options,
+                            &body_fetches,
+                            &closed_after_login,
+                        )
+                        .await
                         {
                             if let Ok(mut stream) = acceptor.accept(stream).await {
-                                let _ =
-                                    serve_connection(&mut stream, &options, &body_fetches).await;
+                                let _ = serve_connection(
+                                    &mut stream,
+                                    &options,
+                                    &body_fetches,
+                                    &closed_after_login,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -185,6 +206,7 @@ async fn serve_connection<S>(
     stream: &mut S,
     options: &TestServerOptions,
     body_fetches: &Arc<AtomicUsize>,
+    closed_after_login: &AtomicBool,
 ) -> io::Result<ConnectionAction>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -221,6 +243,11 @@ where
         } else if upper.starts_with("LOGIN ") {
             if login_matches(command, options) {
                 authenticated = true;
+                if options.close_after_login_once
+                    && !closed_after_login.swap(true, Ordering::SeqCst)
+                {
+                    return Ok(ConnectionAction::Continue);
+                }
                 write_line(stream, &format!("{tag} OK LOGIN completed")).await?;
             } else {
                 write_line(

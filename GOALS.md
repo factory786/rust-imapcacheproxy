@@ -4389,7 +4389,7 @@ exposed.
 ---
 
 
-## G127 — Fix proactive authentication startup, notifications, sync recovery, and client namespace discovery 🟡 Partial
+## G127 — Fix proactive authentication startup, notifications, sync recovery, and client namespace discovery ✅
 
 **Decision links:** D007, D024, D068, D070.
 
@@ -4417,11 +4417,25 @@ exposed.
   server startup.
 - `src/main.rs` applies missing-credential attention after the control socket
   and listener are ready and emits the startup notice.
-- `src/server/session.rs` implements `NAMESPACE` and advertises `NAMESPACE`.
+- `src/server/session.rs` implements `NAMESPACE`, advertises it, and emits
+  `* LSUB` responses for `LSUB` while sharing account hierarchy synthesis.
 - `src/upstream/sync.rs` retries transient network failures once with a fresh
-  upstream connection.
+  upstream connection and adds operation context to network errors.
+- `src/upstream/test_server.rs` can close a connection once after login to test
+  retry behavior.
+- Tests: `auth_attention::tests::missing_credential_uses_the_account_policy`,
+  `auth_attention::tests::startup_notice_is_generic_and_independent_of_account_policy`,
+  `upstream::sync::tests::transient_network_failures_are_retryable_but_auth_failures_are_not`,
+  `upstream::sync::tests::transient_connection_close_is_retried_with_a_fresh_connection`,
+  `tests/imap_integration.rs::namespace_and_hierarchical_list_expose_account_tree`,
+  and `tests/control_plane.rs::startup_reports_auth_command_without_prompting`.
+- Validation: `cargo fmt --check`, `cargo check`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 341 library tests, 3 control-plane tests, 1 GUI test, 4 codec
+  tests, 25 IMAP integration tests, 3 RPC adapter tests, and 3 sync adapter
+  tests; the real-client test remains ignored by design.
 
-**Status:** Implementation in progress.
+**Commit:** `3313d62`; merge commit recorded after merging `fix/G127-runtime-auth-and-claws`.
 
 # 16. Completion criteria
 

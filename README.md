@@ -29,7 +29,9 @@ mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
 into a local-only mailbox stays local. `LIST` exposes a non-selectable
 `<account>` hierarchy root followed by account-scoped mailboxes such as
 `<account>/INBOX`, so clients can discover each account as a folder tree.
-The local hierarchy delimiter is always `/`; upstream delimiters such as `.`
+`NAMESPACE` reports each account's `<account>/` personal prefix, and `LSUB`
+uses `* LSUB` responses so clients that discover folders through subscriptions
+see the same account tree. The local hierarchy delimiter is always `/`; upstream delimiters such as `.`
 are translated to local `/`, and literal `/` or `%` in upstream names is
 percent-encoded as `%2F` or `%25` when needed. Translated names are canonical:
 a remote `dir1.subdir2` with delimiter `.` and the local path
@@ -203,9 +205,11 @@ fallback. Runtime credentials disappear when the server exits.
 
 ### Dynamic authentication attention
 
-Startup never opens a credential window. It prints the `auth start` command and
-keeps serving cached data. After the server is running, an upstream
-authentication rejection triggers the account's prompt policy:
+Startup never prompts on the terminal. After the control socket and local IMAP
+listener are ready, missing credentials and later upstream authentication
+rejections trigger the account's prompt policy. The server prints the
+`auth start` command and keeps serving cached data. A successful start also
+sends a best-effort desktop notification with the local listener address:
 
 ```sh
 cargo run -- account add work \
@@ -236,7 +240,9 @@ never contain credentials.
 The server emits at most one notification or prompt per account during a
 ten-minute window. An authentication failure also pauses that account's
 synchronization schedule until a credential is supplied with `auth start` or
-the GUI. A manual native prompt can be opened at any time:
+the GUI. A transient upstream close such as `Broken pipe` is retried once with
+a fresh connection; authentication and TLS failures are not retried. A manual
+native prompt can be opened at any time:
 
 ```sh
 cargo run -- auth prompt work

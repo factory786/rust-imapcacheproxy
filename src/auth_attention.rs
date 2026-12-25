@@ -54,6 +54,25 @@ impl AuthAttention {
 
     /// React to an upstream authentication failure without blocking synchronization work.
     pub async fn authentication_failed(&self, account: &str) {
+        self.account_attention(
+            account,
+            "Upstream authentication was rejected",
+            format!("auth:{account}:failed"),
+        )
+        .await;
+    }
+
+    /// Ask for a credential at startup when an account has none yet.
+    pub async fn authentication_required(&self, account: &str) {
+        self.account_attention(
+            account,
+            "Upstream authentication is required",
+            format!("auth:{account}:required"),
+        )
+        .await;
+    }
+
+    async fn account_attention(&self, account: &str, reason: &str, dedup_key: String) {
         let config = match self.database.account_config_by_name(account).await {
             Ok(config) => config,
             Err(error) => {
@@ -68,18 +87,17 @@ impl AuthAttention {
             .unwrap_or(AuthMethod::Password);
         let hint = auth_start_hint(account, method);
         let title = format!("Account {account} needs sign-in");
-        let body = format!("Upstream authentication was rejected. Run: {hint}");
+        let body = format!("{reason}. Run: {hint}");
+        log::info!("authentication required for {account}: {hint}");
 
         match config.auth_prompt {
-            AuthPromptMode::Silent => {
-                log::warn!("authentication required for {account}: {hint}");
-            }
+            AuthPromptMode::Silent => {}
             AuthPromptMode::Notify => {
-                self.notify(account, &title, &body);
+                self.notify(NoticeSeverity::Warning, dedup_key, title, body);
             }
             AuthPromptMode::Ask => {
                 if !display_available() {
-                    self.notify(account, &title, &body);
+                    self.notify(NoticeSeverity::Warning, dedup_key, title, body);
                     return;
                 }
                 if !self.claim_attention(account) {
@@ -87,20 +105,31 @@ impl AuthAttention {
                 }
                 if let Err(error) = self.spawn_prompt(account) {
                     log::warn!("could not open authentication prompt for {account}: {error}");
-                    self.notify(account, &title, &body);
+                    self.notify(NoticeSeverity::Warning, dedup_key, title, body);
                 }
             }
         }
     }
 
-    fn notify(&self, account: &str, title: &str, body: &str) {
-        let notice = Notice::new(NoticeSeverity::Warning, title, body)
-            .with_dedup_key(format!("auth:{account}:failed"));
+    /// Emit the best-effort general notification shown after a successful start.
+    pub fn startup_notice(&self, local_addr: &str) {
+        self.notify(
+            NoticeSeverity::Info,
+            "server:started".to_string(),
+            "imapcacheproxy is running".to_string(),
+            format!("Local IMAP listener: {local_addr}"),
+        );
+    }
+
+    fn notify(&self, severity: NoticeSeverity, dedup_key: String, title: String, body: String) {
+        let notice = Notice::new(severity, title.clone(), body.clone()).with_dedup_key(dedup_key);
         let notifications = Arc::clone(&self.notifications);
         if let Err(error) = std::thread::Builder::new()
             .name("auth-notification".to_string())
             .spawn(move || {
-                notifications.notify(&notice);
+                if notifications.notify(&notice) {
+                    log::info!("desktop notification: {}", notice.title);
+                }
             })
         {
             log::warn!("could not schedule desktop notification: {error}; {title}: {body}");
@@ -206,8 +235,9 @@ mod tests {
         let _ = display_available();
     }
 
-    #[tokio::test]
-    async fn notify_policy_sends_a_generic_notice() {
+    async fn attention_with_sink(
+        policy: AuthPromptMode,
+    ) -> (AuthAttention, Arc<AtomicUsize>, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "imapcacheproxy-attention-{}-{}.db",
             std::process::id(),
@@ -232,7 +262,7 @@ mod tests {
             auth_reference: "work-credentials".to_string(),
             ..AccountConfig::default()
         };
-        account.auth_prompt = AuthPromptMode::Notify;
+        account.auth_prompt = policy;
         database.sync_accounts(&[account]).await.unwrap();
 
         let count = Arc::new(AtomicUsize::new(0));
@@ -240,19 +270,50 @@ mod tests {
             Arc::new(CountingSink(Arc::clone(&count))),
             Duration::from_secs(0),
         ));
-        let attention = AuthAttention {
-            database: Arc::new(database),
-            config: Config::default(),
-            notifications,
-            last_attention: Mutex::new(HashMap::new()),
-        };
-        attention.authentication_failed("work").await;
+        (
+            AuthAttention {
+                database: Arc::new(database),
+                config: Config::default(),
+                notifications,
+                last_attention: Mutex::new(HashMap::new()),
+            },
+            count,
+            path,
+        )
+    }
+
+    async fn wait_for_notice(count: &AtomicUsize) {
         for _ in 0..50 {
             if count.load(Ordering::SeqCst) > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn notify_policy_sends_a_generic_notice() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Notify).await;
+        attention.authentication_failed("work").await;
+        wait_for_notice(&count).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn missing_credential_uses_the_account_policy() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Notify).await;
+        attention.authentication_required("work").await;
+        wait_for_notice(&count).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn startup_notice_is_generic_and_independent_of_account_policy() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Silent).await;
+        attention.startup_notice("127.0.0.1:1143");
+        wait_for_notice(&count).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(path);
     }
