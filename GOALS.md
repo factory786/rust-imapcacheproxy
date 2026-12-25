@@ -4511,7 +4511,7 @@ confirms that affected folders now list messages.
   passed with 345 library tests, 26 IMAP integration tests, and all other
   configured test targets passing.
 
-**Commit:** pending.
+**Commit:** `1350377`; merge commit `adcaeed`.
 
 # 16. Completion criteria
 
