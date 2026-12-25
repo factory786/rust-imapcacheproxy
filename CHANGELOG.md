@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `server run` no longer prompts for upstream credentials. It prints the
+  applicable `auth start` command for each active or pending account that has no
+  runtime credential or environment fallback, then continues serving cached
+  data.
+
 - Upstream authentication now behaves like a standard IMAP client. Secrets are
   held only in server memory and are supplied by an interactive `server run`
   prompt, `auth start --secret-prompt`, a protected file/descriptor, the GUI, or
@@ -47,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a compatibility alias for `IMAPCACHEPROXY_LOCAL_USER`.
 
 - Runtime credential store and prompt provider with control-socket
-  `SetCredential`/`ClearCredential`, startup prompting, and pending-state reset
-  on process restart (G124; D066).
+  `SetCredential`/`ClearCredential` and pending-state reset on process restart
+  (G124; D066).
 
 - Encrypted credential vault with Argon2id key derivation, per-account
   XChaCha20-Poly1305 data keys, locked/unlocked server states, protected

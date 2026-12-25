@@ -53,6 +53,66 @@ fn wait_for_socket(path: &std::path::Path, child: &mut Child) {
 }
 
 #[test]
+fn startup_reports_auth_command_without_prompting() {
+    let dir = TestDir::new("startup-auth");
+    let database = dir.0.join("metadata.db");
+    let storage = dir.0.join("messages");
+    let socket = dir.0.join("control.sock");
+    let database_arg = database.to_string_lossy().to_string();
+    let storage_arg = storage.to_string_lossy().to_string();
+    let socket_arg = socket.to_string_lossy().to_string();
+
+    let added = run(&[
+        "account",
+        "add",
+        "office",
+        "--host",
+        "imap.example.com",
+        "--username",
+        "alice@example.com",
+        "--auth",
+        "later",
+        "--database-path",
+        &database_arg,
+        "--storage-path",
+        &storage_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    assert!(added.status.success(), "{added:?}");
+
+    let mut child = Command::new(binary())
+        .args([
+            "server",
+            "run",
+            "--database-path",
+            &database_arg,
+            "--storage-path",
+            &storage_arg,
+            "--local-addr",
+            "127.0.0.1:0",
+            "--control-socket",
+            &socket_arg,
+        ])
+        .env("IMAPCACHEPROXY_LOCAL_USER", "local")
+        .env("IMAPCACHEPROXY_LOCAL_PASSWORD", "secret")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket, &mut child);
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("authentication required for:"), "{stdout}");
+    assert!(
+        stdout.contains("office: imapcacheproxy auth start office --secret-prompt"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Upstream password for"), "{stdout}");
+}
+
+#[test]
 fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     let dir = TestDir::new("runtime");
     let database = dir.0.join("metadata.db");

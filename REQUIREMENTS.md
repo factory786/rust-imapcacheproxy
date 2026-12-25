@@ -972,9 +972,11 @@ Requirements:
 3. Secrets live only in the server process memory and are discarded when the
    process exits. There is no encrypted credential store and no vault
    passphrase.
-4. When `server run` has a terminal, it prompts for each active account that has
-   no runtime credential or environment fallback. A missing or failed prompt
-   must not prevent the server from starting or serving cached data.
+4. `server run` must not prompt for upstream credentials during startup. For
+   each active or pending account without a runtime credential or environment
+   fallback, it must print the command needed to supply authentication, such as
+   `imapcacheproxy auth start <account> --secret-prompt`, and must continue
+   serving cached data.
 5. A running server accepts authentication for an account through `auth start`
    and the GUI. Supplying a credential marks that account authenticated and
    activates it. `auth revoke` removes the in-memory credential without deleting

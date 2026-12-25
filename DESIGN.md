@@ -1527,13 +1527,14 @@ account or host; filesystem and runtime isolation remain the outer boundary.
 ## 10.4 Runtime Upstream Authentication
 
 Upstream credentials are supplied like a standard IMAP client: the operator
-enters a username and password (or another supported secret) when the server
-starts or while it runs. Secrets live only in process memory.
+enters a username and password (or another supported secret) while the server
+runs. Secrets live only in process memory.
 
 ```text
 server run
   -> account definitions from SQLite (non-secret)
-  -> prompt for missing active-account credentials
+  -> activate accounts with environment credentials
+  -> print auth commands for accounts still missing credentials
   -> in-memory CredentialStore
   -> upstream connection authenticates
 ```
@@ -1544,10 +1545,9 @@ account namespace.
 
 Secret sources:
 
-- Interactive terminal prompt. `server run` prompts when stdin is a terminal
-  and the account has no in-memory or environment credential.
 - `auth start <account> --secret-prompt`, `--secret-file`, or `--secret-fd`
-  against a running server's control socket.
+  against a running server's control socket. `server run` prints the applicable
+  command at startup but does not prompt.
 - The GUI, which sends the secret to the loopback listener and passes it to the
   CLI subprocess through an inherited file descriptor on Unix.
 - `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` as a non-interactive
