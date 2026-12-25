@@ -85,6 +85,72 @@ async fn uid_fetch_open_range_lists_messages_with_large_uids() {
 }
 
 #[tokio::test]
+async fn claws_envelope_fetch_lists_a_non_inbox_mailbox() {
+    let fixture = Fixture::new().await;
+    let sent = fixture.add_mailbox("Sent Items").await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Sent Items".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: MailboxAttributes {
+                    special_use: Some(SpecialUse::Sent),
+                    ..MailboxAttributes::default()
+                },
+                uidvalidity: Some(41),
+                uidnext: Some(42),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    let sent = fixture.database.find_mailbox(sent.id).await.unwrap();
+    fixture
+        .add_message(
+            &sent,
+            7,
+            "sent message",
+            b"Date: Mon, 15 Dec 2026 12:00:00 +0000\r\nFrom: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: sent message\r\nMessage-ID: <sent@example.com>\r\nReferences: <parent@example.com>\r\nIn-Reply-To: <parent@example.com>\r\n\r\nSent body\r\n",
+            Flags {
+                seen: true,
+                ..Flags::default()
+            },
+        )
+        .await;
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("C1", "C1 LOGIN alice secret").await;
+    assert!(login.contains("C1 OK"), "{login}");
+    let select = client.command("C2", "C2 SELECT \"work/Sent Items\"").await;
+    assert!(select.contains("* 1 EXISTS"), "{select}");
+
+    let fetch = client
+        .command(
+            "C3",
+            "C3 UID FETCH 1:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (Date From To Cc Subject Message-ID References In-Reply-To)])",
+        )
+        .await;
+    assert!(fetch.contains("UID 7"), "{fetch}");
+    assert!(fetch.contains("RFC822.SIZE"), "{fetch}");
+    assert!(
+        fetch.contains(
+            "BODY[HEADER.FIELDS (Date From To Cc Subject Message-ID References In-Reply-To)] {"
+        ),
+        "{fetch}"
+    );
+    assert!(fetch.contains("Subject: sent message"), "{fetch}");
+    assert!(
+        fetch.contains("References: <parent@example.com>"),
+        "{fetch}"
+    );
+    assert!(fetch.contains("C3 OK"), "{fetch}");
+}
+
+#[tokio::test]
 async fn namespace_and_hierarchical_list_expose_account_tree() {
     let fixture = Fixture::new().await;
     fixture

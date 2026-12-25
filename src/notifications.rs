@@ -83,10 +83,13 @@ impl NotificationService {
     }
 
     /// Deliver a notice unless its deduplication key is in cooldown.
+    ///
+    /// A failed delivery does not start the cooldown, so a later startup or
+    /// authentication event can retry once the notification service exists.
     pub fn notify(&self, notice: &Notice) -> bool {
         if let Some(key) = &notice.dedup_key {
             let now = Instant::now();
-            let mut last_sent = self
+            let last_sent = self
                 .last_sent
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -96,10 +99,17 @@ impl NotificationService {
             {
                 return false;
             }
-            last_sent.insert(key.clone(), now);
         }
         match self.sink.send(notice) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(key) = &notice.dedup_key {
+                    self.last_sent
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(key.clone(), Instant::now());
+                }
+                true
+            }
             Err(error) => {
                 log::warn!(
                     "desktop notification failed: {error}; {}: {}",
@@ -148,6 +158,36 @@ mod tests {
         assert!(service.notify(&notice));
         assert!(!service.notify(&notice));
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    struct FlakySink {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl NoticeSink for FlakySink {
+        fn send(&self, _notice: &Notice) -> Result<(), String> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("notification service was not running".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn failed_delivery_does_not_start_cooldown() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = NotificationService::with_sink(
+            Arc::new(FlakySink {
+                calls: Arc::clone(&calls),
+            }),
+            Duration::from_secs(60),
+        );
+        let notice = Notice::new(NoticeSeverity::Info, "title", "body").with_dedup_key("startup");
+
+        assert!(!service.notify(&notice));
+        assert!(service.notify(&notice));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

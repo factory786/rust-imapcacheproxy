@@ -9,6 +9,19 @@ use crate::storage::COMPLETE_CONTENT_STATE;
 use super::entities::{message, pending_operation};
 use super::{db_error, Database};
 
+/// Health and workload counters for one mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxHealth {
+    pub id: u64,
+    pub name: String,
+    pub status: crate::mailbox::SyncStatus,
+    pub uidvalidity: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub known_messages: usize,
+    pub cached_messages: usize,
+    pub last_error: Option<String>,
+}
+
 /// Health and workload counters for one account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountHealth {
@@ -25,6 +38,8 @@ pub struct AccountHealth {
     pub pending_operations: usize,
     /// Complete-content bytes per mailbox name.
     pub mailbox_usage: Vec<(String, u64)>,
+    /// Per-mailbox synchronization and message state.
+    pub mailbox_details: Vec<MailboxHealth>,
 }
 
 /// Aggregate counters across all accounts.
@@ -63,6 +78,7 @@ impl Database {
             let mut known_messages = 0;
             let mut cached_messages = 0;
             let mut mailbox_usage = Vec::with_capacity(mailboxes.len());
+            let mut mailbox_details = Vec::with_capacity(mailboxes.len());
             for mailbox in &mailboxes {
                 let checkpoint = self.load_mailbox_checkpoint(mailbox.id).await?;
                 last_successful_sync =
@@ -70,22 +86,24 @@ impl Database {
                 last_attempted_sync =
                     max_option(last_attempted_sync, checkpoint.last_attempted_sync);
                 if checkpoint.last_error.is_some() {
-                    last_error = checkpoint.last_error;
+                    last_error = checkpoint.last_error.clone();
                 }
                 let mailbox_id = i64::try_from(mailbox.id.get()).map_err(|_| {
                     Error::InvalidData(format!("mailbox id {} does not fit", mailbox.id.get()))
                 })?;
-                known_messages += message::Entity::find()
+                let mailbox_known_messages = message::Entity::find()
                     .filter(message::Column::MailboxId.eq(mailbox_id))
                     .count(self.connection())
                     .await
                     .map_err(db_error)? as usize;
-                cached_messages += message::Entity::find()
+                let mailbox_cached_messages = message::Entity::find()
                     .filter(message::Column::MailboxId.eq(mailbox_id))
                     .filter(message::Column::ContentState.eq(COMPLETE_CONTENT_STATE))
                     .count(self.connection())
                     .await
                     .map_err(db_error)? as usize;
+                known_messages += mailbox_known_messages;
+                cached_messages += mailbox_cached_messages;
                 let usage = message::Entity::find()
                     .filter(message::Column::MailboxId.eq(mailbox_id))
                     .filter(message::Column::ContentState.eq(COMPLETE_CONTENT_STATE))
@@ -96,6 +114,16 @@ impl Database {
                     .map(|message| message.size.max(0) as u64)
                     .sum();
                 mailbox_usage.push((mailbox.remote_name.clone(), usage));
+                mailbox_details.push(MailboxHealth {
+                    id: mailbox.id.get(),
+                    name: mailbox.remote_name.clone(),
+                    status: mailbox.sync_state.status,
+                    uidvalidity: mailbox.uidvalidity,
+                    uidnext: mailbox.uidnext,
+                    known_messages: mailbox_known_messages,
+                    cached_messages: mailbox_cached_messages,
+                    last_error: checkpoint.last_error.clone(),
+                });
             }
             let pending_downloads = pending_operation::Entity::find()
                 .filter(pending_operation::Column::AccountId.eq(account_id))
@@ -129,6 +157,7 @@ impl Database {
                 pending_downloads,
                 pending_operations,
                 mailbox_usage,
+                mailbox_details,
             };
             totals.accounts += 1;
             totals.mailboxes += entry.mailboxes;
@@ -280,6 +309,12 @@ mod tests {
         assert_eq!(report.totals.pending_operations, 1);
         assert_eq!(report.accounts[0].name, "personal");
         assert_eq!(report.accounts[1].name, "work");
+        let work_report = &report.accounts[1];
+        assert_eq!(work_report.mailbox_details.len(), 1);
+        assert_eq!(work_report.mailbox_details[0].name, "INBOX");
+        assert_eq!(work_report.mailbox_details[0].known_messages, 2);
+        assert_eq!(work_report.mailbox_details[0].cached_messages, 0);
+        assert_eq!(work_report.mailbox_details[0].uidvalidity, Some(1));
         database.close().await.unwrap();
     }
 

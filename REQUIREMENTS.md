@@ -1084,8 +1084,12 @@ At minimum, expose:
 - Per-account last successful synchronization time.
 - Per-account last synchronization error.
 - Per-account discovered mailbox, known message, cached message, metadata-only, and pending-operation counts.
+- Per-mailbox synchronization status, UIDVALIDITY, UIDNEXT, known and cached
+  message counts, and last synchronization error.
 - Local storage usage.
 - Synchronization progress per account.
+- A notification-delivery check that reports whether the current session bus
+  accepts a desktop notification.
 
 Logs should distinguish between protocol errors, storage errors, synchronization errors, and upstream connectivity errors.
 

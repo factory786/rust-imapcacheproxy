@@ -584,6 +584,8 @@ pub enum ServerCommand {
     Health(HealthArgs),
     /// Validate configuration without opening listeners.
     CheckConfig(HealthArgs),
+    /// Send one desktop notification and report whether the backend accepted it.
+    NotifyTest(HealthArgs),
 }
 
 #[derive(Subcommand, Debug)]

@@ -240,7 +240,16 @@ The policies are:
 Desktop notifications use the freedesktop D-Bus notification service through
 `notify-rust`. They are best effort: if no session bus or notification daemon is
 available, the server logs the same message and the exact command. Notifications
-never contain credentials.
+never contain credentials. Check delivery from the same environment as the
+server with:
+
+```sh
+cargo run -- server notify-test
+```
+
+`sync status` also prints each mailbox's synchronization status, UID state,
+known and cached message counts, and last error. Use `sync status --json` for
+machine-readable output when a client shows an empty folder.
 
 The server emits at most one notification or prompt per account during a
 ten-minute window. An authentication failure also pauses that account's
