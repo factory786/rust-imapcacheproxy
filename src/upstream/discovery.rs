@@ -1,9 +1,9 @@
 //! Mailbox discovery and persistence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Result;
-use crate::mailbox::AccountId;
+use crate::mailbox::{local_mailbox_name, AccountId};
 use crate::service::MailboxService;
 
 use super::ImapUpstream;
@@ -18,6 +18,17 @@ pub struct DiscoveryReport {
     /// deleted, so cached messages remain available until an explicit policy
     /// decision removes them.
     pub removed: Vec<String>,
+    /// Upstream mailboxes skipped because their canonical local path is
+    /// already claimed by another mailbox.
+    pub conflicts: Vec<DiscoveryConflict>,
+}
+
+/// An upstream mailbox that could not be exposed without colliding locally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryConflict {
+    pub remote_name: String,
+    pub local_name: String,
+    pub existing_remote_name: String,
 }
 
 /// Discover upstream mailboxes and persist their hierarchy and UID state.
@@ -27,6 +38,7 @@ pub async fn discover_and_persist_mailboxes(
     account_id: AccountId,
 ) -> Result<DiscoveryReport> {
     let remote = source.list_mailboxes().await?;
+    let account = service.find_account(account_id).await?;
     let renaming = service.pending_rename_sources(account_id).await?;
     let existing = service.list_account_mailboxes(account_id).await?;
     let existing_names: BTreeSet<String> = existing
@@ -37,17 +49,50 @@ pub async fn discover_and_persist_mailboxes(
         .iter()
         .map(|mailbox| mailbox.remote_name.clone())
         .collect();
+    let mut claimed_names = BTreeMap::new();
+    for mailbox in &existing {
+        let local_name = local_mailbox_name(
+            &account.name,
+            &mailbox.remote_name,
+            mailbox.delimiter.as_deref(),
+        )?;
+        claimed_names.insert(local_name, mailbox.remote_name.clone());
+    }
 
     let mut discovered = 0;
     let mut updated = 0;
+    let mut conflicts = Vec::new();
     for mailbox in &remote {
         if renaming.contains(&mailbox.remote_name) {
             continue;
+        }
+        let local_name = local_mailbox_name(
+            &account.name,
+            &mailbox.remote_name,
+            mailbox.delimiter.as_deref(),
+        )?;
+        if let Some(existing_remote_name) = claimed_names.get(&local_name) {
+            if existing_remote_name != &mailbox.remote_name {
+                log::warn!(
+                    "skipping upstream mailbox {} for {}: local path {} is already used by {}",
+                    mailbox.remote_name,
+                    account.name,
+                    local_name,
+                    existing_remote_name
+                );
+                conflicts.push(DiscoveryConflict {
+                    remote_name: mailbox.remote_name.clone(),
+                    local_name,
+                    existing_remote_name: existing_remote_name.clone(),
+                });
+                continue;
+            }
         }
         if existing_names.contains(&mailbox.remote_name) {
             updated += 1;
         } else {
             discovered += 1;
+            claimed_names.insert(local_name, mailbox.remote_name.clone());
         }
         service.upsert_mailbox(account_id, mailbox).await?;
     }
@@ -57,6 +102,7 @@ pub async fn discover_and_persist_mailboxes(
         discovered,
         updated,
         removed: existing_names.difference(&remote_names).cloned().collect(),
+        conflicts,
     })
 }
 
@@ -195,6 +241,50 @@ mod tests {
 
         let archive = stored.iter().find(|m| m.remote_name == "Archive").unwrap();
         assert!(archive.attributes.has_children);
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn skips_and_reports_upstream_mailbox_with_conflicting_local_path() {
+        let server = spawn_tls(TestServerOptions {
+            delimiter: ".".to_string(),
+            mailboxes: vec![
+                TestMailbox::new("INBOX", "\\HasNoChildren", 11, 20, None),
+                TestMailbox::new("INBOX.Sub", "\\HasNoChildren", 12, 30, None),
+            ],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let mut source = connect(&server).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = service(&database, &dir);
+        let account = account(&database).await;
+        database
+            .create_local_mailbox(account, "INBOX/Sub")
+            .await
+            .unwrap();
+
+        let report = discover_and_persist_mailboxes(&mut source, &service, account)
+            .await
+            .unwrap();
+        assert_eq!(report.discovered, 1);
+        assert_eq!(report.updated, 0);
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.conflicts[0].remote_name, "INBOX.Sub");
+        assert_eq!(report.conflicts[0].local_name, "work/INBOX/Sub");
+        assert_eq!(report.conflicts[0].existing_remote_name, "INBOX/Sub");
+
+        let stored = database.list_mailboxes(account).await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored
+            .iter()
+            .any(|mailbox| mailbox.remote_name == "INBOX/Sub" && mailbox.local_only));
+        assert!(!stored
+            .iter()
+            .any(|mailbox| mailbox.remote_name == "INBOX.Sub"));
+        assert!(stored.iter().any(|mailbox| mailbox.remote_name == "INBOX"));
 
         database.close().await.unwrap();
     }

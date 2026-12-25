@@ -2284,6 +2284,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
             .context("local IMAP authentication configuration")?,
     );
+    report_missing_credentials(&database, &account_configs, &credential_store).await;
     let _control_task = if mode == RunMode::Full {
         let control_runtime = Arc::new(ControlRuntime::new(
             imapcacheproxy::control::ControlRuntimeConfig {
@@ -2338,7 +2339,6 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
-    report_missing_credentials(&database, &account_configs, &credential_store).await;
     let internal_wait = async {
         match internal_sync_server {
             Some(server) => server.wait().await.map_err(anyhow::Error::from),

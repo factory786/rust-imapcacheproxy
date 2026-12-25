@@ -26,8 +26,21 @@ are available; without credentials the listener runs in cache-only mode.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
 `DELETE`, and `RENAME` operate on local-only mailboxes, and `COPY` or `MOVE`
-into a local-only mailbox stays local. `SPECIAL-USE` marks recognized Sent,
-Drafts, Trash, and Junk mailboxes in LIST responses. Header sections are served
+into a local-only mailbox stays local. `LIST` exposes a non-selectable
+`<account>` hierarchy root followed by account-scoped mailboxes such as
+`<account>/INBOX`, so clients can discover each account as a folder tree.
+The local hierarchy delimiter is always `/`; upstream delimiters such as `.`
+are translated to local `/`, and literal `/` or `%` in upstream names is
+percent-encoded as `%2F` or `%25` when needed. Translated names are canonical:
+a remote `dir1.subdir2` with delimiter `.` and the local path
+`dir1/subdir2` denote the same client-visible mailbox, so only one mailbox may
+occupy that local path. During upstream discovery, a mailbox whose canonical
+local path is already claimed is skipped and reported as a conflict; the
+existing mailbox and cached content are preserved. Missing intermediate
+hierarchy nodes are synthesized as `\Noselect \HasChildren` entries.
+`SPECIAL-USE` marks Sent, Drafts, Trash, and Junk mailboxes in LIST responses,
+preferring upstream RFC 6154 attributes and falling back to common localized
+folder names such as Exchange's `Sent Items` or `Gesendete Elemente`. Header sections are served
 from cached metadata, and are synthesized from the stored envelope when raw
 headers are unavailable. APPEND to an upstream mailbox and deletion or renaming
 of an upstream mailbox remain unsupported and must be performed upstream.

@@ -19,7 +19,7 @@ use tokio_rustls::client::TlsStream;
 use crate::error::{Error, Result};
 use crate::mailbox::{
     AuthReference, Envelope, FlagUpdateMode, Flags, MailboxAttributes, MessageSection, MimePart,
-    MimeStructure,
+    MimeStructure, SpecialUse,
 };
 use crate::upstream::{
     RemoteFlagUpdate, RemoteMailbox, RemoteMessageContent, RemoteMessageMetadata,
@@ -155,6 +155,13 @@ impl ImapUpstream {
                     {
                         attributes.has_no_children = true;
                     }
+                    NameAttribute::All => attributes.special_use = Some(SpecialUse::All),
+                    NameAttribute::Archive => attributes.special_use = Some(SpecialUse::Archive),
+                    NameAttribute::Drafts => attributes.special_use = Some(SpecialUse::Drafts),
+                    NameAttribute::Flagged => attributes.special_use = Some(SpecialUse::Flagged),
+                    NameAttribute::Junk => attributes.special_use = Some(SpecialUse::Junk),
+                    NameAttribute::Sent => attributes.special_use = Some(SpecialUse::Sent),
+                    NameAttribute::Trash => attributes.special_use = Some(SpecialUse::Trash),
                     _ => {}
                 }
             }
@@ -895,7 +902,7 @@ mod tests {
     use super::*;
     use crate::mailbox::TlsMode;
     use crate::upstream::credentials::StaticCredentialProvider;
-    use crate::upstream::test_server::{spawn_tls, TestServerOptions};
+    use crate::upstream::test_server::{spawn_tls, TestMailbox, TestServerOptions};
 
     fn settings(server: &crate::upstream::test_server::TestServer) -> UpstreamConnectionConfig {
         UpstreamConnectionConfig {
@@ -1063,6 +1070,36 @@ mod tests {
         let flags = client.fetch_flags(&[101]).await.unwrap();
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].uid, 101);
+    }
+
+    #[tokio::test]
+    async fn list_mailboxes_preserves_special_use_attributes() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![TestMailbox::new(
+                "Éléments envoyés",
+                "\\Sent \\HasNoChildren",
+                1,
+                1,
+                None,
+            )],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = AuthReference::new("test-credentials").unwrap();
+        let mut client = ImapUpstream::connect(
+            &settings(&server),
+            "user@example.com",
+            &reference,
+            &credentials,
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+
+        let mailboxes = client.list_mailboxes().await.unwrap();
+        assert_eq!(mailboxes.len(), 1);
+        assert_eq!(mailboxes[0].attributes.special_use, Some(SpecialUse::Sent));
     }
 
     #[tokio::test]

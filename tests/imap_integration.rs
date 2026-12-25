@@ -3,7 +3,8 @@ mod support;
 use std::sync::Arc;
 
 use base64::Engine;
-use imapcacheproxy::mailbox::Flags;
+use imapcacheproxy::mailbox::{Flags, MailboxAttributes, SpecialUse};
+use imapcacheproxy::upstream::RemoteMailbox;
 use support::{FakeContentSource, Fixture, TestClient};
 
 #[tokio::test]
@@ -29,6 +30,168 @@ async fn local_server_serves_cached_mail_over_imap() {
     assert!(fetch.contains("BODY[HEADER] {"), "fetch response: {fetch}");
     assert!(fetch.contains("Subject: integration test"));
     assert!(fetch.contains("A4 OK"), "fetch response: {fetch}");
+}
+
+#[tokio::test]
+async fn upstream_hierarchy_delimiters_translate_to_local_slashes() {
+    let fixture = Fixture::new().await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "INBOX.Sub".to_string(),
+                delimiter: Some(".".to_string()),
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(4),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Flat/Name".to_string(),
+                delimiter: None,
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(5),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("H1", "H1 LOGIN alice secret").await;
+    assert!(login.contains("H1 OK"), "{login}");
+
+    let list = client.command("H2", "H2 LIST \"\" \"*\"").await;
+    assert!(list.contains("\"work/INBOX/Sub\""), "{list}");
+    assert!(list.contains("\"work/Flat%2FName\""), "{list}");
+    assert!(!list.contains("work/INBOX.Sub"), "{list}");
+
+    let parents = client.command("H2a", "H2a LIST \"\" \"work/%\"").await;
+    let parent = parents
+        .lines()
+        .find(|line| line.contains("\"work/INBOX\""))
+        .expect("parent mailbox in LIST");
+    assert!(parent.contains("\\HasChildren"), "{parents}");
+    let children = client
+        .command("H2b", "H2b LIST \"\" \"work/INBOX/%\"")
+        .await;
+    assert!(children.contains("\"work/INBOX/Sub\""), "{children}");
+
+    let select_dot = client.command("H3", "H3 SELECT \"work/INBOX/Sub\"").await;
+    assert!(select_dot.contains("[UIDVALIDITY 4]"), "{select_dot}");
+    let legacy = client.command("H3a", "H3a SELECT \"work/INBOX.Sub\"").await;
+    assert!(legacy.contains("[UIDVALIDITY 4]"), "{legacy}");
+    let select_flat = client.command("H4", "H4 SELECT \"work/Flat%2FName\"").await;
+    assert!(select_flat.contains("[UIDVALIDITY 5]"), "{select_flat}");
+
+    let rename = client
+        .command("H5", "H5 RENAME \"work/INBOX/Sub\" \"work/INBOX/Renamed\"")
+        .await;
+    assert!(rename.contains("H5 OK"), "{rename}");
+    let renamed = client.command("H6", "H6 LIST \"\" \"work/INBOX/*\"").await;
+    assert!(renamed.contains("\"work/INBOX/Renamed\""), "{renamed}");
+}
+
+#[tokio::test]
+async fn create_rejects_collision_with_translated_upstream_name() {
+    let fixture = Fixture::new().await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "INBOX.Sub".to_string(),
+                delimiter: Some(".".to_string()),
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(4),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("C1", "C1 LOGIN alice secret").await;
+    assert!(login.contains("C1 OK"), "{login}");
+
+    let create = client.command("C2", "C2 CREATE \"work/INBOX/Sub\"").await;
+    assert!(create.contains("C2 NO [CONFLICT]"), "{create}");
+}
+
+#[tokio::test]
+async fn list_exposes_account_root_and_exchange_special_use() {
+    let fixture = Fixture::new().await;
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Gesendete Elemente".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: MailboxAttributes::default(),
+                uidvalidity: Some(2),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .database
+        .upsert_mailbox(
+            fixture.account_id,
+            &RemoteMailbox {
+                remote_name: "Éléments envoyés".to_string(),
+                delimiter: Some("/".to_string()),
+                attributes: MailboxAttributes {
+                    special_use: Some(SpecialUse::Sent),
+                    ..MailboxAttributes::default()
+                },
+                uidvalidity: Some(3),
+                uidnext: Some(1),
+                highest_modseq: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let server = fixture.start_server().await;
+    let mut client = TestClient::connect(server.local_addr).await;
+    client.line().await;
+    let login = client.command("S1", "S1 LOGIN alice secret").await;
+    assert!(login.contains("S1 OK"), "{login}");
+
+    let roots = client.command("S2", "S2 LIST \"\" \"%\"").await;
+    assert!(
+        roots.contains("(\\Noselect \\HasChildren) \"/\" \"work\""),
+        "{roots}"
+    );
+
+    let list = client.command("S3", "S3 LIST \"\" \"*\"").await;
+    let sent_by_name = list
+        .lines()
+        .find(|line| line.contains("work/Gesendete Elemente"))
+        .expect("German Exchange sent mailbox in LIST");
+    assert!(sent_by_name.contains("\\Sent"), "{sent_by_name}");
+    let sent_by_attribute = list
+        .lines()
+        .find(|line| line.contains("work/Éléments envoyés"))
+        .expect("localized Exchange sent mailbox in LIST");
+    assert!(sent_by_attribute.contains("\\Sent"), "{sent_by_attribute}");
 }
 
 #[tokio::test]

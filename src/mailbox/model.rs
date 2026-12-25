@@ -340,6 +340,32 @@ impl Flags {
     }
 }
 
+/// RFC 6154 special-use designation reported by the upstream server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpecialUse {
+    All,
+    Archive,
+    Drafts,
+    Flagged,
+    Junk,
+    Sent,
+    Trash,
+}
+
+impl SpecialUse {
+    pub fn as_attribute(self) -> &'static str {
+        match self {
+            Self::All => "\\All",
+            Self::Archive => "\\Archive",
+            Self::Drafts => "\\Drafts",
+            Self::Flagged => "\\Flagged",
+            Self::Junk => "\\Junk",
+            Self::Sent => "\\Sent",
+            Self::Trash => "\\Trash",
+        }
+    }
+}
+
 /// Mailbox attributes reported by the upstream server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxAttributes {
@@ -347,6 +373,8 @@ pub struct MailboxAttributes {
     pub marked: bool,
     pub has_children: bool,
     pub has_no_children: bool,
+    #[serde(default)]
+    pub special_use: Option<SpecialUse>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -571,6 +599,17 @@ mod tests {
 
     fn identity(uidvalidity: u32, uid: u32) -> Result<MessageIdentity> {
         MessageIdentity::new(AccountId::new(1), MailboxId::new(2), uidvalidity, uid)
+    }
+
+    #[test]
+    fn mailbox_attributes_read_old_json_without_special_use() {
+        let attributes: MailboxAttributes = serde_json::from_str(
+            r#"{"no_select":false,"marked":true,"has_children":true,"has_no_children":false}"#,
+        )
+        .unwrap();
+        assert_eq!(attributes.special_use, None);
+        assert!(attributes.marked);
+        assert!(attributes.has_children);
     }
 
     #[test]

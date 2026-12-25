@@ -28,7 +28,7 @@ pub use credentials::{
     environment_key, CredentialProvider, EnvironmentCredentialProvider, PromptCredentialProvider,
     UpstreamCredential,
 };
-pub use discovery::{discover_and_persist_mailboxes, DiscoveryReport};
+pub use discovery::{discover_and_persist_mailboxes, DiscoveryConflict, DiscoveryReport};
 pub use fetch::{
     fetch_and_store_message, get_or_fetch_message_content,
     get_or_fetch_message_content_coordinated, load_cached_content, process_pending_body_downloads,

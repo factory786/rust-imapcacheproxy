@@ -106,6 +106,7 @@ are achieved, and G121 remains backlog.
 | D066 | Upstream credentials live only in server process memory. There is no encrypted credential store, no vault passphrase, and no secret column. `server run` does not prompt; it prints the `auth start` command for accounts that need credentials. `auth start` supplies a credential to a running control socket. Previously authenticated rows reset to pending on restart. | Matches standard IMAP-client behavior, removes key-management complexity, and keeps secrets out of SQLite and TOML. | G124, Milestone 27; `DESIGN.md` §10.4 |
 | D067 | Local multi-user support is removed. One local IMAP login grants access to the account namespace. Account records do not contain per-account local-user lists. | Operators found per-account local-user mapping difficult to use and it did not provide a meaningful security boundary for a single-host cache. | G124, Milestone 27; `REQUIREMENTS.md` §4.3, §4.4 |
 | D068 | General desktop notifications use a generic best-effort D-Bus subsystem with logging fallback. Authentication attention is separate: a per-account `ask`/`notify`/`silent` policy controls a native prompt or notification after an upstream authentication rejection. Startup only prints `auth start` directions. Attention is rate-limited, pauses the failed account's scheduler entry, and falls back to logging the exact `auth start` command. | Keeps general notifications independent of authentication; respects the operator decision that startup must not prompt; avoids repeated prompts; keeps secrets out of notifications and prompt subprocess environments. | G125, Milestone 28; `REQUIREMENTS.md` §11.2, `DESIGN.md` §10.4.1 |
+| D069 | The local hierarchy delimiter is always `/`. Upstream LIST delimiters (`.`, `/`, or NIL) are translated to `/` for local names; literal `/` and `%` in remote names are percent-encoded as `%2F` and `%25` when translation is needed. LIST synthesizes missing ancestor nodes with `\Noselect` and `\HasChildren`, and marks real parents with `\HasChildren` when descendants exist. Local `CREATE`/`RENAME` reject canonical-name collisions; upstream discovery skips and reports conflicting names without deleting existing data. | One stable client-facing delimiter avoids mixing server-specific separators. Percent encoding keeps the translation reversible, including flat namespaces and remote names that contain `/`. Synthetic parents let `%`-style hierarchy discovery reach nested mailboxes. A single canonical local path prevents ambiguous LIST and SELECT results. | G126; `REQUIREMENTS.md` §4.3, §5.4, `DESIGN.md` §2.1.3, §5.4, §2.5 |
 
 ## 6. Partially decided
 
@@ -307,7 +308,7 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D068 |
+| §12 architectural decisions | D001–D069 |
 
 ### 11.3 GOALS.md
 
@@ -337,6 +338,7 @@ plan, and process documents.
 | G123 operator GUI | D065 |
 | G124 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
 | G125 dynamic authentication attention | D068 |
+| G126 account namespace and hierarchy delimiters | D007, D024, D069 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -365,4 +367,4 @@ plan, and process documents.
 | `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059 |
 | `WORKFLOW.md` | D027 |
 | `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065 |
-| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069 |

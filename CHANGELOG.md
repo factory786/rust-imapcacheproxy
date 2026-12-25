@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, and D068.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, and D069.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -45,6 +45,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `LIST` now returns each account's non-selectable hierarchy root so clients
+  discover mailboxes as `<account>/INBOX`, `<account>/Sent`, and so on instead
+  of only seeing flat account-scoped names (G126).
+- Upstream IMAP hierarchy delimiters such as `.` are translated to the local
+  `/` delimiter. Literal `/` and `%` in upstream names are percent-encoded as
+  `%2F` and `%25` so the mapping remains reversible, including flat namespaces
+  (G126; D069).
+- `LIST` synthesizes missing intermediate hierarchy nodes as
+  `\Noselect \HasChildren` and marks real parents with `\HasChildren`, so
+  `%`-style hierarchy discovery reaches nested mailboxes (G126; D069).
+- Local `CREATE` and `RENAME` reject canonical-name collisions, including a
+  locally created path that would match an upstream hierarchy translated from a
+  different delimiter (G126; D069).
+- Upstream mailbox discovery skips a mailbox whose canonical local path is
+  already claimed, logs a warning, and reports it in
+  `DiscoveryReport.conflicts`; the existing mailbox and cached content are
+  preserved (G126; D069).
+- Special-use attributes reported by upstream `LIST` are preserved and emitted
+  by the local server. Exchange folders such as `Gesendete Elemente` and
+  `Éléments envoyés` are now recognized as `\Sent` even when the upstream
+  server does not report an RFC 6154 attribute (G126).
+
+- Startup authentication instructions are emitted before the control socket
+  and local listener are announced, so automation observes them reliably
+  (G125 follow-up).
 - Only active accounts are registered with the synchronization scheduler at
   startup. Disabled, pending-authentication, and cached-only accounts no longer
   contact their upstream server.

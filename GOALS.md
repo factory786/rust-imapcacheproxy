@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, and dynamic authentication attention goals G117–G120, G122–G125 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, and account namespace/Exchange special-use fixes G117–G120, G122–G126 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -3195,6 +3195,11 @@ real-client test.
 
 **Commit:** `b24be16`.
 
+**Update (G126):** Upstream RFC 6154 special-use attributes are now stored on
+the mailbox and take precedence over name recognition. The name fallback also
+recognizes Exchange localized Sent folders such as `Gesendete Elemente` and
+`Éléments envoyés`.
+
 Milestone 21 completion commits: G107 `b24be16`, G108 merged before G109,
 G109 merged before G110, G110 `5216f1e`, G111 `d3b7ed8`, G112 `88f3808`,
 G113 `6292203`, G114 already complete.
@@ -4302,6 +4307,84 @@ shared operator backend is covered by existing GUI tests. Desktop notification
 delivery depends on a freedesktop notification daemon in the operator session.
 
 **Commit:** `ea57399`.
+
+---
+
+## G126 — Fix account namespace roots, hierarchy delimiters, and Exchange special-use ✅
+
+**Decision links:** D007, D024, D069.
+
+**Acceptance criteria:**
+- `LIST "" "%"` returns one non-selectable `<account>` root per account with
+  `\Noselect` and `\HasChildren`.
+- `LIST "" "*"` returns the account root and account-scoped mailbox children.
+- Upstream delimiters such as `.` are translated to local `/`; literal `/` and
+  `%` in remote names round-trip through `%2F` and `%25`.
+- Missing intermediate hierarchy nodes are synthesized with `\Noselect` and
+  `\HasChildren`; real parents advertise `\HasChildren`.
+- Upstream discovery skips a mailbox whose canonical local path is already
+  claimed, reports it in `DiscoveryReport.conflicts`, and preserves the existing
+  mailbox and cached content.
+- Upstream RFC 6154 special-use attributes are persisted with mailbox state and
+  emitted by local `LIST`.
+- Localized Sent names, including Exchange's `Gesendete Elemente` and
+  `Éléments envoyés`, receive `\Sent` when upstream omits the attribute.
+- Existing mailbox attribute JSON remains readable without a migration.
+- Regression tests cover `%` roots, nested hierarchy discovery, delimiter
+  translation, escaped names, localized Sent fallback, and upstream special-use
+  parsing.
+
+**Implementation evidence (2026-12-15):**
+- `src/mailbox/namespace.rs` translates upstream delimiters to `/` and
+  percent-encodes literal `/` and `%`; `remote_mailbox_name` reverses the
+  mapping for rename and upstream operations.
+- `src/server/session.rs::list` synthesizes missing account and intermediate
+  ancestor nodes and marks real parents with `\HasChildren`.
+- `MailboxService::ensure_local_name_available` rejects local `CREATE` and
+  `RENAME` requests whose canonical local name collides with another mailbox,
+  including an upstream hierarchy translated from a different delimiter.
+- `src/upstream/discovery.rs` checks each discovered mailbox against existing
+  canonical names, skips conflicts, logs a warning, and records
+  `DiscoveryConflict` entries in `DiscoveryReport.conflicts`.
+- `MailboxAttributes` in `src/mailbox/model.rs` stores
+  `special_use: Option<SpecialUse>`.
+- `src/upstream/client.rs::list_mailboxes` maps `NameAttribute::{All, Archive,
+  Drafts, Flagged, Junk, Sent, Trash}` into `SpecialUse`.
+- `format_mailbox_attributes` prefers the stored upstream special-use value and
+  falls back to a normalized localized-name match.
+- Mailbox attributes are serialized as JSON with `#[serde(default)]`; old rows
+  deserialize with `special_use = None`.
+
+**Tests added/modified:**
+- `server::session::tests::list_patterns_support_star_and_percent`
+- `server::session::tests::special_use_names_are_case_insensitive_and_localized`
+- `upstream::client::tests::list_mailboxes_preserves_special_use_attributes`
+- `tests/imap_integration.rs::list_exposes_account_root_and_exchange_special_use`
+- `tests/imap_integration.rs::upstream_hierarchy_delimiters_translate_to_local_slashes`
+- `tests/imap_integration.rs::create_rejects_collision_with_translated_upstream_name`
+- `upstream::discovery::tests::skips_and_reports_upstream_mailbox_with_conflicting_local_path`
+- `mailbox::namespace` unit tests for translation, escaping, and round-trips
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 337 library tests, 3 control-plane tests, 1 GUI test, 4
+codec smoke tests, 24 IMAP integration tests, 3 RPC adapter tests, and 3
+synchronization adapter tests passing (375 passed total). The real-client test
+remains ignored by design.
+
+**Known limitation:** A client that displays only full mailbox names rather
+than a hierarchy tree will still show `<account>/<mailbox>` as a flat name. The
+server supplies the standard account and synthetic ancestor nodes for
+hierarchy-aware clients. Mailbox names containing `%2F` or `%25` are escaped
+local representations, not raw upstream names. Local `CREATE` and `RENAME`
+reject canonical-name collisions. Upstream discovery skips and reports a
+newly colliding name while preserving the existing mailbox; an operator must
+rename or remove the conflicting mailbox before the upstream mailbox can be
+exposed.
+
+**Commit:** `6180109`; delimiter follow-up commit recorded below.
+
+**Follow-up commit:** `8bab927`; collision guard `beed8a7`; discovery conflict reporting `f090ca6`.
 
 ---
 

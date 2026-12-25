@@ -1641,6 +1641,33 @@ commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
 
+### 2026-12-15 — G126 — Fix account namespace roots and Exchange special-use
+
+- **Operator report:** Local clients did not present mailboxes under each
+  account name, and an Exchange account exposed Drafts but not Sent.
+- **Cause:** `LIST "" "%"` returned no account root because only full
+  `<account>/<mailbox>` names existed. Special-use attributes reported by the
+  upstream server were parsed only for hierarchy flags and discarded; the
+  remaining fallback matched `Gesendet` but not Exchange's
+  `Gesendete Elemente` / `Éléments envoyés` forms.
+- **Fix:** `LIST` now returns a synthetic `<account>` node with `\Noselect` and
+  `\HasChildren` before account-scoped children. `MailboxAttributes` stores an
+  optional RFC 6154 `SpecialUse`, populated from upstream `LIST` attributes and
+  emitted by the local server before the name-based fallback. The fallback now
+  normalizes `items`/`elements` and recognizes Exchange localized Sent names.
+- **Follow-up:** The local delimiter is fixed at `/`. Upstream delimiters are
+  translated to `/`; literal `/` and `%` in remote names are percent-encoded as
+  `%2F` and `%25` so names round-trip. `LIST` synthesizes missing ancestor
+  nodes and marks real parents with `\HasChildren`.
+- **Collision policy:** `CREATE` and `RENAME` reject canonical local-name
+  conflicts. Discovery compares each upstream mailbox against existing canonical
+  names, skips conflicts, logs them, and records `DiscoveryConflict` entries in
+  `DiscoveryReport.conflicts` without deleting the existing mailbox.
+- **Compatibility:** Existing mailbox attribute JSON without `special_use`
+  deserializes to `None`; no database migration is required. Local mailbox names
+  are generated from remote names and delimiters, so no name migration is
+  stored. Clients should re-list after upgrading.
+
 ### 2026-12-15 — G125 — Dynamic authentication attention and notifications
 
 - **Operator request:** Add dynamic authentication prompting when credentials

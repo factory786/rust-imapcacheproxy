@@ -403,7 +403,7 @@ Requirements:
 1. Each account has a stable local name and an immutable account UUID. The local name is unique within the installation and may be changed without orphaning cached data.
 2. Each account has independent host, port, username, authentication reference, TLS settings, connection limits, and synchronization policy overrides.
 3. Account names must not contain the local mailbox hierarchy separator.
-4. Local clients must be able to distinguish mailboxes belonging to different accounts. The initial proposed namespace is `<account>/<remote-mailbox>`.
+4. Local clients must be able to distinguish mailboxes belonging to different accounts. The initial proposed namespace is `<account>/<remote-mailbox>`. The local hierarchy delimiter is always `/`. Upstream delimiters such as `.` must be translated to `/`; literal `/` and `%` in upstream mailbox names must be encoded reversibly. `LIST` must also return synthetic non-selectable ancestor nodes, including the `<account>` root, with `\Noselect` and `\HasChildren` so clients that discover hierarchy with `%` can render the account folder and nested mailboxes.
 5. There is one local IMAP login. It authenticates a client session and grants access to every account that is active or cached-only serving.
 6. Mailbox and message identity must remain scoped to the account.
 7. Synchronization, status, and failures must be tracked per account.
@@ -648,9 +648,12 @@ local-only must remain local. Operations that require an upstream mailbox
 identity must be rejected when only a local identity exists.
 
 The server must advertise `SPECIAL-USE` only when it returns the corresponding
-LIST attributes. Recognized Sent, Drafts, Trash, and Junk mailboxes must be
-marked with the standard special-use attributes so clients can reuse them
-instead of creating duplicates.
+LIST attributes. Sent, Drafts, Trash, and Junk mailboxes must be marked with the
+standard special-use attributes so clients can reuse them instead of creating
+duplicates. Upstream RFC 6154 special-use attributes take precedence. When the
+upstream server omits them, the local server recognizes common localized folder
+names, including Exchange names such as `Sent Items`, `Gesendete Elemente`,
+`Éléments envoyés`, and `Elementos enviados`.
 
 The implementation must advertise only capabilities that it actually supports.
 
