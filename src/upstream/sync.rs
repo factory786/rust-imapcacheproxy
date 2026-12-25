@@ -212,6 +212,18 @@ async fn connect_and_sync(
     result
 }
 
+async fn reconnect(source: &mut ImapUpstream, access: &QresyncAccess<'_>) -> Result<()> {
+    *source = ImapUpstream::connect(
+        access.config,
+        access.username,
+        access.auth_reference,
+        access.credentials,
+        access.tls,
+    )
+    .await?;
+    Ok(())
+}
+
 fn operation_error(error: Error, operation: &str) -> Error {
     match error {
         Error::Network(message) => Error::Network(format!("{operation}: {message}")),
@@ -327,11 +339,25 @@ async fn sync_account_with_qresync(
             .service
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
-        let result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
+        let mut result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
             .await
             .map_err(|error| {
                 operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
             });
+        if matches!(result.as_ref().err(), Some(Error::Network(_))) {
+            if let Some(access) = qresync {
+                log::warn!(
+                    "mailbox {} synchronization lost the upstream connection; reconnecting and retrying once",
+                    mailbox.remote_name
+                );
+                reconnect(source, access).await?;
+                result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
+                    .await
+                    .map_err(|error| {
+                        operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
+                    });
+            }
+        }
         match result {
             Ok(result) => {
                 context
@@ -364,6 +390,16 @@ async fn sync_account_with_qresync(
                     mailbox.remote_name
                 );
                 failures.push(format!("{}: {error}", mailbox.remote_name));
+                if matches!(error, Error::Network(_)) {
+                    if let Some(access) = qresync {
+                        log::warn!(
+                            "mailbox {} synchronization still failed after reconnect; continuing with a fresh connection",
+                            mailbox.remote_name
+                        );
+                        reconnect(source, access).await?;
+                        continue;
+                    }
+                }
                 if matches!(
                     error,
                     Error::Authentication(_) | Error::Network(_) | Error::Tls(_)
@@ -731,6 +767,91 @@ mod tests {
                     .unwrap()
                     .is_some(),
                 "mailbox {name} should have synchronized after Archive failed"
+            );
+        }
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_mailbox_disconnect_is_retried_on_a_fresh_connection() {
+        let server = spawn_tls(TestServerOptions {
+            close_on_fetch_once: true,
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+
+        let report = connect_and_sync(&service, &credentials, &tls, &work)
+            .await
+            .unwrap();
+        assert_eq!(report.mailboxes, 1);
+        assert_eq!(report.messages, 1);
+
+        let mailboxes = database.list_mailboxes(work.id).await.unwrap();
+        let inbox = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
+        assert_eq!(inbox.sync_state.status, crate::mailbox::SyncStatus::Idle);
+        assert!(database
+            .find_message_in_mailbox(inbox, inbox.uidvalidity.unwrap(), 101)
+            .await
+            .unwrap()
+            .is_some());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn network_failure_in_one_mailbox_reconnects_and_syncs_later_mailboxes() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Broken", r"\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("INBOX", r"\HasNoChildren", 2, 20, Some(2)),
+                TestMailbox::new("Later", r"\HasNoChildren", 3, 30, Some(3)),
+            ],
+            uids: vec![101],
+            close_on_fetch_mailboxes: vec!["Broken".to_string()],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+
+        let error = connect_and_sync(&service, &credentials, &tls, &work)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Broken"), "{error}");
+
+        let mailboxes = database.list_mailboxes(work.id).await.unwrap();
+        let broken = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "Broken")
+            .unwrap();
+        assert_eq!(broken.sync_state.status, crate::mailbox::SyncStatus::Failed);
+        for name in ["INBOX", "Later"] {
+            let mailbox = mailboxes
+                .iter()
+                .find(|mailbox| mailbox.remote_name == name)
+                .unwrap();
+            assert_eq!(mailbox.sync_state.status, crate::mailbox::SyncStatus::Idle);
+            assert!(
+                database
+                    .find_message_in_mailbox(mailbox, mailbox.uidvalidity.unwrap(), 101)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "mailbox {name} should have synchronized after reconnecting"
             );
         }
         database.close().await.unwrap();

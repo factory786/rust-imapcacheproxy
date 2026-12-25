@@ -1629,22 +1629,35 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility, prompt presentation, mailbox failure isolation, and runtime diagnostics | G128, G129, G130 | 🟡 Partial (G130 complete) | D068, D071, D072 |
+| 30 | Mailbox visibility, prompt presentation, mailbox failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131 | 🟡 Partial (G129–G131 complete) | D068, D071, D072 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
-G128 and G129 remain partial pending operator confirmation. Milestone 24's encrypted vault
+G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
 26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
 Milestone 28 adds per-account dynamic authentication attention and the generic
 desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
 the native authentication prompt presentation, per-mailbox synchronization
-failure isolation, and notification/per-mailbox diagnostics.
+failure isolation, reconnection after a mailbox network failure, and
+notification/per-mailbox diagnostics.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G131 — Reconnect after per-mailbox network failure
+
+- **Operator report:** `sync status --json` showed `INBOX/data` failed with
+  `Broken pipe (os error 32)` and every mailbox after it was `NeverSynced`.
+- **Cause:** A mailbox-level network error aborted the account pass. The
+  account retry reconnected but started from the first mailbox again, so the
+  same failure prevented every later mailbox from ever synchronizing.
+- **Fix:** Reconnect after a mailbox network failure, retry that mailbox once,
+  then reconnect again and continue with later mailboxes if the retry fails.
+  Authentication and TLS failures still abort the account pass.
+- **Compatibility:** No schema or protocol change.
+
 ## 2026-12-15 — G130 — Desktop notification and mailbox synchronization diagnostics
 
 - **Operator report:** Dunst showed no notification from a running

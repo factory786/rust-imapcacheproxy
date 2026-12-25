@@ -249,7 +249,9 @@ cargo run -- server notify-test
 
 `sync status` also prints each mailbox's synchronization status, UID state,
 known and cached message counts, and last error. Use `sync status --json` for
-machine-readable output when a client shows an empty folder.
+machine-readable output when a client shows an empty folder. If one mailbox
+loses the upstream connection, the proxy reconnects, retries that mailbox once,
+and then continues with later mailboxes on a fresh connection.
 
 The server emits at most one notification or prompt per account during a
 ten-minute window. An authentication failure also pauses that account's

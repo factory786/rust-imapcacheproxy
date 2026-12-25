@@ -710,9 +710,12 @@ Operations must be idempotent wherever possible.
 
 Synchronization is isolated per mailbox. A failure while discovering,
 selecting, or fetching one mailbox must be recorded for that mailbox and must
-not prevent later mailboxes from synchronizing. The account-level result must
-report any mailbox failures. Account-wide authentication, TLS, or network
-failures may stop the pass.
+not prevent later mailboxes from synchronizing. When a mailbox operation loses
+the upstream connection, the engine must reconnect, retry that mailbox once,
+and then continue with later mailboxes on a fresh connection even if the retry
+fails. The account-level result must report any mailbox failures. Account-wide
+authentication or TLS failures may stop the pass; a network failure is
+recoverable by reconnecting.
 
 **Decision references:** D015, D028, D072.
 

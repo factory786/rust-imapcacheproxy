@@ -58,6 +58,8 @@ pub struct TestServerOptions {
     pub idle_events: Vec<String>,
     pub close_on_idle: bool,
     pub close_on_fetch: bool,
+    pub close_on_fetch_mailboxes: Vec<String>,
+    pub close_on_fetch_once: bool,
     pub close_after_login_once: bool,
     pub unsolicited_fetch: bool,
     pub flags: String,
@@ -89,6 +91,8 @@ impl Default for TestServerOptions {
             idle_events: Vec::new(),
             close_on_idle: false,
             close_on_fetch: false,
+            close_on_fetch_mailboxes: Vec::new(),
+            close_on_fetch_once: false,
             close_after_login_once: false,
             unsolicited_fetch: false,
             flags: "\\Seen".to_string(),
@@ -139,11 +143,13 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
 
     let body_fetches = Arc::new(AtomicUsize::new(0));
     let closed_after_login = Arc::new(AtomicBool::new(false));
+    let closed_on_fetch = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = {
         let body_fetches = Arc::clone(&body_fetches);
         let closed_after_login = Arc::clone(&closed_after_login);
+        let closed_on_fetch = Arc::clone(&closed_on_fetch);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -153,6 +159,7 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
                 let options = options.clone();
                 let body_fetches = Arc::clone(&body_fetches);
                 let closed_after_login = Arc::clone(&closed_after_login);
+                let closed_on_fetch = Arc::clone(&closed_on_fetch);
                 tokio::spawn(async move {
                     if implicit_tls {
                         if let Ok(mut stream) = acceptor.accept(stream).await {
@@ -161,6 +168,7 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
                                 &options,
                                 &body_fetches,
                                 &closed_after_login,
+                                &closed_on_fetch,
                             )
                             .await;
                         }
@@ -171,6 +179,7 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
                             &options,
                             &body_fetches,
                             &closed_after_login,
+                            &closed_on_fetch,
                         )
                         .await
                         {
@@ -180,6 +189,7 @@ async fn spawn(options: TestServerOptions, implicit_tls: bool) -> TestServer {
                                     &options,
                                     &body_fetches,
                                     &closed_after_login,
+                                    &closed_on_fetch,
                                 )
                                 .await;
                             }
@@ -209,6 +219,7 @@ async fn serve_connection<S>(
     options: &TestServerOptions,
     body_fetches: &Arc<AtomicUsize>,
     closed_after_login: &AtomicBool,
+    closed_on_fetch: &AtomicBool,
 ) -> io::Result<ConnectionAction>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -223,6 +234,7 @@ where
     .await?;
 
     let mut authenticated = false;
+    let mut selected_mailbox_name: Option<String> = None;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -305,6 +317,7 @@ where
                 write_line(stream, &format!("{tag} NO [CANNOT] mailbox unavailable")).await?;
                 continue;
             }
+            selected_mailbox_name = Some(mailbox.name.clone());
             if upper.contains("QRESYNC") && !options.vanished.is_empty() {
                 let uids = options
                     .vanished
@@ -387,7 +400,15 @@ where
             write_line(stream, &format!("* SEARCH {list}")).await?;
             write_line(stream, &format!("{tag} OK SEARCH completed")).await?;
         } else if upper.starts_with("UID FETCH ") {
-            if options.close_on_fetch {
+            if (options.close_on_fetch_once && !closed_on_fetch.swap(true, Ordering::SeqCst))
+                || options.close_on_fetch
+                || selected_mailbox_name.as_ref().is_some_and(|name| {
+                    options
+                        .close_on_fetch_mailboxes
+                        .iter()
+                        .any(|closed| closed == name)
+                })
+            {
                 return Ok(ConnectionAction::Continue);
             }
             if options.unsolicited_fetch {

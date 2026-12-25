@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G130 are implemented. G128 and G129 remain partial pending operator confirmation that non-INBOX folders now list messages; G130 adds the diagnostics needed to identify the remaining upstream failure. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G131 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4476,13 +4476,13 @@ confirms that affected folders now list messages.
 
 **Commit:** `3e841e4`; merge commit `b849e5b`.
 
-## G129 — Isolate mailbox synchronization failures 🟡 Partial
+## G129 — Isolate mailbox synchronization failures ✅
 
-**Reopened (2026-12-15):** The operator still reports empty message lists for
-Sent Items, Junk E-Mails, and every mailbox except INBOX and Drafts. The
-per-mailbox isolation is implemented and tested, but it did not resolve the
-observed empty folders. G130 adds per-mailbox message counts, UID state, and
-persisted last errors so the remaining upstream failure can be identified.
+**Reopened (2026-12-15):** The operator still reported empty message lists for
+Sent Items, Junk E-Mails, and every mailbox except INBOX and Drafts. G130 added
+per-mailbox diagnostics. The next `sync status --json` identified `INBOX/data`
+failing with `Broken pipe` while every later mailbox remained `NeverSynced`;
+G131 then added reconnect-and-continue for that network failure.
 
 **Decision links:** D072.
 
@@ -4492,7 +4492,8 @@ persisted last errors so the remaining upstream failure can be identified.
 - A mailbox that fails during synchronization is marked failed, and later
   mailboxes still synchronize.
 - Mailbox failures are logged and included in the account-level result.
-- Authentication, TLS, and network failures still stop the account pass.
+- Authentication and TLS failures still stop the account pass; mailbox-level
+  network failures are handled by G131.
 - Tests cover discovery after an `EXAMINE` failure and synchronization of later
   mailboxes after an earlier mailbox fails.
 
@@ -4553,6 +4554,38 @@ persisted last errors so the remaining upstream failure can be identified.
   configured test targets passing.
 
 **Commit:** `98c5a51`.
+
+## G131 — Reconnect and continue after a per-mailbox network failure ✅
+
+**Decision links:** D072.
+
+**Acceptance criteria:**
+- A mailbox that loses the upstream connection is retried once on a fresh
+  connection.
+- If the retry also fails, that mailbox is marked failed and later mailboxes
+  synchronize on a fresh connection.
+- Authentication and TLS failures still stop the account pass.
+- A regression test forces a disconnect in an early mailbox and verifies that
+  later mailboxes receive metadata.
+
+**Implementation evidence (2026-12-15):**
+- `src/upstream/sync.rs` reconnects after a mailbox-level `Error::Network`,
+  retries that mailbox once, then reconnects again and continues if the retry
+  fails.
+- `src/upstream/test_server.rs` adds `close_on_fetch_mailboxes` so a test can
+  drop the connection only while a named mailbox is selected.
+- Tests:
+  `src/upstream/sync.rs::transient_mailbox_disconnect_is_retried_on_a_fresh_connection`
+  verifies one disconnect is retried successfully, and
+  `src/upstream/sync.rs::network_failure_in_one_mailbox_reconnects_and_syncs_later_mailboxes`
+  forces `Broken` to lose the connection repeatedly and verifies `INBOX` and
+  `Later` synchronize and contain metadata.
+- Validation: `cargo fmt --check`, `cargo check --all-targets`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 348 library tests, 27 IMAP integration tests, and all other
+  configured test targets passing.
+
+**Commit:** `4f917f4`.
 
 # 16. Completion criteria
 
