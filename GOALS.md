@@ -4375,7 +4375,7 @@ is not automatically resolved and would require operator action.
 
 **Commit:** `6180109`; delimiter follow-up commit recorded below.
 
-**Follow-up commit:** `8bab927`.
+**Follow-up commit:** `8bab927`; collision guard `beed8a7`.
 
 ---
 
