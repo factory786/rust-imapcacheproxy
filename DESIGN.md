@@ -990,7 +990,7 @@ When a client requests content:
 
 The system must not report an uncached message as nonexistent.
 
-**Decision references:** D028, D038, D060.
+**Decision references:** D028, D038, D060, D071.
 
 ### Large-message and FETCH memory management
 
@@ -1140,7 +1140,14 @@ Sequence numbers must be calculated according to the current selected mailbox st
 
 They must not be persisted as permanent message identities because they can change when messages are added or removed.
 
-**Decision references:** D059.
+Sequence sets are parsed into ordered ranges instead of expanded value sets.
+Open ranges such as `UID FETCH 1:*` and `FETCH 1:*` therefore stay bounded when
+UIDs are large, and legitimate mailboxes are not rejected because their UID
+space exceeds an implementation limit. `UIDNEXT` is derived as at least one
+greater than the highest stored UID for the mailbox generation, even when
+persisted metadata is stale.
+
+**Decision references:** D059, D071.
 
 ## 5.2 UIDVALIDITY
 
@@ -1660,6 +1667,12 @@ applies the policy to accounts still missing credentials, then prints the same
 `auth start` directions. A successful start also emits a general D-Bus notice
 with the local listener address.
 
+The native prompt is a borderless, fixed-size eframe window centered on the
+active monitor through `ViewportCommand::center_on_screen`. It omits window
+manager decorations, uses a medium window size, and provides Close and Escape
+actions so it remains dismissible outside a window manager. The prompt is a
+focused authentication surface, not the full operator GUI.
+
 The native prompt is launched as the current executable:
 
 ```text
@@ -1681,7 +1694,7 @@ control operation that reloads credentials re-registers the account when a
 credential is available. Network and TLS failures do not trigger authentication
 prompts.
 
-**Decision references:** D068.
+**Decision references:** D068, D071.
 
 ## 10.5 Operator GUI
 

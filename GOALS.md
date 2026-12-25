@@ -4437,6 +4437,39 @@ exposed.
 
 **Commit:** `3313d62`; merge commit `e372eb1`.
 
+## G128 — Fix large-UID mailbox listing and authentication prompt presentation ✅
+
+**Decision links:** D071.
+
+**Acceptance criteria:**
+- `UID FETCH 1:*` and sequence sets with large UID values are accepted without
+  expanding every value or applying a 100,000-element limit.
+- Mailboxes with messages but no unread messages, including Sent Items, expose
+  their messages to local clients.
+- `SELECT` and `STATUS` report `UIDNEXT` greater than the highest locally stored
+  UID for the mailbox generation.
+- The native authentication prompt is borderless, centered on the active
+  monitor, fixed at a medium size, and dismissible with Close or Escape.
+- Tests cover large-UID Sent Items selection and open-range UID FETCH.
+- Validation passes formatting, check, clippy, and the full test suite.
+
+**Implementation evidence (2026-12-15):**
+- `src/server/command.rs` replaces the expanding sequence-set parser with
+  `SequenceSet`, which stores normalized ranges and tests large `1:*` ranges.
+- `src/server/session.rs` uses `SequenceSet` for FETCH, STORE, COPY/MOVE,
+  EXPUNGE, and SEARCH UID ranges.
+- `src/service.rs` derives `UIDNEXT` as at least `max_uid + 1`.
+- `src/gui/native.rs` makes the authentication prompt borderless, fixed at
+  640×520, centered with `ViewportCommand::center_on_screen`, and dismissible
+  with Close or Escape.
+- Test: `tests/imap_integration.rs::uid_fetch_open_range_lists_messages_with_large_uids`.
+- Validation: `cargo fmt --check`, `cargo check --all-targets`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 342 library tests, 26 IMAP integration tests, and all other
+  configured test targets passing.
+
+**Commit:** pending.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

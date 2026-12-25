@@ -981,7 +981,8 @@ impl MailboxService {
         let uidnext = scoped
             .mailbox
             .uidnext
-            .unwrap_or_else(|| max_uid.saturating_add(1))
+            .unwrap_or(0)
+            .max(max_uid.saturating_add(1))
             .max(1);
         Ok(MailboxSnapshot {
             scoped,

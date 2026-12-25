@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, and D070.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, and D071.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sequence sets are parsed as ranges, so `UID FETCH 1:*` and other open ranges
+  work for mailboxes with large UIDs. `UIDNEXT` now always exceeds the highest
+  stored UID, keeping Sent Items and other high-UID folders visible to clients
+  such as Claws Mail (G128; D071).
+- The native authentication prompt is borderless, centered on the monitor, and
+  fixed at a medium size, with Close and Escape actions (G128; D071).
 - Startup emits a best-effort desktop notification with the local IMAP listener
   address after the server is ready (G127; D070).
 - The local IMAP server advertises and implements RFC 2342 `NAMESPACE` with one
