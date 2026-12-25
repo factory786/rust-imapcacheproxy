@@ -4032,18 +4032,26 @@ limiting is tracked as G121; cached-content encryption remains out of scope.
 - `src/vault.rs` and `tests/auth_vault.rs` were deleted; `argon2` and
   `chacha20poly1305` dependencies were removed. The new
   `m20261220_000011_drop_vault_tables` migration drops vault tables.
+- Follow-up compatibility work adds local IMAP `AUTHENTICATE PLAIN`
+  (`src/server/session.rs`), accepts `IMAPCACHEPROXY_LOCAL_USERNAME` as an alias
+  for `IMAPCACHEPROXY_LOCAL_USER` (`src/main.rs`), and prevents non-active
+  accounts from being registered for synchronization
+  (`AccountLifecycle::synchronizes`, `src/main.rs`).
 
 **Verification:**
-- `cargo test`: 324 library tests passed, plus 1 control-plane, 1 GUI, 4
-  IMAP codec, 19 IMAP integration, 3 RPC adapter, and 3 sync adapter tests.
+- `cargo test`: 326 library tests passed, plus 1 control-plane, 1 GUI, 4
+  IMAP codec, 21 IMAP integration, 3 RPC adapter, and 3 sync adapter tests.
   One real-client test was ignored because it requires external clients.
 - `cargo check` passed before the test run.
 - The GUI integration test verifies account creation, lifecycle, cached-only
   toggling, purge, and that authentication start/revoke correctly report that a
   running server is required.
+- IMAP integration tests cover SASL PLAIN continuation, initial response,
+  invalid credentials, and malformed responses.
 
 **Commit:** `b5af0fc` — `feat(G124): replace credential vault with runtime
-prompt auth`.
+prompt auth`. Follow-up fixes: `64a6b6e` — `fix(G124): accept local SASL PLAIN
+and skip inactive sync`.
 
 **Known limitations:**
 - The legacy `accounts.local_users` column remains in the schema for

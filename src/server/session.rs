@@ -28,7 +28,7 @@ use super::response::{
     quote,
 };
 
-const CAPABILITIES: &str = "IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE";
+const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE UIDPLUS SPECIAL-USE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
 
@@ -245,6 +245,9 @@ impl Session {
                 return Ok(Action::Close);
             }
             "LOGIN" => self.login(&command, writer).await?,
+            "AUTHENTICATE" => {
+                self.authenticate_sasl(&command, reader, writer).await?;
+            }
             "IDLE" => return self.idle(&tag, reader, writer).await,
             _ => {
                 if self.user.is_none() {
@@ -342,7 +345,79 @@ impl Session {
             .await?;
             return Ok(());
         }
-        let accounts = self.auth.authenticate(&command.args[0], &command.args[1]);
+        self.finish_authentication(
+            &command.tag,
+            &command.args[0],
+            &command.args[1],
+            "LOGIN",
+            writer,
+        )
+        .await
+    }
+
+    async fn authenticate_sasl(
+        &mut self,
+        command: &ParsedCommand,
+        reader: &mut ClientReader,
+        writer: &mut ClientWriter,
+    ) -> Result<()> {
+        if self.user.is_some() {
+            write_line(
+                writer,
+                &format!("{} BAD already authenticated", command.tag),
+            )
+            .await?;
+            return Ok(());
+        }
+        if !command
+            .args
+            .first()
+            .is_some_and(|mechanism| mechanism.eq_ignore_ascii_case("PLAIN"))
+            || command.args.len() > 2
+        {
+            write_line(
+                writer,
+                &format!(
+                    "{} BAD [UNSUPPORTED] only AUTHENTICATE PLAIN is supported",
+                    command.tag
+                ),
+            )
+            .await?;
+            return Ok(());
+        }
+        let response = if let Some(initial) = command.args.get(1) {
+            initial.clone()
+        } else {
+            write_line(writer, "+ ").await?;
+            writer.flush().await?;
+            let mut response = String::new();
+            if reader.read_line(&mut response).await? == 0 {
+                return Ok(());
+            }
+            response.trim_end_matches(['\r', '\n']).to_string()
+        };
+        let credentials = parse_plain_credentials(&response);
+        let Some((username, password)) = credentials else {
+            write_line(
+                writer,
+                &format!("{} BAD invalid SASL PLAIN response", command.tag),
+            )
+            .await?;
+            return Ok(());
+        };
+        self.finish_authentication(&command.tag, &username, &password, "AUTHENTICATE", writer)
+            .await
+    }
+
+    async fn finish_authentication(
+        &mut self,
+        tag: &str,
+        username: &str,
+        password: &str,
+        command_name: &str,
+        writer: &mut ClientWriter,
+    ) -> Result<()> {
+        let accounts = self.auth.authenticate(username, password);
         let accounts = match accounts {
             Some(accounts) => self.backend.accessible_accounts(&accounts).await?,
             None => Vec::new(),
@@ -350,15 +425,12 @@ impl Session {
         match (!accounts.is_empty()).then_some(accounts) {
             Some(accounts) => {
                 self.user = Some(AuthenticatedUser { accounts });
-                write_line(writer, &format!("{} OK LOGIN completed", command.tag)).await?;
+                write_line(writer, &format!("{tag} OK {command_name} completed")).await?;
             }
             _ => {
                 write_line(
                     writer,
-                    &format!(
-                        "{} NO [AUTHENTICATIONFAILED] invalid credentials",
-                        command.tag
-                    ),
+                    &format!("{tag} NO [AUTHENTICATIONFAILED] invalid credentials"),
                 )
                 .await?;
             }
@@ -1430,6 +1502,25 @@ fn push_text(response: &mut Vec<u8>, text: &str) {
     response.extend_from_slice(text.as_bytes());
 }
 
+fn parse_plain_credentials(response: &str) -> Option<(String, String)> {
+    use base64::Engine;
+
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(response.trim())
+        .ok()?;
+    let mut fields = decoded.splitn(3, |byte| *byte == 0);
+    let authzid = fields.next()?;
+    let username = fields.next()?;
+    let password = fields.next()?;
+    if username.is_empty() || (!authzid.is_empty() && authzid != username) {
+        return None;
+    }
+    Some((
+        String::from_utf8(username.to_vec()).ok()?,
+        String::from_utf8(password.to_vec()).ok()?,
+    ))
+}
+
 async fn write_line(writer: &mut ClientWriter, line: &str) -> Result<()> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\r\n").await?;
@@ -2033,6 +2124,29 @@ mod tests {
         ContentAvailability, Mailbox, MailboxAttributes, MailboxId, MessageId, MessageIdentity,
         SyncState,
     };
+
+    #[test]
+    fn sasl_plain_requires_matching_authzid_and_three_fields() {
+        let encode = |value: &[u8]| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(value)
+        };
+
+        assert_eq!(
+            parse_plain_credentials(&encode(b"\0alice\0secret")),
+            Some(("alice".to_string(), "secret".to_string()))
+        );
+        assert_eq!(
+            parse_plain_credentials(&encode(b"alice\0alice\0secret")),
+            Some(("alice".to_string(), "secret".to_string()))
+        );
+        assert_eq!(
+            parse_plain_credentials(&encode(b"bob\0alice\0secret")),
+            None
+        );
+        assert_eq!(parse_plain_credentials(&encode(b"\0alice")), None);
+        assert_eq!(parse_plain_credentials("not-base64!"), None);
+    }
 
     #[test]
     fn list_patterns_support_star_and_percent() {

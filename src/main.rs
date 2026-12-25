@@ -98,6 +98,7 @@ async fn start_sync_scheduler(
     credentials: Arc<dyn CredentialProvider>,
     polling_interval: Duration,
     full_reconciliation_interval: Duration,
+    syncable_accounts: &[String],
 ) -> Result<Option<SyncSchedulerRuntime>> {
     let accounts = service
         .list_accounts()
@@ -110,6 +111,13 @@ async fn start_sync_scheduler(
     });
     let mut enabled = 0;
     for account in &accounts {
+        if !syncable_accounts.iter().any(|name| name == &account.name) {
+            log::info!(
+                "synchronization disabled for account {}: lifecycle is not active",
+                account.name
+            );
+            continue;
+        }
         if credentials.is_available(&account.auth).await {
             scheduler.register_account_with_backoff(
                 account.id,
@@ -2181,14 +2189,21 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         return Ok(());
     }
     let backend = Arc::clone(&service);
+    let syncable_accounts = account_configs
+        .iter()
+        .filter(|configured| configured.lifecycle.synchronizes())
+        .map(|configured| configured.name.clone())
+        .collect::<Vec<_>>();
     let sync_scheduler = start_sync_scheduler(
         Arc::clone(&service),
         Arc::clone(&credentials),
         config.polling_interval,
         config.full_reconciliation_interval,
+        &syncable_accounts,
     )
     .await?;
     let local_user = std::env::var("IMAPCACHEPROXY_LOCAL_USER")
+        .or_else(|_| std::env::var("IMAPCACHEPROXY_LOCAL_USERNAME"))
         .ok()
         .filter(|user| !user.trim().is_empty())
         .unwrap_or_else(|| "local".to_string());
