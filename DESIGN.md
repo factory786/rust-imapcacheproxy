@@ -1652,7 +1652,11 @@ General notifications and authentication prompts are separate subsystems.
 title, body, severity, and optional deduplication key. The desktop backend uses
 the freedesktop D-Bus notification service through `notify-rust`; failure to
 reach a session bus or notification daemon falls back to structured logging.
-Notification content never includes credentials.
+A failed delivery does not consume the deduplication cooldown, and startup
+notification attempts retry briefly so a notification daemon that is still
+starting can receive the notice. Notification content never includes
+credentials. `server notify-test` sends one notice synchronously and reports
+the exact backend error, including whether `DBUS_SESSION_BUS_ADDRESS` is unset.
 
 `src/auth_attention.rs` decides how to ask for an account credential after an
 authentication failure, and after startup finds an active or pending account

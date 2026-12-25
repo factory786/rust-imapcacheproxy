@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, and runtime usability fixes G127–G129 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G130 are implemented. G128 and G129 remain partial pending operator confirmation that non-INBOX folders now list messages; G130 adds the diagnostics needed to identify the remaining upstream failure. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4476,7 +4476,13 @@ confirms that affected folders now list messages.
 
 **Commit:** `3e841e4`; merge commit `b849e5b`.
 
-## G129 — Isolate mailbox synchronization failures ✅
+## G129 — Isolate mailbox synchronization failures 🟡 Partial
+
+**Reopened (2026-12-15):** The operator still reports empty message lists for
+Sent Items, Junk E-Mails, and every mailbox except INBOX and Drafts. The
+per-mailbox isolation is implemented and tested, but it did not resolve the
+observed empty folders. G130 adds per-mailbox message counts, UID state, and
+persisted last errors so the remaining upstream failure can be identified.
 
 **Decision links:** D072.
 
@@ -4512,6 +4518,41 @@ confirms that affected folders now list messages.
   configured test targets passing.
 
 **Commit:** `1350377`; merge commit `adcaeed`.
+
+## G130 — Desktop notification and per-mailbox synchronization diagnostics ✅
+
+**Decision links:** D068, D072.
+
+**Acceptance criteria:**
+- `server notify-test` sends one desktop notification and reports the exact
+  backend error when delivery fails, including a missing session-bus address.
+- A failed notification does not start the deduplication cooldown, and startup
+  notification delivery retries briefly.
+- `sync status` reports every mailbox's synchronization status, UIDVALIDITY,
+  UIDNEXT, known message count, cached message count, and last error.
+- An exact Claws Mail envelope FETCH request returns the requested headers for a
+  non-INBOX mailbox.
+- Validation passes formatting, check, clippy, and the full test suite.
+
+**Implementation evidence (2026-12-15):**
+- `src/cli.rs` and `src/main.rs` add `server notify-test`, which sends through
+  `DesktopNoticeSink` and prints the backend error.
+- `src/notifications.rs` starts the deduplication cooldown only after successful
+  delivery; `src/auth_attention.rs` retries a failed startup notification three
+  times at two-second intervals.
+- `src/database/health.rs` adds `MailboxHealth` with UID state, message counts,
+  synchronization status, and the persisted last error.
+- `src/main.rs` includes per-mailbox details in `sync status` text and JSON.
+- Test:
+  `tests/imap_integration.rs::claws_envelope_fetch_lists_a_non_inbox_mailbox`
+  issues Claws Mail's exact `UID FETCH 1:* (UID FLAGS RFC822.SIZE
+  BODY.PEEK[HEADER.FIELDS (...)])` request.
+- Validation: `cargo fmt --check`, `cargo check --all-targets`,
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed with 346 library tests, 27 IMAP integration tests, and all other
+  configured test targets passing.
+
+**Commit:** `b8460a0`.
 
 # 16. Completion criteria
 

@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `server notify-test` sends one desktop notification and reports the exact
+  backend error, making dunst or session-bus delivery problems visible
+  (G130; D068).
+- `sync status` now reports per-mailbox synchronization status, UIDVALIDITY,
+  UIDNEXT, known and cached message counts, and the persisted last error
+  (G130; D072).
 - Sequence sets are parsed as ranges, so `UID FETCH 1:*` and other open ranges
   work for mailboxes with large UIDs. `UIDNEXT` now always exceeds the highest
   stored UID, keeping Sent Items and other high-UID folders visible to clients
@@ -32,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A failed desktop notification no longer starts the deduplication cooldown,
+  and startup notification attempts retry briefly while a notification daemon
+  starts (G130; D068).
 - Synchronization now continues with later mailboxes when one mailbox cannot be
   examined or synchronized. The failed mailbox is marked and logged, and the
   account reports the aggregated failure after the pass, so one broken folder no

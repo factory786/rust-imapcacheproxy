@@ -127,8 +127,14 @@ impl AuthAttention {
         if let Err(error) = std::thread::Builder::new()
             .name("auth-notification".to_string())
             .spawn(move || {
-                if notifications.notify(&notice) {
-                    log::info!("desktop notification: {}", notice.title);
+                for attempt in 0..3 {
+                    if notifications.notify(&notice) {
+                        log::info!("desktop notification: {}", notice.title);
+                        return;
+                    }
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
                 }
             })
         {

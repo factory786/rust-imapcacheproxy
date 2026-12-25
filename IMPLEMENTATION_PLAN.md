@@ -1629,22 +1629,35 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility, prompt presentation, and mailbox failure isolation | G128, G129 | 🟡 Partial (G128), G129 complete | D071, D072 |
+| 30 | Mailbox visibility, prompt presentation, mailbox failure isolation, and runtime diagnostics | G128, G129, G130 | 🟡 Partial (G130 complete) | D068, D071, D072 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
-G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
+G128 and G129 remain partial pending operator confirmation. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
 26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
 Milestone 28 adds per-account dynamic authentication attention and the generic
 desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
-the native authentication prompt presentation, and per-mailbox synchronization
-failure isolation.
+the native authentication prompt presentation, per-mailbox synchronization
+failure isolation, and notification/per-mailbox diagnostics.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G130 — Desktop notification and mailbox synchronization diagnostics
+
+- **Operator report:** Dunst showed no notification from a running
+  `server run`, and all non-INBOX mailboxes still showed no messages.
+- **Cause:** Notification delivery was best effort but had no direct diagnostic
+  command, and a failed delivery consumed the deduplication cooldown. Sync
+  status exposed only account-level errors, not which mailbox was empty or why.
+- **Fix:** Add `server notify-test`; retry failed startup notifications briefly;
+  start notification cooldowns only after successful delivery; expose
+  per-mailbox status, UID state, message counts, and last error in
+  `sync status`; and add a regression test for Claws Mail's exact envelope FETCH.
+- **Compatibility:** No schema or protocol change.
+
 ## 2026-12-15 — G129 — Per-mailbox synchronization isolation
 
 - **Operator report:** After the G128 large-UID fix, Sent Items still showed no

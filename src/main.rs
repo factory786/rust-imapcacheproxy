@@ -23,6 +23,7 @@ use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
+use imapcacheproxy::notifications::{DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink};
 use imapcacheproxy::secrets::SecretInput;
 use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
@@ -588,6 +589,29 @@ fn ensure_control_ok(response: &ControlResponse) -> Result<()> {
             "control request failed: {}",
             response.error.as_deref().unwrap_or("unknown error")
         )
+    }
+}
+
+fn server_notify_test() -> Result<()> {
+    let notice = Notice::new(
+        NoticeSeverity::Info,
+        "imapcacheproxy notification test",
+        "If this is visible, desktop notifications are delivered to the current session bus.",
+    );
+    match DesktopNoticeSink.send(&notice) {
+        Ok(()) => {
+            println!("desktop notification sent");
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("desktop notification failed: {error}");
+            if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+                eprintln!(
+                    "DBUS_SESSION_BUS_ADDRESS is unset; run this command in the desktop session that owns the dunst server"
+                );
+            }
+            anyhow::bail!("desktop notification backend rejected the notice")
+        }
     }
 }
 
@@ -1355,6 +1379,17 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
                     "last_error": account.last_error,
                     "pending_downloads": account.pending_downloads,
                     "pending_operations": account.pending_operations,
+                    "mailboxes": account.mailbox_details.iter().map(|mailbox| {
+                        serde_json::json!({
+                            "name": mailbox.name,
+                            "status": format!("{:?}", mailbox.status),
+                            "uidvalidity": mailbox.uidvalidity,
+                            "uidnext": mailbox.uidnext,
+                            "known_messages": mailbox.known_messages,
+                            "cached_messages": mailbox.cached_messages,
+                            "last_error": mailbox.last_error,
+                        })
+                    }).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>();
@@ -1369,6 +1404,22 @@ async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
                 account.pending_downloads,
                 account.pending_operations
             );
+            for mailbox in &account.mailbox_details {
+                println!(
+                    "  {}\t{:?}\tknown={}\tcached={}\tuidvalidity={:?}\tuidnext={:?}{}",
+                    mailbox.name,
+                    mailbox.status,
+                    mailbox.known_messages,
+                    mailbox.cached_messages,
+                    mailbox.uidvalidity,
+                    mailbox.uidnext,
+                    mailbox
+                        .last_error
+                        .as_deref()
+                        .map(|error| format!("\tlast_error={error}"))
+                        .unwrap_or_default()
+                );
+            }
         }
     }
     database.close().await?;
@@ -1527,6 +1578,7 @@ async fn main() -> Result<()> {
                 .await
             }
             ServerCommand::CheckConfig(args) => check_config(&args),
+            ServerCommand::NotifyTest(_) => server_notify_test(),
         },
         Some(Command::Config { command }) => match command {
             ConfigCommand::Show(args) => show_config(&args),
