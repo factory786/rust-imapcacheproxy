@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–27 complete; cached-only access, capability-based auto authentication, operator GUI, and single-user runtime prompt authentication goals G117–G120, G122, G123, and G124 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support. G121 is deferred as obsolete. Milestone 26 is partial only because G121 no longer applies.
+**Status:** Active development — Milestones 21–25 and 27 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, and single-user runtime prompt authentication goals G117–G120, G122, G123, and G124 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
