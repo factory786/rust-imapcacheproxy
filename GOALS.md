@@ -4585,7 +4585,7 @@ G131 then added reconnect-and-continue for that network failure.
   passed with 348 library tests, 27 IMAP integration tests, and all other
   configured test targets passing.
 
-**Commit:** pending.
+**Commit:** `4f917f4`.
 
 # 16. Completion criteria
 
