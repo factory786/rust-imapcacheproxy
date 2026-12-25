@@ -998,8 +998,28 @@ Requirements:
    values remain a compatibility fallback.
 10. Cached message content is stored in plaintext according to the storage
     design. Runtime authentication protects credential material only.
+11. General user notifications are a separate subsystem from authentication.
+    They use the freedesktop D-Bus notification service where available and
+    fall back to structured logging. They must never carry credentials.
+12. Each account has a non-secret proactive prompt policy: `ask`, `notify`, or
+    `silent`. The policy is stored with account metadata and is configurable
+    through `account add --auth-prompt` and `account auth-prompt`.
+13. Startup must not open a GUI or terminal credential prompt. Dynamic
+    attention applies only after the server is ready, when upstream
+    authentication is rejected or expires. `ask` opens the native prompt when a
+    graphical display is available; `notify` sends a desktop notification;
+    `silent` logs only. If a GUI cannot be opened, the notification or log must
+    include the exact `auth start` command.
+14. A failed authentication must emit at most one prompt or notification per
+    account per cooldown window and must pause that account's synchronization
+    schedule until a new credential is supplied.
+15. `auth prompt <account>` must open the same native authentication surface
+    and use the existing control socket and in-memory credential path.
+16. Notifications and prompts must not expose secrets through arguments,
+    environment variables, logs, diagnostics, or persistent state.
 
-**Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067.
+**Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067,
+D068.
 
 ## 12. Reliability and Performance
 

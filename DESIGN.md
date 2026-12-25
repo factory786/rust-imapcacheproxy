@@ -1600,6 +1600,57 @@ message content is out of scope.
 
 **Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067.
 
+### 10.4.1 Dynamic authentication attention and notifications
+
+General notifications and authentication prompts are separate subsystems.
+
+`src/notifications.rs` owns the generic notification contract. It accepts a
+title, body, severity, and optional deduplication key. The desktop backend uses
+the freedesktop D-Bus notification service through `notify-rust`; failure to
+reach a session bus or notification daemon falls back to structured logging.
+Notification content never includes credentials.
+
+`src/auth_attention.rs` decides how to ask for an account credential after an
+authentication failure:
+
+```text
+authentication failure
+  -> read per-account auth_prompt policy
+  -> ask:    native prompt when DISPLAY or WAYLAND_DISPLAY exists
+             otherwise generic notification
+  -> notify: generic notification
+  -> silent: log the auth start command
+  -> pause the account's scheduler entry until a new credential is supplied
+```
+
+The per-account policy is `ask`, `notify`, or `silent`; its default is `ask`.
+It is persisted in the account's non-secret settings JSON and exposed through
+`account add --auth-prompt` and `account auth-prompt`. Startup does not open a
+GUI. Startup continues to print the same `auth start` directions.
+
+The native prompt is launched as the current executable:
+
+```text
+imapcacheproxy auth prompt <account>
+  --database-path <path>
+  --storage-path <path>
+  --control-socket <path>
+```
+
+The command opens the native eframe authentication view with the account
+preselected. It submits through the existing control socket and
+`CredentialStore`, exactly like `auth gui`. Secrets are not placed in the
+spawned process arguments or environment; inherited
+`IMAPCACHEPROXY_PASSWORD_*` variables are removed from the prompt child.
+
+Attention is rate-limited per account. A failed authentication also removes
+the account from the scheduler. A later `auth start`, `auth revoke`, or other
+control operation that reloads credentials re-registers the account when a
+credential is available. Network and TLS failures do not trigger authentication
+prompts.
+
+**Decision references:** D068.
+
 ## 10.5 Operator GUI
 
 The operator GUI is a second presentation layer over the existing CLI command

@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, and single-user runtime prompt authentication goals G117–G120, G122, G123, and G124 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, and dynamic authentication attention goals G117–G120, G122–G125 are implemented. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4230,6 +4230,78 @@ device-code enrollment remains CLI-only. Secret-bearing GUI actions require
 Unix file-descriptor transport.
 
 **Commit:** `e3ed89a`.
+
+---
+
+## G125 — Dynamic authentication attention and desktop notifications ✅
+
+**Decision links:** D068.
+
+**Acceptance criteria:**
+- General notifications are an independent subsystem and never carry secrets.
+- Desktop notifications use freedesktop D-Bus where available and fall back to
+  logging.
+- Each account has an `ask`, `notify`, or `silent` authentication prompt policy
+  persisted with non-secret account metadata.
+- Startup does not open a prompt; it continues to print `auth start` directions.
+- An upstream authentication rejection triggers at most one prompt or
+  notification per account during a cooldown and pauses that account's
+  synchronization schedule.
+- `auth prompt <account>` opens the native authentication view with the account
+  preselected and submits through the existing control plane.
+- Prompt subprocess arguments and inherited environment contain no upstream
+  secret; network and TLS failures do not trigger authentication prompts.
+- Tests cover policy persistence, CLI configuration, notification dispatch, and
+  hint generation.
+
+**Implementation evidence (2026-12-15, Milestone 28):**
+- `src/notifications.rs` defines `Notice`, `NoticeSink`,
+  `DesktopNoticeSink`, and `NotificationService`. The desktop sink uses
+  `notify-rust`; delivery failures are logged with the notice body. Notices with
+  the same deduplication key are suppressed during the service cooldown.
+- `src/auth_attention.rs` defines `AuthAttention`,
+  `authentication_failed`, `auth_start_hint`, display detection, a ten-minute
+  per-account attention cooldown, and non-blocking prompt spawning.
+- `AuthAttention` asks the native prompt only when the account policy is `ask`
+  and `DISPLAY` or `WAYLAND_DISPLAY` is present. Otherwise it sends a generic
+  notification. `silent` logs only.
+- The prompt child removes inherited `IMAPCACHEPROXY_PASSWORD_*` variables and
+  receives only database, storage, and control-socket paths.
+- `src/main.rs` reads the account policy after an upstream
+  `Error::Authentication`, marks the account failed, unregisters its scheduler
+  entry, and invokes `AuthAttention`. A later control-plane reload re-registers
+  the account when a credential is available.
+- `AuthPromptMode` is stored in the account settings JSON. `AccountConfig`,
+  TOML import/export, `AccountSpec`, and account show expose the policy.
+- CLI additions: `account add --auth-prompt`,
+  `account auth-prompt <name> --mode`, and `auth prompt <name>`.
+- `auth prompt` opens `src/gui/native.rs::run_prompt`, which preselects the
+  account in the existing native authentication form and uses `Operator` and
+  the control socket.
+
+**Tests added:**
+- `notifications::tests::deduplicates_notices_during_cooldown`
+- `notifications::tests::backend_failure_is_reported_to_log_and_not_panicked`
+- `auth_attention::tests::hints_are_method_specific`
+- `auth_attention::tests::display_detection_accepts_either_display_variable`
+- `auth_attention::tests::notify_policy_sends_a_generic_notice`
+- `tests/control_plane.rs::account_auth_prompt_policy_is_configurable`
+- `database::accounts::tests::account_configs_round_trip_policy` now covers
+  policy persistence and update.
+
+**Validation:** `cargo fmt --check`, `cargo check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The suite has 331 library tests, 3 control-plane tests, 1 GUI test, 4
+codec smoke tests, 21 IMAP integration tests, 3 RPC adapter tests, and 3
+synchronization adapter tests passing (366 passed total). The real-client test
+remains ignored by design.
+
+**Known limitations:** The native prompt event loop was not run in the
+headless testing environment; the command path and GUI backend compile, and the
+shared operator backend is covered by existing GUI tests. Desktop notification
+delivery depends on a freedesktop notification daemon in the operator session.
+
+**Commit:** `ea57399`.
 
 ---
 
