@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A mailbox that loses the upstream connection no longer prevents every later
+  mailbox from synchronizing. The engine reconnects, retries that mailbox once,
+  and continues with later mailboxes on a fresh connection (G131; D072).
 - `LIST` now returns each account's non-selectable hierarchy root so clients
   discover mailboxes as `<account>/INBOX`, `<account>/Sent`, and so on instead
   of only seeing flat account-scoped names (G126).

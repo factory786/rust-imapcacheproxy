@@ -601,9 +601,10 @@ Each account has an independent synchronization lifecycle. A failure in one acco
 - Maintain independent per-account connection and authentication state.
 - Isolate per-account failures.
 - Isolate per-mailbox discovery and synchronization failures, recording the
-  failed mailbox and continuing with later mailboxes. Authentication, TLS, and
-  network failures still stop the account pass because later mailboxes cannot
-  use the broken connection.
+  failed mailbox and continuing with later mailboxes. When a mailbox loses the
+  upstream connection, reconnect and retry it once, then continue with later
+  mailboxes on the fresh connection if the retry also fails. Authentication and
+  TLS failures still stop the account pass.
 - Preserve stored UID state when discovery cannot read it because an EXAMINE
   failed; a temporary failure must not erase the mailbox generation or its
   cached messages.
