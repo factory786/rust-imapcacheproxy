@@ -664,6 +664,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn select_reports_an_unsynchronized_mailbox_instead_of_an_empty_one() {
+        let env = setup().await;
+        let account = env.account_id;
+        let scheduler = Arc::new(crate::upstream::SyncScheduler::new(
+            crate::upstream::SchedulerConfig::default(),
+        ));
+        scheduler.register_account(account, 0);
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![account]).unwrap();
+        let backend = Arc::new(LocalBackend::new(
+            Arc::clone(&env.database),
+            Arc::clone(&env.store),
+        ));
+        let server = bind_with_sync_demand(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+            backend,
+            Arc::new(auth),
+            None,
+            Some(Arc::clone(&scheduler)),
+        )
+        .await
+        .unwrap();
+        let mut client = TestClient::connect(server.local_addr).await;
+        assert!(client.line().await.starts_with("* OK"));
+        assert!(client
+            .command("A1", "A1 LOGIN \"alice\" \"secret\"")
+            .await
+            .contains("A1 OK"));
+        let select = client.command("A2", "A2 SELECT \"work/Archive\"").await;
+        assert!(select.contains("A2 NO"), "{select}");
+        assert!(select.contains("not available yet"), "{select}");
+        assert!(scheduler.has_demand(account));
+        let _ = client.command("A3", "A3 LOGOUT").await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn client_can_list_select_search_and_fetch_cached_messages() {
         let env = setup().await;
         let server = start(&env).await;

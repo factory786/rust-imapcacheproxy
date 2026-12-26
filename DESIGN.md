@@ -634,6 +634,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   observes the pending demand, preempts, and claims the mailbox when it starts
   it. This makes the no-slot fallback work with the default account connection
   limit of one.
+- `SELECT`/`EXAMINE` waits up to ten seconds for a mailbox that has never
+  completed a synchronization and has no local messages. Discovery exposes
+  UIDVALIDITY, so without this wait the proxy would answer `0 EXISTS` for a
+  mailbox that was only discovered, not synchronized. If the wait expires, the
+  command returns `NO [UNAVAILABLE]` with the stored last error. A mailbox that
+  has completed an empty synchronization is returned normally as empty. `STATUS`
+  remains non-blocking.
 - Return the account pass as successful when only individual mailboxes failed.
   `AccountSyncReport.failed_mailboxes` carries their names and errors. This
   keeps upstream authentication success visible even when one folder fails,

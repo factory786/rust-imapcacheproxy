@@ -214,7 +214,13 @@ connection and the running pass is not disturbed. If no slot is free, the
 running pass abandons the current mailbox at the next safe boundary: partial
 metadata is retained, the mailbox is not recorded as failed, and it is retried
 on a later pass. Repeated demand for the same mailbox coalesces into one
-synchronization, and demand does not block the client command that raised it.
+synchronization. `STATUS` never blocks. `SELECT`/`EXAMINE` may wait up to a
+bounded interval when the mailbox has never completed a synchronization and has
+no local messages, so the first view is not a misleading empty mailbox. If the
+mailbox is still unsynchronized when the interval expires, the command must
+return an explicit unavailable response with the last synchronization error
+rather than `0 EXISTS`. A mailbox with a completed empty synchronization must
+still be reported as empty.
 When the parallel worker cannot obtain a connection slot, the demand must stay
 pending for the running pass rather than being discarded. The running pass
 claims the demanded mailbox when it starts it, and the worker must not run the
