@@ -1703,7 +1703,9 @@ The native prompt is a borderless, fixed-size eframe window centered on the
 active monitor through `ViewportCommand::center_on_screen`. It omits window
 manager decorations, uses a medium window size, requests viewport focus, places
 keyboard focus in the secret field, submits on Enter, and provides Close and
-Escape actions so it remains dismissible outside a window manager. A successful
+Escape actions so it remains dismissible outside a window manager. Focus
+requests are retried for up to 120 frames because the window manager may grant
+viewport focus several frames after the window appears. A successful
 submission closes the window; a failed submission keeps it open and shows the
 error. The prompt is a focused authentication surface, not the full operator
 GUI.
@@ -1726,7 +1728,15 @@ spawned process arguments or environment; inherited
 Attention is rate-limited per account. Authentication failures and startup
 checks use a ten-minute window; client-login checks use a one-minute window so
 a user action can prompt again after a missed or dismissed startup prompt. A
-failed authentication also removes the account from the scheduler. A later `auth start`, `auth revoke`, or other
+failed authentication also removes the account from the scheduler.
+
+Credential submission reports storage and verification separately. The control
+runtime logs and notifies that a credential was stored, then the first
+successful synchronization for that account logs and notifies upstream
+acceptance. An upstream rejection logs and notifies the failure and removes the
+pending-verification state. `auth start` prints `stored` with
+`upstream_verification: pending`; it never claims upstream acceptance before a
+synchronization attempt. A later `auth start`, `auth revoke`, or other
 control operation that reloads credentials re-registers the account when a
 credential is available. Network and TLS failures do not trigger authentication
 prompts.

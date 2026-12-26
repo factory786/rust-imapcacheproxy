@@ -1014,9 +1014,12 @@ Requirements:
    IMAP client login must apply the same policy when an accessible account
    still has no runtime credential.
 5. A running server accepts authentication for an account through `auth start`
-   and the GUI. Supplying a credential marks that account authenticated and
-   activates it. `auth revoke` removes the in-memory credential without deleting
-   the account or cached data.
+   and the GUI. Supplying a credential stores it in memory and activates the
+   account. Storage success alone must not be reported as upstream
+   authentication success: the server must log and notify the credential's
+   storage, the upstream acceptance after the first successful synchronization,
+   and any upstream rejection. `auth revoke` removes the in-memory credential
+   without deleting the account or cached data.
 6. The operator interface supports listing authentication state, starting
    authentication for an account, and revoking runtime credentials. State
    reports never include secret material.
@@ -1040,9 +1043,10 @@ Requirements:
     successful server start emits a general notification with the local
     listener address, independent of how the server was launched. Important
     lifetime events must also notify: newly discovered messages, synchronization
-    failures, authentication requirements, and authentication rejection or
-    expiry. Repetitive failures may be deduplicated per account, but new-mail
-    events must not be suppressed by the authentication cooldown.
+    failures, credential storage, upstream acceptance, authentication
+    requirements, and authentication rejection or expiry. Repetitive failures
+    may be deduplicated per account, but new-mail events must not be suppressed
+    by the authentication cooldown.
 12. Each account has a non-secret proactive prompt policy: `ask`, `notify`, or
     `silent`. The policy is stored with account metadata and is configurable
     through `account add --auth-prompt` and `account auth-prompt`.
@@ -1052,10 +1056,14 @@ Requirements:
     policy. `ask` opens the native prompt when a graphical display
     is available; `notify` sends a desktop notification; `silent` logs only. If
     a GUI cannot be opened, the notification or log must include the exact
-    `auth start` command.
+    `auth start` command. The native prompt must move keyboard focus to the
+    secret field, submit on Enter, keep validation errors visible, and close
+    after a successful submission.
 14. A failed authentication must emit at most one prompt or notification per
     account per cooldown window and must pause that account's synchronization
-    schedule until a new credential is supplied.
+    schedule until a new credential is supplied. Authentication failures and
+    startup checks use a ten-minute window; a client-login check uses a
+    one-minute window so a deliberate user action can reopen a missed prompt.
 15. `auth prompt <account>` must open the same native authentication surface
     and use the existing control socket and in-memory credential path.
 16. Notifications and prompts must not expose secrets through arguments,

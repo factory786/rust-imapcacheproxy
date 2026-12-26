@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G135 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G136 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4691,6 +4691,40 @@ G131 then added reconnect-and-continue for that network failure.
   `cargo check`, and `cargo clippy -D warnings` passed.
 
 **Commit:** `852973a`.
+
+## G136 — Credential status feedback and reliable prompt focus ✅
+
+**Decision links:** D077.
+
+**Acceptance criteria:**
+- Supplying a credential logs and notifies that it was stored, without claiming
+  upstream acceptance.
+- The first successful synchronization after storage logs and notifies upstream
+  acceptance.
+- An upstream rejection logs and notifies the failure, respecting `silent`.
+- `auth start` prints stored/pending status rather than claiming authentication
+  succeeded.
+- The native prompt keeps requesting window and secret-field focus until the
+  field has focus or a two-second attempt budget expires.
+- The auth page opened by `gui --page auth` also focuses the secret field.
+
+**Implementation evidence (2026-12-15):**
+- `src/auth_attention.rs` adds `credential_stored`,
+  `credential_store_failed`, `synchronization_succeeded`, and pending
+  authentication state.
+- `src/control.rs` reports credential storage success/failure through
+  `AuthAttention`; `ControlRuntimeConfig` accepts the optional attention
+  context.
+- `src/main.rs` reports synchronization success to `AuthAttention` and updates
+  `auth start` text/JSON to `stored` with `upstream_verification: pending`.
+- `src/gui/native.rs` retries viewport and password focus for up to 120 frames
+  and focuses the auth page.
+- Tests:
+  `auth_attention::tests::credential_and_upstream_status_are_notified`.
+- Validation: 356 library tests, 27 IMAP integration tests, `cargo fmt`,
+  `cargo check`, and `cargo clippy -D warnings` passed.
+
+**Commit:** pending.
 
 # 16. Completion criteria
 

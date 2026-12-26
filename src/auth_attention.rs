@@ -1,6 +1,6 @@
 //! Best-effort dynamic authentication attention: GUI prompt, notification, or log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -44,6 +44,7 @@ pub struct AuthAttention {
     credentials: Arc<dyn CredentialProvider>,
     notifications: Arc<NotificationService>,
     last_attention: Mutex<HashMap<String, Instant>>,
+    pending_authentication: Mutex<HashSet<String>>,
 }
 
 impl AuthAttention {
@@ -58,11 +59,25 @@ impl AuthAttention {
             credentials,
             notifications: Arc::new(NotificationService::desktop(ATTENTION_COOLDOWN)),
             last_attention: Mutex::new(HashMap::new()),
+            pending_authentication: Mutex::new(HashSet::new()),
         }
     }
 
     /// React to an upstream authentication failure without blocking synchronization work.
     pub async fn authentication_failed(&self, account: &str) {
+        log::warn!("upstream authentication failed for {account}");
+        self.pending_authentication
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(account);
+        if self.account_prompt_mode(account).await != Some(AuthPromptMode::Silent) {
+            self.notify(
+                NoticeSeverity::Error,
+                format!("auth:{account}:failed"),
+                format!("Authentication failed for {account}"),
+                "Upstream rejected the credential; synchronization is paused.".to_string(),
+            );
+        }
         self.account_attention(
             account,
             "Upstream authentication was rejected",
@@ -70,6 +85,53 @@ impl AuthAttention {
             ATTENTION_COOLDOWN,
         )
         .await;
+    }
+
+    /// Report that a credential was stored and upstream verification started.
+    pub async fn credential_stored(&self, account: &str, method: AuthMethod) {
+        log::info!(
+            "stored runtime credential for {account} ({}); synchronization is starting",
+            method.as_str()
+        );
+        self.pending_authentication
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account.to_string());
+        self.notify(
+            NoticeSeverity::Info,
+            format!("auth:{account}:stored"),
+            format!("Credential stored for {account}"),
+            "Verifying upstream authentication; synchronization is starting.".to_string(),
+        );
+    }
+
+    /// Report that applying a credential failed.
+    pub async fn credential_store_failed(&self, account: &str, error: &str) {
+        log::warn!("could not apply credential for {account}: {error}");
+        self.notify(
+            NoticeSeverity::Error,
+            format!("auth:{account}:store-failed"),
+            format!("Authentication for {account} failed"),
+            error.to_string(),
+        );
+    }
+
+    /// Report that upstream accepted a previously stored credential.
+    pub async fn synchronization_succeeded(&self, account: &str) {
+        let pending = self
+            .pending_authentication
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(account);
+        if pending {
+            log::info!("upstream authentication succeeded for {account}");
+            self.notify(
+                NoticeSeverity::Info,
+                format!("auth:{account}:succeeded"),
+                format!("Authentication succeeded for {account}"),
+                "Upstream accepted the credential; synchronization is running.".to_string(),
+            );
+        }
     }
 
     /// Ask for a credential at startup when an account has none yet.
@@ -165,7 +227,12 @@ impl AuthAttention {
         let hint = auth_start_hint(account, method);
         let title = format!("Account {account} needs sign-in");
         let body = format!("{reason}. Run: {hint}");
+        let display = display_available();
         log::info!("authentication required for {account}: {hint}");
+        log::info!(
+            "authentication attention for {account}: policy={:?}, display_available={display}, reason={reason}",
+            config.auth_prompt
+        );
 
         match config.auth_prompt {
             AuthPromptMode::Silent => {}
@@ -173,18 +240,26 @@ impl AuthAttention {
                 self.notify(NoticeSeverity::Warning, dedup_key, title, body);
             }
             AuthPromptMode::Ask => {
-                if !display_available() {
+                if !display {
+                    log::warn!(
+                        "no graphical display is available for {account}; sending a notification instead of opening the authentication prompt"
+                    );
                     self.notify(NoticeSeverity::Warning, dedup_key, title, body);
                     return;
                 }
                 if self.is_in_cooldown(account, cooldown) {
+                    log::info!("authentication prompt for {account} is in cooldown");
                     return;
                 }
-                if let Err(error) = self.spawn_prompt(account) {
-                    log::warn!("could not open authentication prompt for {account}: {error}");
-                    self.notify(NoticeSeverity::Warning, dedup_key, title, body);
-                } else {
-                    self.mark_attention(account);
+                match self.spawn_prompt(account) {
+                    Ok(pid) => {
+                        log::info!("opened authentication prompt for {account} (pid {pid})");
+                        self.mark_attention(account);
+                    }
+                    Err(error) => {
+                        log::warn!("could not open authentication prompt for {account}: {error}");
+                        self.notify(NoticeSeverity::Warning, dedup_key, title, body);
+                    }
                 }
             }
         }
@@ -246,7 +321,7 @@ impl AuthAttention {
             .insert(account.to_string(), Instant::now());
     }
 
-    fn spawn_prompt(&self, account: &str) -> std::io::Result<()> {
+    fn spawn_prompt(&self, account: &str) -> std::io::Result<u32> {
         let executable = std::env::current_exe()?;
         let control_socket = self
             .config
@@ -276,18 +351,22 @@ impl AuthAttention {
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()?;
+        let pid = child.id();
+        let account = account.to_string();
         std::thread::Builder::new()
             .name("auth-prompt-wait".to_string())
             .spawn(move || match child.wait() {
                 Ok(status) if !status.success() => {
-                    log::warn!("authentication prompt exited with {status}");
+                    log::warn!("authentication prompt for {account} exited with {status}");
                 }
-                Ok(_) => {}
+                Ok(status) => {
+                    log::info!("authentication prompt for {account} exited with {status}")
+                }
                 Err(error) => log::warn!("could not wait for authentication prompt: {error}"),
             })?;
-        Ok(())
+        Ok(pid)
     }
 }
 
@@ -386,6 +465,7 @@ mod tests {
                 credentials,
                 notifications,
                 last_attention: Mutex::new(HashMap::new()),
+                pending_authentication: Mutex::new(HashSet::new()),
             },
             count,
             path,
@@ -482,6 +562,32 @@ mod tests {
         available.authentication_required_if_missing("work").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(count.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn credential_and_upstream_status_are_notified() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Ask).await;
+
+        attention
+            .credential_stored("work", AuthMethod::Password)
+            .await;
+        wait_for_notice(&count).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        attention.synchronization_succeeded("work").await;
+        wait_for_notice_count(&count, 2).await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        attention.synchronization_succeeded("work").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        attention
+            .credential_store_failed("work", "control socket unavailable")
+            .await;
+        wait_for_notice_count(&count, 3).await;
+        assert_eq!(count.load(Ordering::SeqCst), 3);
         let _ = std::fs::remove_file(path);
     }
 

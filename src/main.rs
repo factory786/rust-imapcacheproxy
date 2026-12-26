@@ -201,6 +201,7 @@ async fn start_sync_scheduler(
                 }
                 match &outcome.result {
                     Ok(report) => {
+                        attention.synchronization_succeeded(&account.name).await;
                         attention
                             .synchronization_discovered(
                                 &account.name,
@@ -1954,12 +1955,13 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             serde_json::json!({
                 "account": args.name,
                 "method": method.as_str(),
-                "state": "authenticated",
+                "state": "stored",
+                "upstream_verification": "pending",
             })
         );
     } else {
         println!(
-            "account {} authenticated for this server run ({})",
+            "account {} credential stored for this server run ({}); upstream verification is pending",
             args.name,
             method.as_str()
         );
@@ -2467,6 +2469,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 cached_only_serving_allowed: config.cached_only_serving,
                 credentials: Arc::clone(&credentials),
                 credential_store: Arc::clone(&credential_store),
+                attention: Some(Arc::clone(&attention)),
             },
         ));
         let control_socket = control::default_socket_path(&config);

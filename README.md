@@ -213,7 +213,9 @@ listener are ready, missing credentials and later upstream authentication
 rejections trigger the account's prompt policy. A successful local IMAP client
 login for an account that still has no runtime credential applies the same
 policy, so a mail client can open the authentication window when it starts
-using an account. The server prints the `auth start` command and keeps serving
+using an account. Supplying a credential logs and notifies that it was stored;
+the first successful synchronization then reports upstream acceptance, while an
+upstream rejection is logged and notified. The server prints the `auth start` command and keeps serving
 cached data. A successful start also sends a best-effort desktop notification
 with the local listener address. Local message listing uses UID ranges, so
 `UID FETCH 1:*` works for mailboxes with large UIDs, including Sent and archive
@@ -236,7 +238,7 @@ The policies are:
 
 | Policy | Behavior |
 |---|---|
-| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, focuses the secret field, submits with Enter, closes after success, and also closes with its Close button or Escape. |
+| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, retries focus until the secret field is active, submits with Enter, closes after success, and also closes with its Close button or Escape. |
 | `notify` | Never open the window; send a desktop notification. |
 | `silent` | Log the required `auth start` command only. |
 
