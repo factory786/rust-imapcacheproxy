@@ -97,23 +97,34 @@ pub async fn run_demand_worker<F, Fut>(
             };
             progressed = true;
             match synchronize(account, mailbox).await {
-                Ok(true) => log::info!(
-                    "client-demanded mailbox {} synchronized in parallel for account {}",
-                    mailbox,
-                    account
-                ),
-                Ok(false) => log::debug!(
-                    "no free connection slot for demanded mailbox {} of account {}; the running pass will preempt for it",
-                    mailbox,
-                    account
-                ),
-                Err(error) => log::warn!(
-                    "client-demanded mailbox {} synchronization failed for account {}: {error}",
-                    mailbox,
-                    account
-                ),
+                Ok(true) => {
+                    log::info!(
+                        "client-demanded mailbox {} synchronized in parallel for account {}",
+                        mailbox,
+                        account
+                    );
+                    scheduler.clear_demand(account, mailbox, sequence);
+                }
+                Ok(false) => {
+                    log::debug!(
+                        "no free connection slot for demanded mailbox {} of account {}; the running pass will preempt for it",
+                        mailbox,
+                        account
+                    );
+                    scheduler.requeue_demand(account, mailbox, sequence);
+                    // Give the running pass a chance to observe the demand and
+                    // preempt instead of reclaiming it in a tight loop.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => {
+                    log::warn!(
+                        "client-demanded mailbox {} synchronization failed for account {}: {error}",
+                        mailbox,
+                        account
+                    );
+                    scheduler.clear_demand(account, mailbox, sequence);
+                }
             }
-            scheduler.clear_demand(account, mailbox, sequence);
         }
         if progressed {
             continue;
@@ -227,6 +238,47 @@ mod tests {
         assert_eq!(claimed.len(), 2, "each mailbox claimed once: {claimed:?}");
         assert!(claimed.contains(&first) && claimed.contains(&second));
         assert!(!scheduler.has_demand(account));
+    }
+
+    #[tokio::test]
+    async fn demand_worker_requeues_when_no_connection_slot_is_free() {
+        use crate::mailbox::MailboxId;
+
+        let scheduler = Arc::new(SyncScheduler::new(SchedulerConfig::default()));
+        let account = AccountId::new(1);
+        let mailbox = MailboxId::new(1);
+        scheduler.register_account(account, 0);
+        scheduler.request_mailbox(account, mailbox);
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&attempts);
+        let (shutdown, receiver) = watch::channel(false);
+        let runner = tokio::spawn(run_demand_worker(
+            Arc::clone(&scheduler),
+            move |_claimed_account, _mailbox| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, String>(false)
+                }
+            },
+            receiver,
+        ));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while attempts.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(attempts.load(Ordering::SeqCst) >= 1);
+        while !scheduler.has_demand(account) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            scheduler.has_demand(account),
+            "a declined demand must remain pending for the running pass"
+        );
+        shutdown.send(true).unwrap();
+        runner.await.unwrap();
     }
 
     #[tokio::test]

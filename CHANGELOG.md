@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A client-demanded mailbox is no longer dropped when the parallel worker
+  cannot obtain a connection slot. The demand is requeued, the running account
+  pass preempts and claims it, and the claim is cleared exactly once. This
+  makes the fallback work with the default account connection limit of one
+  (G139; D081).
 - Client demand now drives synchronization priority: `SELECT`, `EXAMINE`, and
   `STATUS` register the requested mailbox as demand. With a free upstream
   connection slot the mailbox syncs in parallel; otherwise the running pass

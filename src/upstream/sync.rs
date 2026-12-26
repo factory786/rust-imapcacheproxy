@@ -510,8 +510,11 @@ async fn sync_account_with_qresync(
             account.id.get(),
             mailbox.remote_name
         );
+        let claimed_demand = context
+            .scheduler
+            .and_then(|scheduler| scheduler.claim_mailbox_demand(account.id, mailbox.id));
         let first_attempt = attempted.insert(mailbox.id);
-        let outcome = sync_mailbox_with_recovery(
+        let outcome = match sync_mailbox_with_recovery(
             source,
             context,
             account.id,
@@ -520,7 +523,19 @@ async fn sync_account_with_qresync(
             qresync,
             first_attempt,
         )
-        .await?;
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let (Some(scheduler), Some(sequence)) = (context.scheduler, claimed_demand) {
+                    scheduler.clear_demand(account.id, mailbox.id, sequence);
+                }
+                return Err(error);
+            }
+        };
+        if let (Some(scheduler), Some(sequence)) = (context.scheduler, claimed_demand) {
+            scheduler.clear_demand(account.id, mailbox.id, sequence);
+        }
         match outcome {
             MailboxOutcome::Synced(result) => {
                 context

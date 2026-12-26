@@ -628,7 +628,12 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   slot is free, an in-progress mailbox is raced against the demand signal: on
   preemption its partial metadata is retained, it is not marked failed, and
   the pass moves to the demanded mailbox next. The demand is claimed exactly
-  once, so repeated client requests coalesce and are not lost.
+  once, so repeated client requests coalesce and are not lost. If the parallel
+  worker claims demand but finds no free connection slot, it requeues the
+  demand and waits briefly instead of clearing it. The running pass then
+  observes the pending demand, preempts, and claims the mailbox when it starts
+  it. This makes the no-slot fallback work with the default account connection
+  limit of one.
 - Return the account pass as successful when only individual mailboxes failed.
   `AccountSyncReport.failed_mailboxes` carries their names and errors. This
   keeps upstream authentication success visible even when one folder fails,

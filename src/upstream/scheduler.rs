@@ -139,6 +139,32 @@ impl SyncScheduler {
         Some((mailbox, sequence))
     }
 
+    /// Claim demand for one specific mailbox. Used by the running account
+    /// pass so the parallel worker cannot run the same demand again.
+    pub fn claim_mailbox_demand(&self, account: AccountId, mailbox: MailboxId) -> Option<u64> {
+        let mut state = self.lock();
+        let key = (account, mailbox);
+        let sequence = state.demand.remove(&key)?;
+        state.claimed_demand.insert(key, sequence);
+        Some(sequence)
+    }
+
+    /// Return a claimed demand to the pending set when no connection slot is
+    /// free. A newer request that arrived during the claim stays pending and
+    /// is not overwritten. Wakes waiting workers and the running pass.
+    pub fn requeue_demand(&self, account: AccountId, mailbox: MailboxId, sequence: u64) {
+        let key = (account, mailbox);
+        let wake = {
+            let mut state = self.lock();
+            if state.claimed_demand.get(&key) != Some(&sequence) {
+                return;
+            }
+            state.claimed_demand.remove(&key);
+            *state.demand.entry(key).or_insert(sequence)
+        };
+        let _ = self.demand_watch.send(wake);
+    }
+
     /// Newest-first mailbox order among `mailboxes` demands still unclaimed.
     /// Pure peek: nothing is claimed or removed.
     pub fn demanded_mailboxes(
@@ -470,6 +496,24 @@ mod tests {
         assert_eq!(scheduler.claim_demand(account), Some((inbox, fourth)));
         scheduler.clear_demand(account, sent, second);
         scheduler.clear_demand(account, inbox, fourth);
+        assert!(!scheduler.has_demand(account));
+    }
+
+    #[test]
+    fn requeued_demand_stays_visible_and_keeps_newer_requests() {
+        let scheduler = SyncScheduler::new(SchedulerConfig::default());
+        let account = AccountId::new(1);
+        let inbox = MailboxId::new(1);
+        let first = scheduler.request_mailbox(account, inbox);
+        assert_eq!(scheduler.claim_demand(account), Some((inbox, first)));
+        scheduler.requeue_demand(account, inbox, first);
+        assert!(scheduler.has_demand(account));
+        assert_eq!(scheduler.claim_mailbox_demand(account, inbox), Some(first));
+        // A newer request during a claim must not be replaced by requeue.
+        let newer = scheduler.request_mailbox(account, inbox);
+        scheduler.requeue_demand(account, inbox, first);
+        assert_eq!(scheduler.claim_mailbox_demand(account, inbox), Some(newer));
+        scheduler.clear_demand(account, inbox, newer);
         assert!(!scheduler.has_demand(account));
     }
 
