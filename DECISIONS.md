@@ -311,12 +311,13 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D076 |
+| §12 architectural decisions | D001–D077 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
 | D075 | Missing-credential attention is triggered by local IMAP client login as well as startup and authentication failure. The native prompt focuses the secret field, submits on Enter, and closes after success. Client-login prompts use a one-minute cooldown so a user action can reopen a missed startup prompt. | The operator expected a prompt when a mail client connected, but attention was only raised at startup or after an upstream failure. The prompt also lacked focus and result behavior. | G134; `REQUIREMENTS.md` §11; `DESIGN.md` §10.4.1 |
 | D076 | Lifetime notifications cover new mail and synchronization failures, not only server startup. New-mail notices are not deduplicated; failure notices are per-account deduplicated. Silent accounts emit none. | Dunst only showed the startup notice, so authentication, new-mail, and synchronization problems were invisible during normal operation. | G135; `REQUIREMENTS.md` §11; `DESIGN.md` §10.4.1 |
+| D077 | Credential submission reports storage and upstream verification separately. The server logs and notifies credential storage, upstream acceptance after the first successful synchronization, and upstream rejection. The native prompt retries viewport and secret-field focus until the field has focus or a two-second attempt budget expires. | Reporting a stored credential as "authenticated" was misleading when the upstream password was wrong, and the prompt's one-frame focus request was often lost before the window manager granted focus. | G136; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.1 |
 
 ### 11.3 GOALS.md
 
@@ -356,6 +357,7 @@ plan, and process documents.
 | G133 bounded synchronization jobs | D074 |
 | G134 client-login authentication prompt and prompt UX | D075 |
 | G135 lifetime synchronization notifications | D076 |
+| G136 credential status feedback and reliable prompt focus | D077 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -378,7 +380,7 @@ plan, and process documents.
 | Milestone 28 dynamic authentication attention | D068 |
 | Milestone 29 runtime authentication and client compatibility | D007, D024, D068, D070 |
 | Milestone 30 mailbox visibility, reconnection, and runtime diagnostics | D068, D071, D072, D073 |
-| Milestone 31 bounded jobs, login prompting, and lifetime notifications | D074, D075, D076 |
+| Milestone 31 bounded jobs, login prompting, lifetime notifications, and status feedback | D074, D075, D076, D077 |
 
 ### 11.5 Process and overview documents
 

@@ -40,6 +40,7 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
             app.prompt_mode = true;
             app.center_on_first_frame = true;
             app.focus_password = true;
+            app.focus_attempts_remaining = 120;
             app.ensure_selections();
             Ok(Box::new(app))
         }),
@@ -62,7 +63,12 @@ pub fn run(page: GuiPage, args: &GuiArgs) -> Result<()> {
         options,
         Box::new(move |context| {
             context.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(NativeApp::new(operator, page)))
+            let mut app = NativeApp::new(operator, page);
+            if matches!(app.page, GuiPage::Auth) {
+                app.focus_password = true;
+                app.focus_attempts_remaining = 120;
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|error| anyhow::anyhow!("native GUI failed: {error}"))
@@ -152,6 +158,7 @@ struct NativeApp {
     prompt_mode: bool,
     center_on_first_frame: bool,
     focus_password: bool,
+    focus_attempts_remaining: u8,
     close_prompt: bool,
 }
 
@@ -173,6 +180,7 @@ impl NativeApp {
             prompt_mode: false,
             center_on_first_frame: false,
             focus_password: false,
+            focus_attempts_remaining: 0,
             close_prompt: false,
         };
         app.refresh();
@@ -533,6 +541,7 @@ impl NativeApp {
             .map(|account| (account.name.clone(), account.name.clone()))
             .collect::<Vec<_>>();
         let focus_password = self.focus_password;
+        let mut password_focused = false;
         let mut submit = false;
         ui.collapsing("Authenticate account", |ui| {
             Grid::new("auth_form")
@@ -562,7 +571,12 @@ impl NativeApp {
                     let password =
                         password_field(ui, "Upstream secret", &mut self.auth_form.secret);
                     if focus_password {
-                        password.request_focus();
+                        if password.has_focus() {
+                            password_focused = true;
+                        } else {
+                            password.request_focus();
+                            ui.ctx().request_repaint();
+                        }
                     }
                     text_field(
                         ui,
@@ -583,7 +597,11 @@ impl NativeApp {
             }
         });
         if focus_password {
-            self.focus_password = false;
+            if password_focused || self.focus_attempts_remaining == 0 {
+                self.focus_password = false;
+            } else {
+                self.focus_attempts_remaining = self.focus_attempts_remaining.saturating_sub(1);
+            }
         }
         if submit {
             self.submit_auth();
@@ -643,8 +661,9 @@ impl eframe::App for NativeApp {
         if self.prompt_mode && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             self.submit_auth();
         }
-        if self.prompt_mode && self.focus_password {
+        if self.focus_password {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+            ui.ctx().request_repaint();
         }
         if self.center_on_first_frame {
             if let Some(command) = egui::ViewportCommand::center_on_screen(ui.ctx()) {

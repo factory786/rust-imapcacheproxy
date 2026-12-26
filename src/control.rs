@@ -11,6 +11,7 @@ use tokio::net::{UnixListener, UnixStream};
 use crate::auth::{
     AuthMethod, AuthState, CredentialKind, CredentialStore, OAuthMetadata, StoredCredential,
 };
+use crate::auth_attention::AuthAttention;
 use crate::config::PolicyRegistry;
 use crate::config::{
     AccountConfig, AccountLifecycle, Config, SecurityMode, SyncPolicyConfig, UpstreamConfig,
@@ -249,6 +250,16 @@ impl ControlResponse {
     }
 }
 
+struct CredentialInput {
+    name: String,
+    method: String,
+    secret: Option<String>,
+    certificate: Option<String>,
+    oauth_token_endpoint: Option<String>,
+    oauth_client_id: Option<String>,
+    oauth_scope: Option<String>,
+}
+
 /// Shared runtime state updated by control requests.
 pub struct ControlRuntime {
     database: Arc<Database>,
@@ -261,6 +272,7 @@ pub struct ControlRuntime {
     cached_only_serving_allowed: bool,
     credentials: Arc<dyn CredentialProvider>,
     credential_store: Arc<CredentialStore>,
+    attention: Option<Arc<AuthAttention>>,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -275,6 +287,7 @@ pub struct ControlRuntimeConfig {
     pub cached_only_serving_allowed: bool,
     pub credentials: Arc<dyn CredentialProvider>,
     pub credential_store: Arc<CredentialStore>,
+    pub attention: Option<Arc<AuthAttention>>,
 }
 
 impl ControlRuntime {
@@ -290,6 +303,7 @@ impl ControlRuntime {
             cached_only_serving_allowed: config.cached_only_serving_allowed,
             credentials: config.credentials,
             credential_store: config.credential_store,
+            attention: config.attention,
         }
     }
 
@@ -336,61 +350,26 @@ impl ControlRuntime {
                 oauth_client_id,
                 oauth_scope,
             } => {
-                let method: AuthMethod = method.parse()?;
-                if method == AuthMethod::Kerberos {
-                    self.database
-                        .set_account_auth(&name, method, AuthState::Authenticated)
-                        .await?;
-                    self.database
-                        .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
-                        .await?;
-                    return self.reload().await;
-                }
-                let secret = secrecy::SecretString::from(secret.ok_or_else(|| {
-                    Error::Authentication("an upstream secret is required".to_string())
-                })?);
-                let kind = if certificate.is_some() {
-                    CredentialKind::ClientCertificatePrivateKey
-                } else if oauth_token_endpoint.is_some() || oauth_client_id.is_some() {
-                    CredentialKind::OAuthRefreshToken
-                } else {
-                    CredentialKind::Password
-                };
-                let oauth = if kind == CredentialKind::OAuthRefreshToken {
-                    Some(OAuthMetadata {
-                        token_endpoint: oauth_token_endpoint.ok_or_else(|| {
-                            Error::Config("OAuth token endpoint is required".to_string())
-                        })?,
-                        client_id: oauth_client_id.ok_or_else(|| {
-                            Error::Config("OAuth client id is required".to_string())
-                        })?,
-                        scope: oauth_scope,
-                    })
-                } else {
-                    None
-                };
-                let account = self.database.account_config_by_name(&name).await?;
-                let reference = AuthReference::new(account.auth_reference.clone())?
-                    .as_str()
-                    .to_string();
-                self.credential_store.set(
-                    reference,
-                    StoredCredential {
+                let status_name = name.clone();
+                let result = self
+                    .store_credential(CredentialInput {
+                        name,
                         method,
-                        kind,
                         secret,
-                        certificate: certificate.map(secrecy::SecretString::from),
-                        oauth,
-                    },
-                );
-                self.database
-                    .set_account_auth(&name, method, AuthState::Authenticated)
-                    .await?;
-                self.database
-                    .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
-                    .await?;
-                self.credentials.invalidate().await;
-                self.reload().await
+                        certificate,
+                        oauth_token_endpoint,
+                        oauth_client_id,
+                        oauth_scope,
+                    })
+                    .await;
+                if let Err(error) = &result {
+                    if let Some(attention) = &self.attention {
+                        attention
+                            .credential_store_failed(&status_name, &error.to_string())
+                            .await;
+                    }
+                }
+                result
             }
             ControlRequest::ClearCredential { name } => {
                 let account = self.database.account_config_by_name(&name).await?;
@@ -528,6 +507,80 @@ impl ControlRuntime {
             sync_control_version: 1,
             sync_request: None,
         })
+    }
+
+    async fn store_credential(&self, input: CredentialInput) -> Result<ControlStatus> {
+        let CredentialInput {
+            name,
+            method,
+            secret,
+            certificate,
+            oauth_token_endpoint,
+            oauth_client_id,
+            oauth_scope,
+        } = input;
+        let method: AuthMethod = method.parse()?;
+        if method == AuthMethod::Kerberos {
+            self.database
+                .set_account_auth(&name, method, AuthState::Authenticated)
+                .await?;
+            self.database
+                .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
+                .await?;
+            let status = self.reload().await?;
+            if let Some(attention) = &self.attention {
+                attention.credential_stored(&name, method).await;
+            }
+            return Ok(status);
+        }
+        let secret =
+            secrecy::SecretString::from(secret.ok_or_else(|| {
+                Error::Authentication("an upstream secret is required".to_string())
+            })?);
+        let kind = if certificate.is_some() {
+            CredentialKind::ClientCertificatePrivateKey
+        } else if oauth_token_endpoint.is_some() || oauth_client_id.is_some() {
+            CredentialKind::OAuthRefreshToken
+        } else {
+            CredentialKind::Password
+        };
+        let oauth = if kind == CredentialKind::OAuthRefreshToken {
+            Some(OAuthMetadata {
+                token_endpoint: oauth_token_endpoint
+                    .ok_or_else(|| Error::Config("OAuth token endpoint is required".to_string()))?,
+                client_id: oauth_client_id
+                    .ok_or_else(|| Error::Config("OAuth client id is required".to_string()))?,
+                scope: oauth_scope,
+            })
+        } else {
+            None
+        };
+        let account = self.database.account_config_by_name(&name).await?;
+        let reference = AuthReference::new(account.auth_reference.clone())?
+            .as_str()
+            .to_string();
+        self.credential_store.set(
+            reference,
+            StoredCredential {
+                method,
+                kind,
+                secret,
+                certificate: certificate.map(secrecy::SecretString::from),
+                oauth,
+            },
+        );
+        self.database
+            .set_account_auth(&name, method, AuthState::Authenticated)
+            .await?;
+        self.database
+            .set_account_lifecycle(&name, crate::config::AccountLifecycle::Active)
+            .await?;
+        self.credentials.invalidate().await;
+        let status = self.reload().await?;
+        if let Some(attention) = &self.attention {
+            attention.credential_stored(&name, method).await;
+        }
+        Ok(status)
     }
 
     async fn reload(&self) -> Result<ControlStatus> {
@@ -814,6 +867,7 @@ mod tests {
                 &credential_store,
             ))),
             credential_store,
+            attention: None,
         }))
     }
 
@@ -844,6 +898,7 @@ mod tests {
                 &credential_store,
             ))),
             credential_store,
+            attention: None,
         }))
     }
 
