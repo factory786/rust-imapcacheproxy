@@ -4643,7 +4643,7 @@ G131 then added reconnect-and-continue for that network failure.
 - This explains the operator's `active_jobs: 1` with unchanged mailbox state:
   the active job never returned, so later jobs could not run.
 
-**Commit:** `e083017`.
+**Commit:** `852973a`.
 
 ## G134 — Client-login authentication prompt and prompt UX ✅
 
@@ -4668,7 +4668,7 @@ G131 then added reconnect-and-continue for that network failure.
 - Test:
   `auth_attention::tests::client_login_only_prompts_when_the_credential_is_missing`.
 
-**Commit:** `e083017`.
+**Commit:** `852973a`.
 
 ## G135 — Lifetime synchronization notifications ✅
 
@@ -4690,7 +4690,7 @@ G131 then added reconnect-and-continue for that network failure.
 - Validation: 355 library tests, 27 IMAP integration tests, `cargo fmt`,
   `cargo check`, and `cargo clippy -D warnings` passed.
 
-**Commit:** `e083017`.
+**Commit:** `852973a`.
 
 # 16. Completion criteria
 
