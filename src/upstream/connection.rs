@@ -219,6 +219,13 @@ mod tests {
         TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap()
     }
 
+    /// A store with one unrelated root. It must not depend on the host's
+    /// native certificate store, which is absent in sandboxed builds.
+    fn isolated_roots() -> TlsConnectorFactory {
+        let root = rcgen::generate_simple_self_signed(vec!["other.example".to_string()]).unwrap();
+        TlsConnectorFactory::with_extra_roots(None, vec![root.cert.der().clone()]).unwrap()
+    }
+
     #[tokio::test]
     async fn implicit_tls_connection_reads_greeting() {
         let server = spawn_tls(TestServerOptions::default()).await;
@@ -229,8 +236,9 @@ mod tests {
     #[tokio::test]
     async fn untrusted_certificate_is_rejected() {
         let server = spawn_tls(TestServerOptions::default()).await;
-        let system = TlsConnectorFactory::from_system(None).unwrap();
-        let error = connect(&config(&server), &system).await.unwrap_err();
+        let error = connect(&config(&server), &isolated_roots())
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::Tls(_)), "{error:?}");
     }
 
@@ -266,8 +274,7 @@ mod tests {
             allow_plaintext: false,
             connection_timeout: Duration::from_millis(500),
         };
-        let system = TlsConnectorFactory::from_system(None).unwrap();
-        let error = connect(&settings, &system).await.unwrap_err();
+        let error = connect(&settings, &isolated_roots()).await.unwrap_err();
         assert!(matches!(error, Error::Network(_)), "{error:?}");
     }
 
@@ -283,8 +290,7 @@ mod tests {
             allow_plaintext: false,
             connection_timeout: Duration::from_millis(100),
         };
-        let system = TlsConnectorFactory::from_system(None).unwrap();
-        let error = connect(&settings, &system).await.unwrap_err();
+        let error = connect(&settings, &isolated_roots()).await.unwrap_err();
         assert!(matches!(error, Error::Network(_)), "{error:?}");
         assert!(error.to_string().contains("timed out"), "{error}");
         drop(listener);
