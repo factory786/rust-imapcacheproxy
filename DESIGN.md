@@ -619,6 +619,16 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   have not run. A timed-out mailbox keeps the metadata already upserted, is
   recorded as failed, and the upstream connection is reset before the next
   mailbox because the canceled command may have left the session unusable.
+- Let client demand override the rotation order. `SELECT`/`EXAMINE`/`STATUS`
+  register per-mailbox demand (newest first) with the synchronization
+  scheduler; this is a hint channel only — the client handler never waits for
+  or runs upstream work. At pass start, demanded mailboxes run first. If a
+  `ConnectionLimiter` slot is free for the account, a demand worker
+  synchronizes the demanded mailbox in parallel on its own connection. If no
+  slot is free, an in-progress mailbox is raced against the demand signal: on
+  preemption its partial metadata is retained, it is not marked failed, and
+  the pass moves to the demanded mailbox next. The demand is claimed exactly
+  once, so repeated client requests coalesce and are not lost.
 - Return the account pass as successful when only individual mailboxes failed.
   `AccountSyncReport.failed_mailboxes` carries their names and errors. This
   keeps upstream authentication success visible even when one folder fails,

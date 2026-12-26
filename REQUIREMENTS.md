@@ -205,7 +205,18 @@ When a mailbox exceeds its slice, its partial metadata is retained, the
 connection is reset before the next mailbox, and the mailbox failure does not
 hide successful work in other mailboxes.
 
-**Decision references:** D006, D013, D014, D015.
+Client demand takes precedence over that fair rotation. When a local client
+selects, examines, or stats a mailbox, the requested mailbox (newest demand
+first) must be synchronized before mailboxes chosen only by rotation. If a free
+upstream connection slot exists for the account, within its configured
+connection limit, the demanded mailbox is synchronized in parallel on its own
+connection and the running pass is not disturbed. If no slot is free, the
+running pass abandons the current mailbox at the next safe boundary: partial
+metadata is retained, the mailbox is not recorded as failed, and it is retried
+on a later pass. Repeated demand for the same mailbox coalesces into one
+synchronization, and demand does not block the client command that raised it.
+
+**Decision references:** D006, D013, D014, D015, D080.
 
 ### 2.5 Local Search and Indexing Engine
 

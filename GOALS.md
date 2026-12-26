@@ -4763,6 +4763,23 @@ G131 then added reconnect-and-continue for that network failure.
 **Branch:** `feature/G137-mailbox-fairness-prompt`.
 **Commit:** b6934dd.
 
+## G138 — Client-demand mailbox synchronization ⬜ Not achieved
+
+**Decision links:** D080.
+
+**Acceptance criteria:**
+- A client `SELECT`/`EXAMINE`/`STATUS` of a mailbox registers demand for that
+  mailbox without blocking the client command.
+- Demanded mailboxes run before rotation-only mailboxes, newest demand first;
+  rotation and the 60-second slice still apply to non-demanded mailboxes.
+- With a free upstream connection slot (within the account connection limit),
+  the demanded mailbox syncs in parallel on its own connection.
+- With no free slot, the running pass preempts the current mailbox at the next
+  safe boundary (partial metadata retained, not recorded as failed) and runs
+  the demanded mailbox next.
+- Repeated demand for one mailbox coalesces; a claimed demand is never lost
+  or run twice.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

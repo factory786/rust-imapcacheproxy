@@ -1632,6 +1632,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
 | 31 | Bounded synchronization jobs, login-triggered authentication, lifetime notifications, and credential status feedback | G133, G134, G135, G136 | ✅ Complete | D074, D075, D076, D077 |
 | 32 | Fair mailbox scheduling and a single-account native prompt | G137 | ✅ Complete | D078, D079 |
+| 33 | Client-demand mailbox synchronization | G138 | ⬜ Not achieved | D080 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1673,6 +1674,12 @@ implementation.
   mailboxes. Render the one-shot prompt for one preserved account only.
 - **Compatibility:** No database or IMAP protocol change. `bind_with_attention`
   is additive; existing `bind` callers keep working.
+- **G138:** Let client demand (SELECT/EXAMINE/STATUS) override the rotation:
+  a free connection slot syncs the demanded mailbox in parallel, otherwise the
+  running pass preempts the current mailbox at the next safe boundary and runs
+  the newest demanded mailbox next.
+- **Compatibility:** No schema or protocol change. Demand is in-memory hint
+  state lost on restart; the next periodic pass reconciles everything.
 
 ## 2026-12-15 — G132 — Manual synchronization and scheduler visibility
 
