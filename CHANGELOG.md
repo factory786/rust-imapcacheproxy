@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An unsynchronized mailbox no longer appears as a completed empty mailbox.
+  `SELECT`/`EXAMINE` waits up to ten seconds for demand, then returns
+  `NO [UNAVAILABLE]` with the last synchronization error. A mailbox that
+  completed an empty synchronization still returns `0 EXISTS` (G140; D082).
+
 ### Added
 
 - A client-demanded mailbox is no longer dropped when the parallel worker

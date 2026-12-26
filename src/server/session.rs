@@ -33,6 +33,12 @@ use crate::auth_attention::AuthAttention;
 const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE UIDPLUS SPECIAL-USE NAMESPACE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 const PERMANENT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)";
+/// How long SELECT/EXAMINE waits for a never-synchronized mailbox before it
+/// returns an explicit unavailable status instead of a misleading empty view.
+#[cfg(not(test))]
+const DEMAND_SELECT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const DEMAND_SELECT_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// A local client connection before IMAP framing.
 pub enum ClientStream {
@@ -171,14 +177,28 @@ pub async fn handle_connection(
 }
 
 impl Session {
-    /// Tell synchronization the client just asked for this mailbox. Never
-    /// blocks and never fails the command: demand is a scheduling hint.
+    /// Tell synchronization the client just asked for this mailbox. The
+    /// request itself never fails the command; SELECT may wait for a mailbox
+    /// that has never completed a synchronization so the first view is not a
+    /// misleading empty result.
     fn request_sync_demand(&self, scoped: &ScopedMailbox) {
         if scoped.mailbox.local_only {
             return;
         }
         if let Some(scheduler) = &self.sync_demand {
             scheduler.request_mailbox(scoped.mailbox.account, scoped.mailbox.id);
+        }
+    }
+
+    async fn await_sync_demand(&self, scoped: &ScopedMailbox) {
+        let Some(scheduler) = &self.sync_demand else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + DEMAND_SELECT_TIMEOUT;
+        while scheduler.has_pending_mailbox_demand(scoped.mailbox.account, scoped.mailbox.id)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -613,10 +633,40 @@ impl Session {
             .await?;
             return Ok(());
         };
-        let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        let mut scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
         self.request_sync_demand(&scoped);
         let cached_only = self.backend.is_cached_only(scoped.mailbox.account).await?;
-        let snapshot = self.backend.snapshot(scoped).await?;
+        let needs_sync = !cached_only
+            && !scoped.mailbox.local_only
+            && scoped.mailbox.sync_state.last_successful.is_none()
+            && self
+                .backend
+                .snapshot(scoped.clone())
+                .await
+                .map(|snapshot| snapshot.messages.is_empty())
+                .unwrap_or(true);
+        if needs_sync {
+            self.await_sync_demand(&scoped).await;
+            scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        }
+        let snapshot = self.backend.snapshot(scoped.clone()).await?;
+        if !cached_only
+            && !scoped.mailbox.local_only
+            && snapshot.messages.is_empty()
+            && scoped.mailbox.sync_state.last_successful.is_none()
+            && self.sync_demand.is_some()
+        {
+            let reason = scoped
+                .mailbox
+                .sync_state
+                .last_error
+                .as_deref()
+                .unwrap_or("the upstream mailbox has not completed a synchronization");
+            return Err(Error::Unavailable(format!(
+                "mailbox {} is not available yet: {reason}",
+                scoped.local_name
+            )));
+        }
         write_line(writer, &format!("* FLAGS {SELECT_FLAGS}")).await?;
         write_line(writer, &format!("* {} EXISTS", snapshot.messages.len())).await?;
         write_line(writer, &format!("* {} RECENT", snapshot.recent)).await?;

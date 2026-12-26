@@ -31,6 +31,10 @@ A folder a client just opened (`SELECT`/`EXAMINE`/`STATUS`) jumps that queue:
 it syncs in parallel when a connection slot is free, or preempts the running
 folder at the next safe boundary otherwise. If the parallel worker finds no
 free slot, the demand stays pending so the running pass can preempt for it.
+`SELECT`/`EXAMINE` of a never-synchronized, locally empty mailbox waits up to
+ten seconds for that synchronization; if it still fails, the command returns
+an explicit unavailable error instead of a misleading `0 EXISTS`. A mailbox
+that completed an empty synchronization still reports zero messages.
 Authentication, TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,

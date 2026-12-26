@@ -1633,6 +1633,8 @@ and revisit conditions are in `DECISIONS.md`.
 | 31 | Bounded synchronization jobs, login-triggered authentication, lifetime notifications, and credential status feedback | G133, G134, G135, G136 | ✅ Complete | D074, D075, D076, D077 |
 | 32 | Fair mailbox scheduling and a single-account native prompt | G137 | ✅ Complete | D078, D079 |
 | 33 | Client-demand mailbox synchronization | G138 | ✅ Complete | D080 |
+| 34 | Demand fallback when the connection limit is full | G139 | ✅ Complete | D081 |
+| 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1682,6 +1684,10 @@ implementation.
   The running pass preempts and claims it, and the pass clears each claim on
   completion, failure, or preemption. This fixes the default connection limit
   of one.
+- **G140:** `SELECT`/`EXAMINE` waits up to ten seconds for a
+  never-synchronized, locally empty mailbox. On timeout it returns
+  `NO [UNAVAILABLE]` with the last error instead of `0 EXISTS`. A completed
+  empty mailbox and `STATUS` stay non-blocking.
 - **Compatibility:** No schema or protocol change. Demand is in-memory hint
   state lost on restart; the next periodic pass reconciles everything.
 
