@@ -1,0 +1,408 @@
+# imapcacheproxy — Decision Register
+
+**Document type:** Decision register
+**Project:** imapcacheproxy
+**Status:** Living document
+**Last updated:** 2026-12-15
+
+This register records material project decisions and their current state. It is
+a supporting record. `REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENTATION_PLAN.md`,
+and `GOALS.md` remain authoritative for required behavior, architecture,
+implementation order, and progress. Section 11 maps those documents back to the
+decision IDs used here.
+
+## 1. Purpose
+
+The register exists so that a future agent or operator can answer:
+
+- What has already been decided, and why.
+- What is only partly decided.
+- What is still open.
+- What cannot be decided yet, and what information is missing.
+- What has been ruled out, and for what reason.
+- Which goal or milestone each decision affects.
+
+A decision is recorded here when it changes or constrains architecture,
+security, persistent data, public interfaces, dependencies, operations, or
+delivery process. Routine implementation details do not need an entry.
+
+## 2. Status vocabulary
+
+| Status | Meaning |
+|---|---|
+| ✅ **Decided** | The decision is settled and implementation may rely on it. |
+| 🟡 **Partially decided** | Part of the decision is settled; the remaining part is explicitly listed. |
+| ⬜ **Undecided** | A decision is needed, but the available information is sufficient to make it. |
+| ⛔ **Cannot decide** | A decision is blocked by missing operator input, external facts, security review, or platform information. |
+| ❌ **Ruled out** | The option was considered and rejected. The reason is recorded. |
+
+A ruled-out option may be reconsidered only with new evidence. Reopening a
+settled decision follows `AGENTS.md` §2.3.
+
+## 3. Maintenance rules
+
+1. Add a new stable `D<n>` ID. Never renumber an existing entry.
+2. Record the decision, rationale, consequences, links, and date.
+3. Link the affected goal and milestone when one exists.
+4. When a decision changes, update the entry and every affected authoritative
+   document.
+5. When an open decision is resolved, change its status and record the evidence.
+6. When an option is rejected, record the reason and the condition that would
+   justify reconsidering it.
+7. Do not record secrets, passwords, tokens, private keys, or message content.
+
+## 4. Pending milestone and goal map
+
+The canonical milestone registry is `IMPLEMENTATION_PLAN.md` §16. The canonical
+goal status is `GOALS.md`.
+
+| Milestone | Goal | Status | Open decision IDs |
+|---|---|---|---|
+| 23 — Cached-Only Account Access | G117 | ✅ Achieved | D036, D037, D038, D043, D044 |
+| 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
+| 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
+| 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
+| 26 — Post-Release Hardening and Operator GUI | G121 | 🟡 Partial | D030, D041, D057 |
+| 26 — Post-Release Hardening and Operator GUI | G122, G123 | ✅ Achieved | D039, D065 |
+
+All required milestones 1–25 are complete according to `GOALS.md` and
+`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release work: G122 and G123
+are achieved, and G121 remains backlog.
+
+## 5. Decided
+
+| ID | Decision | Rationale | Links |
+|---|---|---|---|
+| D001 | The project is a persistent, synchronization-based local mailbox, not a transparent TCP proxy. | A proxy cannot provide offline content, stable identity, local search, or independent synchronization. | G3; `AGENTS.md` §6; `DESIGN.md` |
+| D002 | Use Rust with a single Cargo package and a library plus binary split. | The codebase is one deployable service; a workspace adds no current benefit. | G1, G2 |
+| D003 | Implement a project-owned IMAP session layer instead of embedding an existing Rust IMAP server. | Milestone 1 found no embeddable server with a usable custom-backend boundary and compatible license. | G7, G8, G9; `IMPLEMENTATION_PLAN.md` §3.5 |
+| D004 | Use SQLite through SeaORM for metadata and migrations. | SQLite matches the single-host local cache, supports transactions, FTS5, and simple backup. | G20, G21 |
+| D005 | Store raw message content in the filesystem with atomic publication and database metadata. | Large message bodies do not belong in SQLite; atomic rename gives crash-safe publication. | G22, G23, G24, G25 |
+| D006 | Use `async-imap`, Tokio, and rustls for upstream connectivity. | Verified APIs, async runtime compatibility, and mandatory certificate verification. | G28, G29, G81 |
+| D007 | The database is authoritative for accounts. Account UUID is immutable; the local name is a mutable alias. | Stable identity survives renames and re-adding an account can reattach cached data. | G115; `DESIGN.md` §10 |
+| D008 | Runtime account changes go through a local Unix-domain control socket. | Account lifecycle changes must not require a restart or a second writable database owner. | G116; `DESIGN.md` §10.3 |
+| D009 | Removing an account transitions it to `cached_only` and retains data. `account purge` is the only destructive operation. | Accidental removal must not destroy cached mail; deletion must be explicit. | G115, G117 |
+| D010 | Account import/export uses versioned, metadata-only TOML with no secrets. | Configuration exchange must be reviewable and must not become a credential leak. | G115 |
+| D011 | Upstream TLS certificate and hostname verification is mandatory. Plaintext upstream transport requires explicit opt-in and is not implemented as a fallback. | Silent downgrade would expose credentials and mail. | G81, G84 |
+| D012 | The local IMAP listener binds to loopback by default; local TLS is optional. | Local clients are the normal deployment; external exposure is an explicit operator choice. | G84, G109 |
+| D013 | M1-service owns mailbox data. Protocol and synchronization adapters use the typed service contract. | A single ownership boundary prevents storage corruption and keeps adapters transport-neutral. | G98; `DESIGN.md` |
+| D014 | Internal synchronization adapters are transport adapters over the M1-service contract; an external synchronizer owns upstream connections and scheduling. | Adapters must not become a second database owner or a hidden upstream client. | G99, G100, G101 |
+| D015 | QRESYNC is used when available; UID/CONDSTORE reconciliation is the fallback. | QRESYNC reduces expunge scans but cannot be required of all upstreams. | G36, G102 |
+| D016 | Local search uses SQLite FTS5 with the trigram tokenizer. | It supports substring search without a separate search service and can be rebuilt from authoritative data. | G65, G66, G67, G68, G69 |
+| D017 | Policy changes use a validated snapshot reload; the running server swaps the policy registry atomically. | Readers must not observe a half-applied policy set. | G110 |
+| D018 | Local-destination move policy is explicit: reject, copy-only, or move after copy. | Silent data loss during local moves is unacceptable. | G113 |
+| D019 | The CLI uses noun-based command groups with structured subcommands. | Discoverability and stable automation interfaces. | G114 |
+| D020 | SMTP submission uses a persistent, account-scoped Outbox with retry and status tracking. | Offline composition must survive restarts; a submitted message is not automatically moved to Sent. | G93 |
+| D021 | The control socket uses mode `0600`, same-user peer credential checks, bounded requests, and a local-only path. | The control plane can add, disable, and purge accounts, so it must not be remotely reachable or usable by another local user. | G116; `DESIGN.md` §10.3 |
+| D022 | The control socket trusts the service account and root on the same host. | Host compromise is outside the local control-plane boundary; this is a documented residual risk, not a remote trust boundary. | G116; `DESIGN.md` §10.3 |
+| D023 | Upstream credentials are never persisted. Runtime prompts, protected files/descriptors, and environment variables supply them. | Avoids plaintext database columns and encrypted-secret key management at the same time. Superseded the vault approach. | G82, G118, G124, D066 |
+| D024 | Account UUIDs are preserved across TOML import and re-add; missing UUIDs are generated once. | Re-import must reattach data instead of creating a new account identity. | G115 |
+| D025 | Account lifecycle values are `active`, `pending_auth`, `disabled`, `cached_only`, and `error`. | The lifecycle must be explicit so synchronization, authentication, and serving can make separate decisions. | G115, G117 |
+| D026 | The project does not invent crate APIs; external APIs and feature flags are verified before use. | Prevents false assumptions about libraries and keeps the build reproducible. | `AGENTS.md` §3.4, §10 |
+| D027 | One goal per branch and commit is the default delivery rule. Coupled goals require an explicit documented exception. | Keeps review and rollback scoped. | `WORKFLOW.md` |
+| D028 | A cache miss must never be reported as a nonexistent message. | The local cache is incomplete by design; `NO [UNAVAILABLE]` is the current response. | G61, G117; `src/server/session.rs` |
+| D064 | Per-mailbox storage limits are independent of the global limit; zero disables the mailbox limit; the mailbox limit is enforced before the global limit. | Operators need bounded storage for one mailbox without changing global retention, and enforcement order must be predictable. | G112, Milestone 21; `DESIGN.md` §11.1.2 |
+| D065 | The operator GUI is a local web app and a native desktop app over the existing CLI command surface. The web app binds loopback only and uses a random launch token, `HttpOnly` `SameSite=Strict` cookie, required custom header, strict CSP, and no external assets. Secrets reach CLI subprocesses through inherited file descriptors on Unix. | Reusing the CLI avoids a second account/authentication model; loopback-only token and header checks protect secret-bearing requests; file descriptors avoid argv and temporary files. Native GUI uses the same backend. | G123, G124, Milestone 26; `DESIGN.md` §10.5 |
+| D066 | Upstream credentials live only in server process memory. There is no encrypted credential store, no vault passphrase, and no secret column. `server run` does not prompt; it prints the `auth start` command for accounts that need credentials. `auth start` supplies a credential to a running control socket. Previously authenticated rows reset to pending on restart. | Matches standard IMAP-client behavior, removes key-management complexity, and keeps secrets out of SQLite and TOML. | G124, Milestone 27; `DESIGN.md` §10.4 |
+| D067 | Local multi-user support is removed. One local IMAP login grants access to the account namespace. Account records do not contain per-account local-user lists. | Operators found per-account local-user mapping difficult to use and it did not provide a meaningful security boundary for a single-host cache. | G124, Milestone 27; `REQUIREMENTS.md` §4.3, §4.4 |
+| D068 | General desktop notifications use a generic best-effort D-Bus subsystem with logging fallback. Authentication attention is separate: a per-account `ask`/`notify`/`silent` policy controls a native prompt or notification after an upstream authentication rejection. Startup only prints `auth start` directions. Attention is rate-limited, pauses the failed account's scheduler entry, and falls back to logging the exact `auth start` command. **Startup behavior is extended by D070:** after listeners are ready, startup applies the same policy to accounts that still lack credentials. | Keeps general notifications independent of authentication; avoids repeated prompts; keeps secrets out of notifications and prompt subprocess environments. D070 supplies the operator-requested proactive startup behavior without reintroducing a terminal prompt. | G125, G127, Milestone 28–29; `REQUIREMENTS.md` §11.2, `DESIGN.md` §10.4.1 |
+| D069 | The local hierarchy delimiter is always `/`. Upstream LIST delimiters (`.`, `/`, or NIL) are translated to `/` for local names; literal `/` and `%` in remote names are percent-encoded as `%2F` and `%25` when translation is needed. LIST synthesizes missing ancestor nodes with `\Noselect` and `\HasChildren`, and marks real parents with `\HasChildren` when descendants exist. Local `CREATE`/`RENAME` reject canonical-name collisions; upstream discovery skips and reports conflicting names without deleting existing data. | One stable client-facing delimiter avoids mixing server-specific separators. Percent encoding keeps the translation reversible, including flat namespaces and remote names that contain `/`. Synthetic parents let `%`-style hierarchy discovery reach nested mailboxes. A single canonical local path prevents ambiguous LIST and SELECT results. | G126; `REQUIREMENTS.md` §4.3, §5.4, `DESIGN.md` §2.1.3, §5.4, §2.5 |
+| D070 | Proactive startup authentication attention, a startup D-Bus notice, RFC 2342 `NAMESPACE`, and one transient upstream retry are enabled. Startup still prints `auth start` directions and never prompts on the terminal. | The operator explicitly reported that `ask` policy must open a GUI prompt when the server starts, that startup must produce a visible notification, that `Broken pipe` synchronization failures must be handled, and that Claws Mail must discover the account namespace. `NAMESPACE` gives clients the account prefix directly; a single retry handles a transient upstream close without retrying authentication or TLS failures. | G127; `REQUIREMENTS.md` §11.2, §12; `DESIGN.md` §2.5, §3.2, §9.1, §10.4.1 |
+| D071 | Sequence sets and UID ranges are represented as ranges rather than expanded value sets. The native authentication prompt is borderless, centered, fixed at a medium size, and dismissible with Close or Escape. | Claws Mail requests `UID FETCH 1:*`; expanding that range hit an implementation limit for mailboxes with large UIDs, leaving folders such as Sent Items with an empty message list. Range parsing keeps the operation bounded. A borderless prompt centered on the monitor avoids StumpWM window management while remaining dismissible. | G128; `REQUIREMENTS.md` §6, §11.2; `DESIGN.md` §5.1, §10.4.1 |
+| D072 | Mailbox discovery and synchronization failures are isolated per mailbox. A mailbox that cannot be examined or synchronized is marked failed, its error is logged, and the pass continues with later mailboxes. A mailbox that loses the upstream connection is retried once on a fresh connection; if it still fails, the pass continues with later mailboxes on another fresh connection. Authentication and TLS failures still stop the account pass. The account result is an aggregated protocol error when any mailbox failed. | Claws Mail showed only folders listed before a broken mailbox. Operator `sync status --json` output showed `INBOX/data` failing with `Broken pipe` while every later mailbox stayed `NeverSynced`; the account retry restarted from the first mailbox and failed at the same point. Reconnecting lets later folders such as Sent Items synchronize without hiding the broken folder. | G129, G131; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.5 |
+
+## 6. Partially decided
+
+| ID | Settled part | Open part | Links |
+|---|---|---|---|
+| D029 | Account removal retains data as `cached_only`; purge is explicit; lifecycle and per-account opt-in columns exist. | Global serving permission, read-only enforcement, upstream isolation, cache-miss behavior, and reporting. | G117, Milestone 23 |
+| D030 | Vault envelope encryption (Argon2id plus XChaCha20-Poly1305). | Superseded by D066: the vault and all key wrapping were removed by G124. | G118, G124, Milestone 24 |
+| D031 | Vault locked/unlocked server states and passphrase handling. | Superseded by D066: there is no vault state. Missing credentials leave the account pending while cached data remains available. | G118, G124, Milestone 24 |
+| D032 | Upstream authentication selects the mechanism from the stored credential type: password uses `LOGIN`, OAuth uses `AUTHENTICATE XOAUTH2`, and client certificates use mutual TLS plus `AUTHENTICATE EXTERNAL`. | Capability-based `auto` selection remains D039. | G30, G119, Milestone 24 |
+| D033 | Local listener is loopback-only by default and TLS is optional. | Whether a future deployment profile should require local TLS by default, and how to warn on plaintext local access. | G84, G109 |
+| D034 | SMTP transport uses implicit TLS or STARTTLS by default; plaintext requires explicit opt-in. | At-rest protection for queued outgoing messages and whether Sent-mail movement should be automatic. | G93, Milestone 11 |
+| D035 | SQLite is the selected metadata database. | Whether PostgreSQL or MySQL support is ever required; current code recognizes URLs but does not implement them. | G20, G21 |
+
+## 7. Undecided
+
+| ID | Decision needed | Options | Recommendation | Links |
+|---|---|---|---|---|
+| D036 | Cached-only serving permission model. | Global flag plus per-account opt-in; per-account only; automatic serving. | Require both global and per-account opt-in; default off. | G117, Milestone 23 |
+| D037 | Cached-only command allowlist. | Session-level filter; backend-level guard; both. | Enforce at the session boundary and keep a backend defense-in-depth check. | G117, Milestone 23 |
+| D038 | Cached-only cache-miss response. | `NO [UNAVAILABLE]`; `NO [NOTCACHED]`; another extension response. | Keep the existing `NO [UNAVAILABLE]` behavior and document it. | G117, Milestone 23 |
+| D039 | Authentication mechanism negotiation. | `--auth-method auto` from CAPABILITY; explicit method only; keep LOGIN only. | Add `auto` with a safe preference order and explicit override; keep LOGIN fallback only when `LOGINDISABLED` is absent. | G119, Milestone 24 |
+| D040 | Security-mode negotiation. | Explicit `tls`/`starttls`/`plaintext`; add `auto`; infer from port. | Add `auto` as a convenience, but never downgrade TLS and never send credentials before TLS. | G119, Milestone 24 |
+| D041 | Secret input accepts a terminal prompt, inherited file descriptor, or read-only secret file. No secret is accepted in argv. | Still applies to runtime upstream credentials after the vault was removed. | G118, G124, Milestone 24 |
+| D047 | Vault Argon2id parameters. | Superseded by D066: no password-based key derivation remains. | G118, G124, Milestone 24 |
+| D042 | Multi-user vault key wrapping. | Removed by D067: local multi-user support and per-account local-user lists are gone. | G120, G124, Milestone 25 |
+| D043 | Cached-only data retention policy. | Existing retention only; separate cached-only retention; indefinite retention until purge. | Keep existing retention and storage limits visible; do not create an unbounded hidden store. | G117, Milestone 23 |
+
+### D036 — Cached-only serving permission model
+
+**Context:** G115/G116 added the `cached_only` lifecycle and the
+`cached_only_serving` column. No serving gate exists yet.
+
+**Why it matters:** Cached mail can be read after an account is removed. That
+may be desirable, but it must not happen silently.
+
+**Recommendation:** Require a global permission and a per-account opt-in. Both
+default to false. A removed account retains data but is not served until both
+are enabled.
+
+**Acceptance evidence:** default denial, global-only denial, per-account-only
+denial, both-enabled serving, and purge tests.
+
+### D039 — Authentication mechanism negotiation
+
+**Context:** `src/upstream/client.rs` currently calls `client.login(...)` only.
+`src/upstream/client.rs` maps `AUTH=...` capabilities only indirectly; it does
+not select a SASL mechanism. `account add --auth now|later` sets lifecycle, not
+authentication.
+
+**Why it matters:** CAPABILITY advertises mechanisms, but it does not prove the
+account is enrolled for one, and it does not describe implicit TLS. A careless
+`auto` mode could downgrade security or send credentials too early.
+
+**Recommendation:**
+
+1. Keep transport security explicit or add a conservative `auto` that never
+   downgrades.
+2. After TLS, issue `CAPABILITY` and parse `AUTH=...` plus `LOGINDISABLED`.
+3. Choose by credential type and a fixed preference order. For passwords,
+   prefer SCRAM, then CRAM-MD5, then PLAIN, then LOGIN SASL, then the `LOGIN`
+   command when allowed.
+4. Use `--auth-method auto` for mechanism choice. Do not reuse `--auth`, which
+   already means `now|later`.
+
+**Implementation status:** G122 implements step 4 for the credential types in
+scope: client certificate -> `EXTERNAL`; OAuth -> `XOAUTH2` when
+`AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` is advertised; password -> `LOGIN` when
+`LOGINDISABLED` is absent. Explicit methods override auto. Password SASL
+mechanisms (`SCRAM`, `CRAM-MD5`, `PLAIN`) remain future work. OAuth auto
+selection uses `XOAUTH2`; `OAUTHBEARER` is treated as an OAuth capability
+indicator, not as a separate mechanism.
+5. Re-issue `CAPABILITY` after authentication.
+
+**Do not:** treat CAPABILITY as proof that credentials are valid; send
+credentials before TLS; log the password or token.
+
+### D040 — Security-mode negotiation
+
+**Context:** `src/upstream/connection.rs` requires an explicit `TlsMode`.
+
+**Why it matters:** CAPABILITY can advertise `STARTTLS`, but it cannot tell a
+client that a port expects implicit TLS. Port inference alone is a heuristic.
+
+**Recommendation:** Add `--security auto` as a convenience: implicit TLS on the
+conventional implicit-TLS port, otherwise plaintext greeting plus STARTTLS when
+advertised. If STARTTLS is not advertised, fail unless the operator explicitly
+chose plaintext with `--allow-plaintext`.
+
+### D041 — Vault unlock channels
+
+**Context:** G118 requires a terminal prompt, a file descriptor, and a
+protected secret file for Docker and Kubernetes.
+
+**Recommendation:** Accept all three. Read the passphrase into a `SecretString`,
+zeroize on drop, and never accept it in argv. A failed unlock leaves the server
+in locked mode and does not start upstream synchronization.
+
+## 8. Cannot decide
+
+| ID | Decision | Missing information or blocker | Who can unblock | Links |
+|---|---|---|---|---|
+| D044 | Whether cached-only serving is acceptable for a given deployment. | It is an operator privacy and data-retention policy, not only a technical choice. | Operator / deployment owner | G117, Milestone 23 |
+| D045 | OAuth provider matrix and flow. | A provider-neutral device flow is implemented. The operator still selects endpoints, client ID, and scope; provider-specific defaults are not defined. | Operator | G119, Milestone 24 |
+| D046 | Client-certificate private-key storage. | Private keys are read from a protected PEM file and held in process memory only; there is no vault. OS key-store integration is not implemented. | Operator / platform owner | G119, G124, Milestone 24 |
+| D048 | Whether local TLS must become mandatory by default. | Depends on the threat model for local users and the supported deployment profiles. | Operator / security review | G84, G109, Milestone 13 |
+| D049 | Whether PostgreSQL or MySQL support is required. | No deployment requirement has been stated; the current target is a single-host SQLite service. | Operator | G20, G21 |
+
+## 9. Ruled out
+
+| ID | Rejected option | Reason | Reconsider if | Links |
+|---|---|---|---|---|
+| D050 | A transparent TCP proxy that caches command responses. | It cannot provide offline content, stable message identity, local search, or independent synchronization. | Never for this product direction; a different product would be needed. | G3; `AGENTS.md` §6 |
+| D051 | Embedding an existing Rust IMAP server. | No candidate met the custom-backend, license, and embedding requirements in Milestone 1. | A candidate appears with a compatible backend boundary and license. | G7, G8, G9 |
+| D052 | Storing plaintext credentials or OAuth refresh tokens in the database or TOML. | Violates the credential-protection requirement and creates an immediate leak on backup or file disclosure. | Never. | G82, G118 |
+| D053 | Automatic TLS downgrade or silent plaintext fallback. | Exposes credentials and mail; security failures must be visible. | Never. | G81, `AGENTS.md` §8 |
+| D054 | Using CAPABILITY alone to choose implicit TLS versus STARTTLS. | CAPABILITY does not describe the transport expected by the port, and pre-TLS capabilities are not trustworthy for credential decisions. | An explicit, standard transport-discovery mechanism is adopted. | G119, D039, D040 |
+| D055 | Reusing `--auth` for both authentication timing and mechanism. | `--auth now` and `--auth later` already exist; overloading the flag would be ambiguous and break automation. | A versioned CLI migration replaces the flag. | G119 |
+| D056 | Passing passwords or tokens in command-line arguments. | Process arguments are visible to other local users and commonly logged. | Never. | G119 |
+| D057 | Implementing cryptographic primitives or constructions in-house. | Violates `AGENTS.md` §8; established libraries and reviewed constructions are required. | Never. | G118; `AGENTS.md` §8 |
+| D058 | Letting an external synchronizer access mailbox tables or message files directly. | Breaks the M1-service ownership boundary and risks corruption and policy bypass. | Never without a new architecture decision. | G98, G99, G100, G101 |
+| D059 | Treating IMAP sequence numbers as persistent message identity. | Sequence numbers are session-transient and change after expunge or renumbering. | Never. | G16; `AGENTS.md` §6.1 |
+| D060 | Reporting an uncached message as nonexistent. | The local cache is incomplete; a cache miss is not a deletion. | Never. | G61, G117, D038 |
+| D061 | Legacy top-level account flags and `--accounts-file` as the account source of truth. | The database is authoritative; duplicate configuration sources caused ambiguity. | Never; import is the migration path. | G115 |
+| D062 | Requiring a server restart for account lifecycle changes. | The control plane exists specifically to apply changes at runtime. | Never for supported account operations. | G116 |
+| D063 | Automatic movement of submitted Outbox mail into Sent. | The current product contract leaves Sent placement to the client or a future explicit policy. | A Sent-mail policy is specified and tested. | G93 |
+
+## 10. Open questions for the operator
+
+1. Is cached-only serving required at all, and if so, should it be disabled by
+   default? (D036, D044)
+2. Which provider-specific OAuth defaults should be shipped? (D045)
+3. Which platforms and OS key stores must client-certificate authentication
+   support? (D046)
+4. Should local IMAP TLS become mandatory in any deployment profile? (D048)
+6. Is PostgreSQL or MySQL support required? (D049)
+7. Should `--security auto` and `--auth-method auto` be added together, or
+   should mechanism selection wait until explicit security modes are settled?
+   (D039, D040)
+
+## 11. Document cross-reference
+
+This section is the reverse index. It maps authoritative document sections to
+the decisions that constrain them. The individual decision entries above link
+back to goals and milestones; this table links them to requirements, design,
+plan, and process documents.
+
+### 11.1 REQUIREMENTS.md
+
+| Requirement area | Decision IDs |
+|---|---|
+| §1 Project objective; §2 core architecture | D001, D002, D003, D004, D005, D006, D050 |
+| §2.1 local IMAP interface | D003, D011, D012, D028, D059 |
+| §2.2 mailbox database | D004, D005, D007, D024, D025, D035, D049 |
+| §2.3 message storage | D005 |
+| §2.4 synchronization engine | D006, D013, D014, D015 |
+| §2.5 search and indexing | D016 |
+| §3 caching strategy; §3.5 cache miss; §3.6 retention | D028, D038, D043, D060, D064 |
+| §4.2 storage limits | D064 |
+| §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
+| §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
+| §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| §4.6 operator GUI | D065 |
+| §5 online, offline, and degraded operation | D028, D060 |
+| §6 IMAP protocol requirements | D003, D028, D059, D071 |
+| §7 synchronization consistency | D015, D028, D072 |
+| §8 offline changes | D001, D018 |
+| §9 SMTP and Outbox | D020, D034, D063 |
+| §10 process and module architecture | D013, D014, D058 |
+| §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
+| §11.1 CLI structure | D019, D055 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071 |
+| §12 reliability and performance | D013, D014, D017, D026 |
+
+### 11.2 DESIGN.md
+
+| Design area | Decision IDs |
+|---|---|
+| §1 design overview and principles | D001, D002, D003, D006, D050 |
+| §2.1 front-facing IMAP server | D003, D011, D012 |
+| §2.1.3 account-scoped namespace | D007, D024 |
+| §2.2 M1-service and adapters | D013, D014, D058 |
+| §2.3 mailbox database | D004, D007, D024, D025, D035, D049 |
+| §2.4 message storage | D005 |
+| §2.5 synchronization engine | D006, D015, D072 |
+| §2.7 search and indexing | D016 |
+| §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
+| §3.5 cache miss behaviour | D028, D038, D060 |
+| §5.1 UID and sequence numbers | D059, D071 |
+| §5.4 capabilities | D039, D040, D054 |
+| §7 process architecture | D013, D014 |
+| §10.1 plaintext listener and SMTP boundary | D012, D023, D033, D034 |
+| §10.2 local TLS review | D012, D048 |
+| §10.3 control socket security | D008, D021, D022 |
+| §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068, D071 |
+| §10.5 operator GUI | D065 |
+| §11.1 SMTP and Outbox | D020, D034, D063 |
+| §11.1.1 policy hot reload | D017 |
+| §11.1.2 per-mailbox storage limits | D064 |
+| §11.1.3 local-destination move policy | D018 |
+| §11.1.4 policy editing | D017, D019 |
+| §11.1.5 CLI architecture | D019, D055 |
+| §12 architectural decisions | D001–D083 |
+
+| D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
+| D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
+| D075 | Missing-credential attention is triggered by local IMAP client login as well as startup and authentication failure. The native prompt focuses the secret field, submits on Enter, and closes after success. Client-login prompts use a one-minute cooldown so a user action can reopen a missed startup prompt. | The operator expected a prompt when a mail client connected, but attention was only raised at startup or after an upstream failure. The prompt also lacked focus and result behavior. | G134; `REQUIREMENTS.md` §11; `DESIGN.md` §10.4.1 |
+| D076 | Lifetime notifications cover new mail and synchronization failures, not only server startup. New-mail notices are not deduplicated; failure notices are per-account deduplicated. Silent accounts emit none. | Dunst only showed the startup notice, so authentication, new-mail, and synchronization problems were invisible during normal operation. | G135; `REQUIREMENTS.md` §11; `DESIGN.md` §10.4.1 |
+| D077 | Credential submission reports storage and upstream verification separately. The server logs and notifies credential storage, upstream acceptance after the first successful synchronization, and upstream rejection. The native prompt retries viewport and secret-field focus until the field has focus or a two-second attempt budget expires. | Reporting a stored credential as "authenticated" was misleading when the upstream password was wrong, and the prompt's one-frame focus request was often lost before the window manager granted focus. | G136; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.1 |
+| D078 | Account synchronization uses fair mailbox scheduling. Mailboxes are ordered by least-recent attempt, INBOX after other mailboxes in the same bucket, and each mailbox has a 60-second time slice. A timed-out mailbox is recorded as failed, its partial metadata is retained, and the upstream session is reset before the next mailbox. A pass with only mailbox failures returns `AccountSyncReport` with `failed_mailboxes` instead of failing the account. | A single slow or large mailbox could consume the whole account job before Sent Items or other folders ran, and a mailbox-only failure hid successful upstream authentication. | G137; `REQUIREMENTS.md` §2.4, §7.5; `DESIGN.md` §8 |
+| D079 | The one-shot native prompt is single-account. It preserves the server-requested account, shows the method as a read-only label, renders only method-relevant fields, and omits the account and method selectors. Multi-account selection stays in the operator GUI. | The prompt inherited the multi-account form and its first snapshot replaced the requested account, so the user could see an empty or wrong account and a password field that was not meaningful. | G137; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.1 |
+| D080 | Client demand overrides fair rotation, as a mix: a free upstream connection slot (within the account connection limit) runs the demanded mailbox in parallel on its own connection; with no free slot the running pass preempts the current mailbox at the next safe boundary (partial metadata kept, not recorded failed) and runs the newest demanded mailbox next. Demand is newest-first, claimed exactly once by whichever worker takes it, and registering it never blocks the client command. | Fixed rotation made the folder the user just opened wait behind a full 60-second INBOX slice and possibly a whole extra pass. Parallel-only would exceed configured connection limits; preempt-only would discard useful in-progress work whenever a slot was actually free. | G138; `REQUIREMENTS.md` §2.4, §7.5; `DESIGN.md` §8 |
+| D081 | A demand that cannot obtain a parallel connection slot is requeued, not cleared. The demand worker waits briefly so the running pass can observe it, preempt, and claim the mailbox when it starts. The pass clears the claim when the mailbox finishes, fails, or is preempted. | The default account connection limit is one. The demand worker claimed the request, found no slot, and then cleared it, so the running pass never saw the demand and could not preempt. The documented no-slot fallback therefore did not work in the default configuration. | G139; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
+| D082 | `SELECT`/`EXAMINE` waits up to ten seconds for a never-synchronized, locally empty mailbox. If synchronization still has not completed, it returns `NO [UNAVAILABLE]` with the last error. A completed empty synchronization returns `0 EXISTS`; `STATUS` never waits. | Discovery examines every mailbox and stores UIDVALIDITY before any message synchronization. A client opening such a mailbox therefore received a valid-looking `0 EXISTS`, and Claws Mail showed an empty folder even though the mailbox had never been synchronized. Deleting the client profile could not change the cached server response. | G140; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
+| D083 | Demanded mailboxes use a ten-minute slice and fetch newest UIDs first. The pass skips a mailbox already claimed by the demand worker. SQLite keeps WAL and raises the busy timeout from five to sixty seconds. | A sixty-second demand slice stopped in the middle of an old backlog, so Claws Mail showed some Sent Items messages but not the latest. Concurrent pass and demand writes also produced `database is locked` and aborted the account pass. | G141; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
+
+### 11.3 GOALS.md
+
+| Goal area | Decision IDs |
+|---|---|
+| G1–G9 foundation, architecture, server evaluation | D001, D002, D003, D050, D051 |
+| G13–G19 models, identity, consistency | D004, D005, D025, D059 |
+| G20–G27 database, storage, retention | D004, D005, D064 |
+| G28–G42 upstream connectivity and synchronization | D006, D011, D015, D023, D032 |
+| G43–G49 caching and download policy | D028, D038, D064 |
+| G50–G57 front-facing IMAP | D003, D028, D059 |
+| G58–G64 offline operation | D001, D028, D060 |
+| G65–G69 search | D016 |
+| G70–G74 offline modifications | D018 |
+| G75–G80 reliability and recovery | D013, D014, D017 |
+| G81–G85 security | D011, D012, D021, D022, D023, D052, D053 |
+| G93 SMTP and Outbox | D020, D034, D063 |
+| G94, G110–G114 policies and CLI | D017, D018, D019, D055, D064 |
+| G98–G101 service ownership and adapters | D013, D014, D058 |
+| G102, G36 QRESYNC | D015 |
+| G109 local TLS | D012, D033, D048 |
+| G115–G116 accounts and control plane | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
+| G117 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| G118 credential vault | D030, D031, D041, D047, D052, D057 |
+| G119 dynamic authentication | D032, D039, D040, D045, D046, D054, D055, D056 |
+| G120 multi-user vault | D042 (removed by G124) |
+| G123 operator GUI | D065 |
+| G124 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
+| G125 dynamic authentication attention | D068 |
+| G126 account namespace and hierarchy delimiters | D007, D024, D069 |
+| G127 runtime authentication and client compatibility | D007, D024, D068, D070 |
+| G128 mailbox visibility and prompt presentation | D071 |
+| G129 per-mailbox synchronization isolation | D072 |
+| G130 notification and sync diagnostics | D068, D072 |
+| G131 mailbox network reconnection | D072 |
+| G132 manual sync and scheduler visibility | D073 |
+| G133 bounded synchronization jobs | D074 |
+| G134 client-login authentication prompt and prompt UX | D075 |
+| G135 lifetime synchronization notifications | D076 |
+| G136 credential status feedback and reliable prompt focus | D077 |
+| G137 fair mailbox synchronization and single-account prompt | D078, D079 |
+| G138 client-demand mailbox synchronization | D080 |
+| G139 demand survives a full connection limit | D081 |
+| G140 SELECT distinguishes unsynchronized from empty | D082 |
+| G141 recent messages and write contention on demand | D083 |
+
+### 11.4 IMPLEMENTATION_PLAN.md
+
+| Plan area | Decision IDs |
+|---|---|
+| §2 confirmed direction | D001, D002, D003, D004, D005, D006, D050 |
+| §3.5 server selection | D003, D051 |
+| §16.1 active milestone registry | D007–D064 as mapped by goal and milestone |
+| Milestone 11 SMTP and Outbox | D020, D034, D063 |
+| Milestone 13 security | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
+| Milestones 16–18 internal adapters | D013, D014, D058 |
+| Milestone 20 QRESYNC | D015 |
+| Milestone 21 backlog completion | D017, D018, D019, D033, D048, D055, D064 |
+| Milestone 22 accounts and control plane | D007, D008, D009, D010, D021, D022, D024, D025, D061, D062 |
+| Milestone 23 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
+| Milestone 24 vault and authentication | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D054, D057 |
+| Milestone 25 multi-user vault | D042 (removed by G124) |
+| Milestone 26 operator GUI | D065 |
+| Milestone 27 single-user prompt authentication | D023, D032, D041, D045, D046, D056, D066, D067 |
+| Milestone 28 dynamic authentication attention | D068 |
+| Milestone 29 runtime authentication and client compatibility | D007, D024, D068, D070 |
+| Milestone 30 mailbox visibility, reconnection, and runtime diagnostics | D068, D071, D072, D073 |
+| Milestone 31 bounded jobs, login prompting, lifetime notifications, and status feedback | D074, D075, D076, D077 |
+| Milestone 32 fair mailbox scheduling and single-account prompt | D078, D079 |
+| Milestone 33 client-demand mailbox synchronization | D080 |
+| Milestone 34 demand fallback at the connection limit | D081 |
+| Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
+| Milestone 36 demand freshness and SQLite write contention | D083 |
+
+### 11.5 Process and overview documents
+
+| Document | Decision IDs |
+|---|---|
+| `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059 |
+| `WORKFLOW.md` | D027 |
+| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069, D070, D071 |

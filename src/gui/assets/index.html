@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>imapcacheproxy operator</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body data-page="__INITIAL_PAGE__">
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">IC</span>
+      <div>
+        <h1>imapcacheproxy</h1>
+        <p>Local account and upstream authentication control</p>
+      </div>
+    </div>
+    <nav aria-label="GUI sections">
+      <button type="button" class="nav-button" data-page-target="accounts">Accounts</button>
+      <button type="button" class="nav-button" data-page-target="auth">Authentication</button>
+    </nav>
+  </header>
+
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+  <main>
+    <section id="page-accounts" class="page" hidden>
+      <div class="page-heading">
+        <div>
+          <h2>Accounts</h2>
+          <p>Database-authoritative account lifecycle and local access.</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="refresh-accounts" class="secondary">Refresh</button>
+          <button type="button" id="open-account-dialog">Add account</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Lifecycle</th><th>Status</th><th>Upstream</th><th>Cached-only</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="accounts-body"></tbody>
+        </table>
+      </div>
+
+      <pre id="account-detail" class="detail" hidden></pre>
+    </section>
+
+    <section id="page-auth" class="page" hidden>
+      <div class="page-heading">
+        <div>
+          <h2>Authentication</h2>
+          <p>Upstream credentials live only in the running server process.</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="refresh-auth" class="secondary">Refresh</button>
+        </div>
+      </div>
+
+      <form id="start-auth-form" class="panel">
+        <h3>Authenticate account</h3>
+        <div class="form-grid">
+          <label>Account <select name="account" id="auth-account" required></select></label>
+          <label>Method
+            <select name="method">
+              <option value="password">Password</option>
+              <option value="oauth">OAuth refresh token</option>
+              <option value="client_certificate">Client certificate</option>
+              <option value="kerberos">Kerberos</option>
+              <option value="auto">Auto</option>
+            </select>
+          </label>
+          <label>Upstream secret <input name="secret" type="password" autocomplete="off"></label>
+          <label>Certificate PEM path <input name="certificate_file" autocomplete="off"></label>
+          <label>OAuth token endpoint <input name="oauth_token_endpoint" autocomplete="off"></label>
+          <label>OAuth client ID <input name="oauth_client_id" autocomplete="off"></label>
+          <label>OAuth scope <input name="oauth_scope" autocomplete="off"></label>
+        </div>
+        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database. OAuth device-code enrollment stays in the CLI.</p>
+        <button type="submit">Authenticate for this server run</button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Account</th><th>Lifecycle</th><th>Method</th><th>State</th><th>Credential</th><th>Revoke</th></tr></thead>
+          <tbody id="auth-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="account-dialog">
+    <form id="account-form" method="dialog">
+      <div class="dialog-heading">
+        <h2>Add account</h2>
+        <button type="button" id="close-account-dialog" class="icon" aria-label="Close">×</button>
+      </div>
+      <div class="form-grid">
+        <label>Name <input name="name" required></label>
+        <label>Host <input name="host" required></label>
+        <label>Port <input name="port" type="number" min="1" max="65535" value="993" required></label>
+        <label>Security
+          <select name="security">
+            <option value="tls">TLS</option>
+            <option value="starttls">STARTTLS</option>
+            <option value="plaintext">Plaintext</option>
+          </select>
+        </label>
+        <label>Username <input name="username" required></label>
+        <label>Credential reference <input name="auth_reference" value="default-credentials" required></label>
+        <label>TLS server name <input name="tls_server_name"></label>
+        <label>Connection limit <input name="connection_limit" type="number" min="1" value="1"></label>
+        <label>Backoff seconds <input name="backoff_seconds" type="number" min="0" value="30"></label>
+        <label class="check"><input name="allow_plaintext" type="checkbox"> Allow plaintext upstream</label>
+      </div>
+      <p class="hint">After adding, authenticate on the Authentication page.</p>
+      <div class="actions">
+        <button type="button" id="cancel-account-dialog" class="secondary">Cancel</button>
+        <button type="submit">Add account</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

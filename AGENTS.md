@@ -20,9 +20,12 @@ The authoritative project documents are:
 | `DESIGN.md` | System architecture and how its components work together |
 | `IMPLEMENTATION_PLAN.md` | Technical implementation strategy and milestones |
 | `GOALS.md` | Goal register, implementation status, and progress evidence |
+| `DECISIONS.md` | Decision register: decided, partial, undecided, blocked, and ruled-out decisions |
 | `README.md` | Project overview, setup, configuration, and usage |
 
 These documents must remain consistent. If they conflict, stop and resolve the conflict rather than silently choosing whichever instruction is convenient.
+
+Material decisions that constrain these rules are tracked in `DECISIONS.md`; the reverse index for this document is `DECISIONS.md` §11.5, including D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, and D059.
 
 ---
 
@@ -76,6 +79,10 @@ Defines the proposed technical implementation, dependency choices, module organi
 
 Tracks implementation progress using stable goal identifiers. It must provide enough evidence for another agent to understand what has already been implemented and what remains.
 
+**`DECISIONS.md`**
+
+Records material decisions with a stable decision ID and one of five states: decided, partially decided, undecided, cannot decide, or ruled out. Each entry links the affected goal or milestone and records the rationale, evidence, and revisit condition. It is a supporting record; it does not override the authoritative documents.
+
 **`WORKFLOW.md`**
 
 Defines the mandatory development procedure, including documentation updates, branches, commits, tests, and handoffs.
@@ -93,6 +100,12 @@ When a change affects requirements, architecture, implementation strategy, or pr
 Do not duplicate the same detailed information unnecessarily across multiple documents. Instead, maintain clear references to the authoritative document.
 
 When a design decision changes, update every document whose statements are affected.
+
+Goal and milestone structure is part of the project documentation. During
+implementation, if the work requires adding, editing, deleting, moving, or
+reassigning goals or milestones, amend `GOALS.md`, `IMPLEMENTATION_PLAN.md` §16,
+and every affected document before continuing. Then act according to the
+amended documents. Follow the structural-change rules in `WORKFLOW.md`.
 
 ## 2.3 Existing decisions take precedence over speculation
 
@@ -480,7 +493,11 @@ The architecture must preserve the following established direction:
 
 The front-facing IMAP server and upstream synchronization engine must interact with the local mailbox backend through clearly defined boundaries.
 
-The synchronization engine must not depend on an active client connection.
+The local mailbox backend is the **M1-service**. M1-service is the only component allowed to access the metadata database or message store. The front-facing server and S1 use the typed M1-service API. S1 must not access mailbox tables or message files directly.
+
+S1 must not depend on an active client connection. Remote-state application and client mutation are distinct M1-service operations: applying upstream state must not enqueue an outbound operation, and a client mutation must enqueue its outbound operation atomically with the local change.
+
+The M1-service contract must remain transport-neutral. It must use owned request and response types, not database entities or filesystem handles. The current in-process typed API is one adapter; a custom IMAP synchronization extension, a dedicated internal RPC or Unix socket, and a durable event log or outbox are permitted future adapters. They must implement the same semantics and must not bypass M1-service ownership. Every adapter also requires an external synchronizer that owns upstream connections and scheduling; the external synchronizer is not part of M1-service. A custom synchronization extension must not be enabled on the public client listener by default.
 
 Cache hits must not require upstream access.
 
@@ -883,6 +900,8 @@ Do not reorganize unrelated modules as part of a focused feature unless necessar
 
 All development work must follow `WORKFLOW.md`.
 
+`WORKFLOW.md` defines two modes: **Interactive Mode** (the default) and **Bulk Goal Stack Mode**. Invoking Bulk Goal Stack Mode grants the merge authorization described there for validated, non-security-sensitive goal branches.
+
 In particular:
 
 - Feature work must use the documented branch strategy.
@@ -892,7 +911,7 @@ In particular:
 - Do not commit generated or temporary files unless required.
 - Use meaningful commit messages.
 - Reference relevant goal IDs.
-- Do not merge or delete branches without the required authorization.
+- Do not merge or delete branches without the authorization defined in `WORKFLOW.md`.
 
 Security-sensitive changes require the additional review described in §8.
 
@@ -946,6 +965,55 @@ Do not leave documentation claiming functionality that the implementation does n
 
 When implementation reveals that the original design is unsuitable, stop and reconcile the design and implementation plan before continuing with a materially different architecture.
 
+## 15.4 DECISIONS.md
+
+`DECISIONS.md` is the decision register. Record a decision when it affects
+architecture, security, persistent data, public interfaces, dependencies,
+operations, or delivery process.
+
+Each entry must have:
+
+- A stable `D<n>` ID that is never reused.
+- One status: decided, partially decided, undecided, cannot decide, or ruled
+  out.
+- The decision or question.
+- The rationale, evidence, and consequences.
+- The affected goal and milestone, unless the option is ruled out.
+- The information or approval needed to resolve an open decision.
+- A revisit condition for a ruled-out option.
+
+Update the register when a decision changes. Keep its document cross-reference
+in sync when a requirement, design, plan, or goal section is added, moved, or
+removed. Do not record secrets, passwords, tokens, private keys, or message
+content.
+
+## 15.5 Goal and milestone structure
+
+Goal and milestone structure is maintained during implementation, not only
+during initial planning. The agent may add, edit, delete, retire, move, or
+reassign goals and milestones when required to keep the documented plan
+accurate, subject to these rules:
+
+1. Goal IDs and milestone numbers are stable. Do not renumber or reuse them.
+2. Every required goal belongs to exactly one milestone in
+   `IMPLEMENTATION_PLAN.md` §16.1.
+3. A `🟡 Partial` required goal keeps its milestone incomplete unless the
+   operator explicitly defers it.
+4. A goal that is not assigned to a milestone is backlog and cannot be selected
+   by a bulk run.
+5. Prefer deferring or blocking an implemented goal over deleting its evidence.
+   If a goal is duplicate or erroneous and must be removed, record the removed
+   ID, date, and reason in the milestone decision log.
+6. Removing a milestone requires moving or explicitly deferring all its goals
+   first.
+7. Structural changes that alter the selected milestone's scope or order,
+   delete an implemented goal, or defer a required goal require explicit
+   operator approval. Mechanical consistency fixes may proceed when recorded.
+8. Update `REQUIREMENTS.md`, `DESIGN.md`, `README.md`, and `CHANGELOG.md` when
+   the structural change affects behavior, architecture, or usage.
+9. Re-read the amended registry before creating a branch. Branch and goal
+   selection must use the amended documentation.
+
 # 16. Agent Handoff and Continuity
 
 Assume that another coding agent may continue the work later without access to the current conversation.
@@ -972,15 +1040,16 @@ Every coding agent MUST read and follow `WORKFLOW.md` before performing developm
 
 It governs:
 
-1. Recording feature requests in documentation.
-2. Selecting incomplete goals.
-3. Creating branches from `agent/master`.
-4. Implementing focused changes.
-5. Running validation.
-6. Updating goal status and documentation.
-7. Committing and pushing.
-8. Merging or handing off work.
-9. Handling exceptions.
+1. Selecting Interactive Mode or Bulk Goal Stack Mode.
+2. Recording feature requests in documentation.
+3. Selecting incomplete goals.
+4. Creating branches from `agent/master`.
+5. Implementing focused changes.
+6. Running validation.
+7. Updating goal status and documentation.
+8. Committing and pushing.
+9. Merging or handing off work.
+10. Handling exceptions.
 
 Do not independently invent an alternative development workflow.
 
@@ -996,6 +1065,7 @@ The division of responsibilities is:
 - `DESIGN.md`: architecture.
 - `IMPLEMENTATION_PLAN.md`: implementation strategy.
 - `GOALS.md`: progress and evidence.
+- `DECISIONS.md`: decision status, rationale, blockers, and ruled-out options.
 
 The workflow must operate within the engineering and security constraints defined by `AGENTS.md`.
 
@@ -1010,10 +1080,10 @@ Include:
 3. Important implementation details.
 4. Tests and validation commands executed.
 5. Actual test results.
-6. Documentation updated.
+6. Documentation updated, including `DECISIONS.md` changes.
 7. Commit hash and branch, if applicable.
 8. Remaining limitations or incomplete work.
-9. Any decisions requiring user input.
+9. Any decisions requiring user input, with their decision IDs.
 
 Do not report success for work that is only partially implemented.
 

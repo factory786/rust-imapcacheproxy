@@ -2,7 +2,10 @@
 
 **Document:** `DESIGN.md`  
 **Status:** Proposed Architecture  
-**Parent document:** `REQUIREMENT.md`
+**Parent document:** `REQUIREMENTS.md`
+
+Material decisions that constrain this design are tracked in `DECISIONS.md`; the
+reverse index is `DECISIONS.md` §11.2.
 
 ---
 
@@ -10,15 +13,15 @@
 
 ## 1.1 Architectural Goal
 
-The application will provide a persistent local representation of one or more remote IMAP mailboxes.
+The application will provide a persistent local representation of one or more remote IMAP accounts and their mailboxes.
 
 Existing IMAP clients connect to a local IMAP server. That server accesses the local mailbox backend, which contains synchronized mailbox metadata and locally stored messages.
 
-A separate synchronization engine communicates with remote IMAP servers and updates the local mailbox.
+A separate synchronization engine communicates with each configured remote IMAP account and updates the local mailbox.
 
 The architecture separates three major responsibilities:
 
-1. **Client-facing IMAP service:** Serves IMAP clients using an existing Rust IMAP server implementation.
+1. **Client-facing IMAP service:** Serves IMAP clients through the project-owned IMAP session layer.
 2. **Local mailbox system:** Maintains persistent mailbox metadata, message content, indexes, and pending operations.
 3. **Upstream synchronization:** Synchronizes the local mailbox with remote IMAP servers.
 
@@ -31,7 +34,7 @@ It is a local mailbox system with an IMAP server interface and an upstream synch
 ```mermaid
 flowchart TB
     C[IMAP Clients]
-    S[Existing Rust IMAP Server]
+    S[Project-owned IMAP Session Layer]
     A[Mailbox Backend API]
 
     DB[(Mailbox Database)]
@@ -65,14 +68,17 @@ The diagram represents logical components, not mandatory operating-system proces
 2. The client-facing IMAP service and synchronization engine operate independently.
 3. Both interact with the same logical local mailbox backend.
 4. Local data should be served without contacting the upstream server whenever possible.
-5. The upstream server remains authoritative for remote mailbox state.
+5. Each upstream account remains authoritative for its remote mailbox state.
 6. Local metadata and message content must have explicitly defined synchronization states.
 7. IMAP protocol handling must be delegated to a suitable existing implementation where practical.
 8. Storage and synchronization must not depend on a particular IMAP server implementation.
 9. Offline support must be built into the architecture.
-10. Future SMTP and Outbox support must be possible without redesigning the mailbox system.
+10. SMTP and Outbox support must not require redesigning the mailbox system.
+11. Multiple upstream IMAP accounts are a required capability, not a future extension.
 
 ---
+
+**Decision references:** D001, D002, D003, D004, D005, D006, D050.
 
 # 2. Major Components
 
@@ -80,11 +86,14 @@ The diagram represents logical components, not mandatory operating-system proces
 
 **Responsibility:** Provide the IMAP protocol interface to local email clients.
 
-The project should reuse an existing Rust IMAP server implementation rather than implement the complete IMAP server protocol from scratch.
+Milestone 1 evaluation (recorded in `IMPLEMENTATION_PLAN.md` §3.5) found no
+suitable embeddable Rust IMAP server with a pluggable mailbox backend and a
+license compatible with this project. The project therefore owns the
+front-facing session layer. `imap-codec` remains a development dependency for
+protocol smoke tests, while production command parsing and response encoding
+live in `src/server/`.
 
-The selected server will act as the front-facing protocol layer.
-
-It will handle:
+It handles:
 
 - Client TCP connections.
 - IMAP authentication.
@@ -97,13 +106,28 @@ It will handle:
 - Client session state.
 - Supported IMAP extensions.
 
-The server must be integrated with the project's local mailbox backend.
+The server is integrated with the project's local mailbox backend through
+`src/server/backend.rs`. It does not require an independent remote mailbox to
+become the source of truth.
 
-It must not require its own independent remote mailbox to become the source of truth.
+Command literals are read by declared octet count for synchronizing and
+non-synchronizing forms. Text command arguments are reconstructed after literal
+decoding; APPEND content remains raw bytes. Multiple literals per command are
+supported.
+
+Local client TLS is optional. The listener is plaintext loopback by default;
+operators can configure a certificate chain and private key to require TLS
+before the IMAP greeting. Cache misses for body content trigger authenticated
+upstream retrieval when online; when offline they are reported as unavailable
+rather than as a missing message.
+
+**Decision references:** D003, D011, D012, D033, D048.
 
 ### 2.1.1 Backend Integration
 
-The selected server must expose an extensible mailbox or storage interface that can be adapted to the project's backend.
+`LocalBackend` adapts the metadata database and filesystem message store to the
+session layer. Protocol handlers use project-owned `ScopedMailbox` and
+`MailboxSnapshot` types rather than database entities.
 
 Conceptually, the server should request operations such as:
 
@@ -118,26 +142,29 @@ Conceptually, the server should request operations such as:
 - Delete messages.
 - Expunge messages.
 
-The actual interface depends on the selected Rust server implementation.
-
-The project will implement an adapter between the server's mailbox abstraction and the internal mailbox backend.
+The session layer calls `LocalBackend`, which delegates to `MailboxService`.
+`MailboxService` is the project-owned mailbox backend and the only component
+that owns the metadata database and message store.
 
 ```text
 IMAP Client
     |
     v
-Existing Rust IMAP Server
+Project-owned IMAP Session Layer (src/server)
     |
     v
-IMAP Backend Adapter
+LocalBackend adapter
     |
     v
-Local Mailbox API
+MailboxService (M1-service)
+    |
+    +--> Metadata database
+    +--> Message store
 ```
 
-The adapter must translate protocol-server-specific types into internal mailbox operations.
-
-The internal mailbox system must not depend on the types or APIs of the selected IMAP server.
+Protocol handlers translate commands into project-owned mailbox operations.
+The mailbox backend and synchronization engine do not depend on protocol
+types or on a third-party IMAP server.
 
 ### 2.1.2 Server Selection Constraint
 
@@ -158,47 +185,221 @@ The chosen implementation must be evaluated for:
 
 The selected implementation may be used as a library, embedded component, or adapted/forked implementation.
 
-This choice is deferred to `IMPLEMENTATION.md`.
+This choice is deferred to `IMPLEMENTATION_PLAN.md`.
+
+### 2.1.3 Account-Scoped Local Namespace
+
+Each configured upstream account has a stable local name. Local mailbox names must include that name so that identical remote mailbox names from different accounts do not collide.
+
+The initial proposed namespace is:
+
+```text
+<account>/<remote-mailbox>
+```
+
+The front-facing adapter must:
+
+- Validate that account names are unique and do not contain `/`.
+- Route mailbox operations to the account identified by the namespace prefix.
+- Strip the account prefix before calling the account-scoped mailbox backend.
+- Return account-scoped names in LIST, LSUB, STATUS, and related responses.
+- Use `/` as the local hierarchy delimiter regardless of the upstream
+  delimiter. Translate an upstream `.` hierarchy to `/`; percent-encode literal
+  `/` and `%` in upstream names as `%2F` and `%25` when translation is needed.
+  Treat the translated local path as canonical: remote `dir1.subdir2` with
+  delimiter `.` and local `dir1/subdir2` are the same client-visible mailbox,
+  and only one mailbox may occupy it.
+- Return synthetic ancestor nodes with `\Noselect` and `\HasChildren` in LIST,
+  including the `<account>` root, so clients that discover hierarchy with `%`
+  can render the account root and nested mailboxes. Mark real parents with
+  `\HasChildren` when they have descendants.
+- Reject attempts to access an account the authenticated client is not authorized to use.
+
+The exact namespace syntax is a design decision recorded in `DECISIONS.md` D007 and D024. It may be revised before the local server is implemented, but the requirement that account identity is visible and unambiguous is mandatory. The local server advertises `NAMESPACE` and reports each accessible account as a personal namespace prefix `<account>/` with delimiter `/`. This gives clients that use RFC 2342 a direct way to discover the account tree before issuing `LIST`. `LIST` and `LSUB` share hierarchy building, but their untagged response names remain `LIST` and `LSUB` respectively so clients that discover folders through `LSUB` parse the response.
 
 ---
 
-## 2.2 Local Mailbox Backend
+**Decision references:** D007, D024.
 
-**Responsibility:** Provide a protocol-independent interface for accessing and modifying local mailbox state.
+## 2.2 M1-service: Local Mailbox Backend
+
+**Responsibility:** Own all local mailbox data and provide the typed internal API used by the front-facing server and the synchronization engine.
+
+M1-service is the **only** component allowed to access the metadata database or the message store. The front-facing server and S1 must use the M1-service API; neither may open mailbox tables or message files directly.
 
 This is the central abstraction connecting the front-facing server, synchronization engine, storage, and search subsystems.
 
-The mailbox backend should expose logical operations rather than raw IMAP command handling.
+The mailbox backend exposes logical operations rather than raw IMAP command handling.
+
+Every backend operation is scoped to an account. No operation may access mailboxes or messages from another account implicitly.
 
 Conceptual interface:
 
 ```text
-MailboxBackend
+M1-service
     |
-    +-- list_mailboxes()
+    +-- client query: list, select, status, search, fetch, read section
     |
-    +-- get_mailbox_status()
+    +-- client mutation: update flags, append, copy, move, delete, expunge,
+    |       create, delete or rename mailboxes
+    |       (local state plus outbound operation, atomically when upstream
+    |        synchronization is required)
     |
-    +-- open_mailbox()
+    +-- remote state: upsert mailbox, upsert metadata, apply flags,
+    |       publish content, remove message
+    |       (no outbound operation is queued)
     |
-    +-- search_messages()
+    +-- operation queue: enqueue, list, claim, complete, retry, conflict, fail
     |
-    +-- get_message_metadata()
+    +-- synchronization state: load and save checkpoints
     |
-    +-- fetch_message()
+    +-- content: publish, load, stream, remove
     |
-    +-- update_flags()
-    |
-    +-- copy_message()
-    |
-    +-- move_message()
-    |
-    +-- delete_message()
-    |
-    +-- expunge_messages()
+    +-- notification: mailbox changed
 ```
 
+The API must distinguish **remote-state application** from **client mutation**. Applying upstream state must not enqueue a new outbound operation; a client mutation must update local state and enqueue its outbound operation atomically.
+
+The API must be batch-oriented and streaming where appropriate. It must not require one database transaction or one full-message copy per message.
+
 These are conceptual operations, not finalized Rust function signatures.
+
+**Decision references:** D013, D014, D058.
+
+### Transport-neutral contract and future adapters
+
+The M1-service contract is a logical API. The current adapter is an in-process
+typed Rust API. The contract must remain independent of that transport so that
+future adapters can implement the same semantics without changing the
+front-facing server or S1.
+
+Supported future adapter directions:
+
+| Adapter | Purpose | Status |
+|---|---|---|
+| In-process typed API | Current implementation; lowest overhead | Current |
+| Custom IMAP synchronization extension | Expose the same operations on a dedicated internal IMAP listener with a capability such as `X-IMAPCACHE-SYNC` | Current (G99) |
+| Dedicated internal RPC / Unix socket | Process or language separation with a typed internal protocol | Current (G100) |
+| Durable event log / outbox | Decoupled, replayable synchronization events | Deferred (G101) |
+
+The following rules keep those adapters possible:
+
+- Contract operations use owned, transport-neutral request and response types.
+  `Database`, `MessageStore`, SeaORM entities, and filesystem handles must not
+  appear in the contract.
+- Operations are versioned and named consistently across adapters.
+- Mutations carry an idempotency key or operation identifier so retries are
+  safe.
+- Batch operations and streaming content are part of the contract, not an
+  in-process shortcut.
+- Errors use the shared taxonomy: invalid input, conflict, retryable,
+  not found, unavailable, storage, and internal.
+- Authentication and authorization context is explicit per call.
+- Notifications are events, not direct calls into client sessions.
+- Adapters translate transport-specific framing, authentication, and errors.
+  They do not implement mailbox policy or bypass M1-service ownership.
+- A conformance test suite must be reusable by every adapter.
+
+The custom IMAP extension must not be enabled on the public client listener by
+default. It is an internal control plane and requires separate authentication
+and authorization.
+
+The durable event-log adapter must define ordering per mailbox, at-least-once
+delivery, duplicate suppression, replay, and checkpoint semantics. It must not
+turn remote-state application into client mutations.
+
+The internal RPC adapter must use a dedicated socket or endpoint and must not
+reuse the client-facing IMAP port.
+
+#### G99 custom IMAP synchronization adapter
+
+The G99 adapter is implemented in `src/internal/`. It is a dedicated listener,
+not a mode of the client-facing IMAP server. It is disabled unless
+`--sync-listen` is configured, rejects non-loopback bind addresses, and requires
+a sync token that is independent of client passwords. The token is compared in
+constant time and redacted from debug output.
+
+The listener speaks tagged, IMAP-like commands:
+
+- `CAPABILITY` advertises `IMAP4rev1 X-IMAPCACHE-SYNC=1`.
+- `AUTHENTICATE XSYNC <token>` establishes the control-plane session.
+- `XSYNC VERSION` reports protocol version 1.
+- `XSYNC REQUEST <json>` executes one `SyncRequestEnvelope`.
+- `XSYNC BATCH <json-array>` executes multiple envelopes and returns one
+  outcome per request.
+- `XSYNC CONTENT-PUT <message-id> [request-id] {n}` streams content into the
+  M1-service.
+- `XSYNC CONTENT-GET <message-id>` streams cached content as an IMAP literal.
+
+Requests and responses use owned DTOs in `src/internal/protocol.rs`. They do not
+contain `Database`, `MessageStore`, SeaORM entities, or filesystem handles.
+Mutations accept an optional `request_id`; successful outcomes are cached so a
+retry does not repeat the side effect. Errors use the shared taxonomy and are
+returned as tagged `NO [KIND]` responses. The adapter does not open upstream
+connections, does not access mailbox tables or message files, and does not
+implement mailbox policy. An external synchronizer remains responsible for
+upstream connections, scheduling, retries, and policy decisions.
+
+#### G100 internal RPC adapter
+
+The G100 adapter is implemented in `src/internal/rpc.rs` and shares contract
+execution with the G99 adapter through `src/internal/contract.rs`. It uses a
+Unix-domain socket, not a TCP port. The socket is created with mode `0600` and
+requires a token that is independent of client passwords. The adapter rejects a
+path that exists and is not a socket; a stale socket is removed at bind time and
+the socket file is removed on shutdown.
+
+Frames use a one-byte kind and a four-byte big-endian length. Kind `0` carries
+JSON control payloads and kind `1` carries binary content. The first control
+frame is a version-and-token handshake. Subsequent calls are `request`,
+`batch`, `content-put`, `content-get`, or `ping`. Requests use the same owned
+`SyncRequestEnvelope` and `SyncResponse` types as G99. Responses use
+`SyncOutcome` and `SyncErrorKind`.
+
+The adapter enforces a maximum frame size, applies a per-request timeout, and
+aborts active connections on shutdown. It does not open upstream connections,
+does not access mailbox tables or message files, and does not implement mailbox
+policy. The external synchronizer remains responsible for upstream connections,
+scheduling, retries, and policy decisions. The adapter is available on Unix
+platforms only.
+
+#### G101 durable event log
+
+The G101 adapter stores remote-state events in `sync_events` and consumer
+checkpoints in `sync_event_checkpoints`. Each event has a stable id, an
+account, a mailbox, a mailbox-local sequence, a type, a JSON payload, and a
+creation timestamp. The sequence is assigned inside the append transaction, so
+events for one mailbox are totally ordered.
+
+Reads return events after the consumer checkpoint or an explicit sequence.
+Reading does not advance the checkpoint. `event-ack` advances the checkpoint
+only for the next expected sequence; duplicate acknowledgements are no-ops and
+out-of-order acknowledgements return `conflict`. Resetting a checkpoint makes
+the mailbox log replayable. This gives at-least-once delivery with duplicate
+suppression at the consumer.
+
+The log stores remote-state metadata only, not message content. Appending an
+event never enqueues a client operation. The external synchronizer decides
+which remote-state changes to record and how to process them; the M1-service
+owns durability, ordering, checkpoints, and replay state.
+
+G98 defined the contract and the in-process implementation. G99 adds the
+custom IMAP synchronization adapter, G100 adds the Unix-domain RPC adapter, and
+G101 adds the durable event log.
+
+Every adapter is an implementation of the G98 M1-service contract. An adapter
+translates transport framing, authentication, errors, and streaming; it does
+not own mailbox data and does not access the metadata database or message
+store.
+
+Each adapter also requires an **external synchronizer**. The external
+synchronizer owns upstream IMAP connections, synchronization policy, retries,
+and scheduling, and it drives the adapter. M1-service never connects upstream.
+The current in-process adapter uses S1 as its external synchronizer in the same
+process. G99 and G100 use a separate synchronizer process connected to the
+internal IMAP or RPC endpoint. G101 uses an external synchronizer worker that
+consumes and produces durable events. The external synchronizer is not part of
+M1-service.
 
 The backend must:
 
@@ -218,12 +419,31 @@ The backend must not directly implement upstream synchronization logic.
 
 **Responsibility:** Persist mailbox and message metadata.
 
-The database stores the logical representation of remote mailboxes.
+The database stores the logical representation of each configured remote IMAP account and its mailboxes.
+
+### Account records
+
+Each account should maintain:
+
+- Internal account identifier.
+- Immutable account UUID used for cache reattachment.
+- Stable local namespace name, treated as a mutable alias.
+- Upstream host and port.
+- Upstream username.
+- Authentication mechanism and non-secret authentication reference.
+- TLS configuration.
+- Lifecycle state: `pending_auth`, `active`, `cached_only`, or `disabled`.
+- Whether cached-only serving is enabled for this account.
+- Account status.
+- Per-account synchronization policy overrides.
+- Last successful and last attempted synchronization times.
+- Last synchronization error.
 
 ### Mailbox records
 
 Each mailbox should maintain:
 
+- Account identifier.
 - Internal mailbox identifier.
 - Remote mailbox name.
 - Mailbox attributes.
@@ -240,6 +460,7 @@ Each mailbox should maintain:
 Each message should maintain:
 
 - Internal message identifier.
+- Account identifier.
 - Mailbox identifier.
 - Remote UID.
 - UIDVALIDITY association.
@@ -277,6 +498,8 @@ Message content belongs to the message storage subsystem.
 The database references the corresponding stored content and describes its availability.
 
 ---
+
+**Decision references:** D004, D007, D024, D025, D035, D049.
 
 ## 2.4 Message Storage
 
@@ -346,28 +569,92 @@ Additional indexes and derived MIME metadata may be maintained separately.
 
 ---
 
+**Decision references:** D005.
+
 ## 2.5 Synchronization Engine
 
-**Responsibility:** Keep the local mailbox synchronized with the upstream IMAP server.
+**Responsibility:** Keep the local mailbox synchronized with each configured upstream IMAP account.
 
 This component must operate independently of client connections.
 
 It must not require a client to be connected to trigger synchronization.
 
+Each account has an independent synchronization lifecycle. A failure in one account must not stop synchronization of other accounts.
+
 ### Responsibilities
 
-- Connect to upstream IMAP servers.
-- Authenticate.
-- Discover mailboxes.
+- Connect to each configured upstream IMAP account.
+- Authenticate each account.
+- Discover mailboxes for each account.
+- Detect canonical local-path conflicts before persisting a discovered mailbox.
+  Skip the conflicting upstream mailbox, preserve the existing mailbox and its
+  cached content, and report the conflict.
 - Synchronize mailbox metadata.
 - Discover new messages.
 - Detect deleted messages.
 - Detect flag changes.
 - Download headers and metadata.
 - Download message bodies according to policy.
-- Update synchronization checkpoints.
+- Update per-account synchronization checkpoints.
 - Process pending local operations.
-- Recover from connection failures.
+- Recover from connection failures per account.
+- Maintain independent per-account connection and authentication state.
+- Isolate per-account failures.
+- Isolate per-mailbox discovery and synchronization failures, recording the
+  failed mailbox and continuing with later mailboxes. When a mailbox loses the
+  upstream connection, reconnect and retry it once, then continue with later
+  mailboxes on the fresh connection if the retry also fails. Authentication and
+  TLS failures still stop the account pass.
+- Bound each scheduler job. `SchedulerConfig.job_timeout` defaults to ten
+  minutes. `run_scheduler` aborts the job future on timeout, records a failure,
+  invokes the timeout observer, removes it from the active set, and continues
+  with queued work. The observer reports the failure through the notification
+  path. This prevents
+  one blocked upstream read or body download from holding the scheduler
+  forever.
+- Bound each mailbox inside the account pass to a 60-second time slice. The
+  slice prevents a large or slow INBOX from consuming the entire account job.
+  Mailboxes are ordered by least-recent attempt, with INBOX after other
+  mailboxes in the same attempt bucket, so later passes rotate to folders that
+  have not run. A timed-out mailbox keeps the metadata already upserted, is
+  recorded as failed, and the upstream connection is reset before the next
+  mailbox because the canceled command may have left the session unusable.
+- Let client demand override the rotation order. `SELECT`/`EXAMINE`/`STATUS`
+  register per-mailbox demand (newest first) with the synchronization
+  scheduler; this is a hint channel only — the client handler never waits for
+  or runs upstream work. At pass start, demanded mailboxes run first. If a
+  `ConnectionLimiter` slot is free for the account, a demand worker
+  synchronizes the demanded mailbox in parallel on its own connection. If no
+  slot is free, an in-progress mailbox is raced against the demand signal: on
+  preemption its partial metadata is retained, it is not marked failed, and
+  the pass moves to the demanded mailbox next. The demand is claimed exactly
+  once, so repeated client requests coalesce and are not lost. If the parallel
+  worker claims demand but finds no free connection slot, it requeues the
+  demand and waits briefly instead of clearing it. The running pass then
+  observes the pending demand, preempts, and claims the mailbox when it starts
+  it. This makes the no-slot fallback work with the default account connection
+  limit of one.
+- `SELECT`/`EXAMINE` waits up to ten seconds for a mailbox that has never
+  completed a synchronization and has no local messages. Discovery exposes
+  UIDVALIDITY, so without this wait the proxy would answer `0 EXISTS` for a
+  mailbox that was only discovered, not synchronized. If the wait expires, the
+  command returns `NO [UNAVAILABLE]` with the stored last error. A mailbox that
+  has completed an empty synchronization is returned normally as empty. `STATUS`
+  remains non-blocking.
+- Demanded mailboxes use a ten-minute slice and fetch UIDs newest first. The
+  background pass keeps its 60-second slice. The pass skips a mailbox already
+  claimed by the demand worker, so two writers do not synchronize the same
+  mailbox concurrently.
+- SQLite uses WAL and a 60-second busy timeout. The previous five-second timeout
+  surfaced `database is locked` during concurrent demand and pass writes and
+  aborted the whole account pass.
+- Return the account pass as successful when only individual mailboxes failed.
+  `AccountSyncReport.failed_mailboxes` carries their names and errors. This
+  keeps upstream authentication success visible even when one folder fails,
+  while the operator still receives the mailbox failure notification.
+- Preserve stored UID state when discovery cannot read it because an EXAMINE
+  failed; a temporary failure must not erase the mailbox generation or its
+  cached messages.
 
 ### Synchronization workflow
 
@@ -382,6 +669,8 @@ For each mailbox:
 7. Detect remote deletions.
 8. Persist the new checkpoint.
 9. Record synchronization results.
+10. On a mailbox-specific failure, persist the mailbox error and continue with
+    the next mailbox. Report the aggregated failure after the pass.
 
 ### Synchronization techniques
 
@@ -409,7 +698,16 @@ Fallback synchronization must work when they are unavailable.
 
 The synchronization engine should manage its own upstream connections.
 
+A synchronization attempt retries once with a fresh connection when an upstream
+command fails with a transient network error such as `Broken pipe` or
+`Connection reset`. Authentication, TLS, protocol, and configuration failures
+are returned without retrying. The retry must not duplicate durable state
+changes; mailbox checkpoints and idempotent upserts remain the recovery
+mechanism.
+
 The front-facing server should not own or control the synchronization engine's connections.
+
+S1 must not access the metadata database or message store directly. It reads and writes local mailbox state only through the typed M1-service API. S1 may own private synchronization state such as upstream cursors, retry timers, and scheduler state; mailbox data remains owned by M1-service.
 
 Upstream connection management should include:
 
@@ -420,7 +718,28 @@ Upstream connection management should include:
 - Authentication failure handling.
 - Connection health tracking.
 
+### Milestone 4 connection implementation
+
+The upstream client uses `async-imap` 0.12 with Tokio. TLS is provided by
+`tokio-rustls` and `rustls`; trust roots come from the operating-system store,
+with an optional `IMAPCACHEPROXY_CA_FILE` for private or test CAs. Certificate
+and hostname verification are mandatory. Implicit TLS and STARTTLS are
+supported. Plaintext-only upstream connections are rejected in Milestone 4.
+
+Credentials are obtained from environment variables keyed by the account's
+opaque `auth_reference`. The account record stores only that reference.
+Secrets are wrapped in a redacted, zeroizing type and must never be logged or
+persisted. Authentication failures are reported separately from network and
+TLS failures.
+
+The project-owned upstream boundary is asynchronous and independent of the
+client crate. The concrete client buffers message literals, so it checks the
+message size before download and rejects oversized content. Full synchronization
+state remains the responsibility of the synchronization engine.
+
 ---
+
+**Decision references:** D006, D015.
 
 ## 2.6 Synchronization Scheduler
 
@@ -450,39 +769,71 @@ Suggested priority order:
 
 The scheduler must avoid running duplicate synchronization jobs for the same mailbox concurrently unless explicitly designed to do so.
 
+The scheduler must schedule each account independently. Per-account backoff, status, and failure isolation are required so that one unreachable account does not delay or block the others.
+
+The runtime implementation is `src/sync/runtime.rs::run_scheduler`. It drains the
+priority queue from `src/upstream/scheduler.rs`, completes every job even when it
+fails, and retries on the next polling interval instead of spinning. `main.rs`
+registers only active accounts whose runtime credential is available. Pending,
+cached-only, and disabled accounts are never registered for upstream work;
+without credentials the local listener continues in cache-only mode.
+
 ---
 
 ## 2.7 Search and Indexing Engine
 
 **Responsibility:** Provide efficient local search.
 
-The index should be derived from mailbox metadata and downloaded message content.
+The index is derived from mailbox metadata and downloaded message content. It
+must never become authoritative for mailbox or message state.
 
-It should index:
+The implementation uses SQLite FTS5 with the `trigram` tokenizer in the
+`message_search` virtual table. The trigram tokenizer preserves IMAP's
+case-insensitive substring semantics and lets SQLite use the FTS index for
+`LIKE '%text%'` predicates.
+
+The index stores:
 
 - Subject.
 - From.
 - To.
 - Cc.
-- Date.
 - Message-ID.
-- Mailbox.
-- Flags.
+- Raw headers.
 - Available message body text.
+
+Mailbox identity, UID, UIDVALIDITY, internal date, size, and flags remain on the
+authoritative `messages` row. Search joins `message_search` to `messages` by the
+message row ID, so flag and date changes do not rewrite text-index rows.
+
+Index maintenance rules:
+
+- Metadata insertion and update refresh the indexed metadata without discarding
+  an already-indexed body.
+- Publishing complete content indexes the body after the header separator.
+- Eviction, deletion, and storage recovery remove body text that is no longer
+  available.
+- Startup compares the index row count with the message count and rebuilds when
+  they differ.
+- `Database::rebuild_search_index` can drop and recreate the index from
+  persistent metadata and stored content without modifying `messages`.
 
 The search engine must communicate result completeness.
 
-For example, if only headers are cached for older messages, a local body search cannot claim that no matching message exists.
+For example, if only headers are cached for older messages, a local body search
+cannot claim that no matching message exists. `SearchResult::complete` is false
+when indexed metadata rows are missing, or when the query needs body text or
+headers that are absent for at least one message in the searched range. The
+IMAP adapter reports this as an untagged `* OK [INCOMPLETE]` response before the
+tagged completion.
 
-The system should distinguish:
-
-- Complete local search results.
-- Potentially incomplete results.
-- Search operations requiring upstream access.
-
-The search implementation must remain replaceable independently of the IMAP server.
+The search implementation remains replaceable independently of the IMAP server
+because the protocol layer depends on the project-owned search API rather than
+on SQLite details.
 
 ---
+
+**Decision references:** D016.
 
 ## 2.8 Persistent Operation Queue
 
@@ -533,9 +884,87 @@ The operation queue must support safe recovery after a crash.
 
 Operations should be idempotent where possible.
 
-The initial read-only offline milestone may defer implementation of the full queue, but the architecture must include this subsystem.
+**Implementation:** `pending_operations` stores `set_flags`, `expunge`, `copy`,
+and `move` rows with account, mailbox, optional message identity, JSON
+parameters, status, retry count, and last error. `src/server/backend.rs`
+performs the local change and queues the upstream operation in one request.
+`src/sync/operations.rs` replays queued operations before each account
+synchronization.
+
+State transitions are `pending -> in_progress -> completed`, with `retry` for
+transient network, TLS, authentication, storage, database, or malformed-response
+failures, `failed` for permanent local validation or configuration failures, and
+`conflict` when upstream state no longer matches the operation's base state.
+Conflicts include changed flags, a missing upstream message, a missing mailbox,
+and an upstream command rejection for a copy, move, expunge, or flag update.
+Conflicts are persistent and are resolved by treating upstream state as
+authoritative on the next successful synchronization. Pending flag edits
+suppress upstream flag overwrites so the local change is not silently discarded
+before replay. No automatic overwrite occurs.
+
+Copy and move operations use provisional local destination UIDs until the next
+upstream synchronization replaces them with server-assigned UIDs.
+
+## 2.9 Account Lifecycle and Control Plane
+
+The metadata database is authoritative for account definitions. A configuration
+or import file is a declarative input for Docker, Kubernetes, and disaster
+recovery; it is not required at runtime.
+
+Lifecycle transitions:
+
+```text
+add --auth later       -> pending_auth
+add --auth now + auth  -> active
+auth success           -> active
+disable                -> disabled
+enable                 -> active or pending_auth
+remove                 -> cached_only
+purge                  -> deleted
+```
+
+`cached_only` retains mailboxes, messages, metadata, and content. It never
+synchronizes and never contacts upstream. Serving it is disabled by default and
+requires both a global permission and a per-account opt-in. When serving is
+enabled, the account is read-only and available through the single local IMAP login.
+That login accepts IMAP `LOGIN` and `AUTHENTICATE PLAIN`; the local username is
+read from `IMAPCACHEPROXY_LOCAL_USER`, with
+`IMAPCACHEPROXY_LOCAL_USERNAME` accepted as a compatibility alias.
+
+The server starts with zero accounts. A local Unix-domain control socket accepts
+account and authentication mutations and reconfigures the scheduler and local
+authorization without restart. The control socket is local-only and must not be
+exposed on a network interface.
+
+Account identity is the UUID. The migration backfills UUIDs for existing rows
+and matches by local name first, then by `(upstream_host, upstream_port,
+username)`. Re-adding an account matches the UUID first and falls back to the
+same remote tuple for import. A local name change does not orphan cached data.
+
+The import/export format is versioned TOML containing account metadata only.
+`--accounts-file` and the top-level upstream account flags are removed; the
+supported bulk input is `account import`.
+
+The control socket defaults to
+`$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling back to the database
+directory. It uses mode `0600`, same-user peer checks, and a configurable
+override. `server status` queries this socket for daemon liveness; `server
+health` remains a one-shot report that works while the server is stopped.
+
+Account removal retains data. `account purge` is the only operation that deletes
+an account's mailboxes, messages, content, and wrapped keys, and it requires
+explicit confirmation.
+
+`server status` reports whether the synchronization scheduler is running, the
+number of registered accounts, and queued and active jobs. `sync status` includes
+the per-account credential and scheduler state when the server is running.
+`sync run [--account NAME]` queues an immediate manual synchronization and
+reports whether the job was queued or was already running. A missing scheduler
+or missing credential is reported instead of silently producing an idle server.
 
 ---
+
+**Decision references:** D007, D008, D009, D010, D021, D022, D025.
 
 # 3. Caching and Download Policy
 
@@ -574,7 +1003,8 @@ The initial default should be:
 - Download complete messages from the most recent 90 days.
 - Retrieve older message bodies on demand.
 - Preserve all downloaded content indefinitely.
-- Allow per-mailbox policy overrides in a future configuration revision.
+- Allow per-account and per-mailbox policy overrides. Effective policy is
+  resolved from global defaults, account defaults, and mailbox overrides.
 
 ## 3.4 Cache Availability States
 
@@ -623,6 +1053,31 @@ When a client requests content:
 7. If upstream is unavailable, return an appropriate IMAP response indicating that the requested content cannot currently be provided.
 
 The system must not report an uncached message as nonexistent.
+
+**Decision references:** D028, D038, D060, D071.
+
+### Large-message and FETCH memory management
+
+FETCH must not require a whole-message buffer when the storage layer can stream
+the requested section.
+
+- Full-message, header, and body sections stream from storage in fixed-size
+  chunks.
+- Partial FETCH applies its offset and length to the stream before writing the
+  IMAP literal.
+- MIME-part sections resolve their byte range with `mailparse`, which requires
+  complete message bytes, then stream that range directly from the stored file.
+  The parser's temporary complete-message buffer is released before streaming.
+- Fallback buffered sections are bounded by `max_fetch_bytes`; an oversized
+  buffered section returns a tagged `NO [LIMIT]` response instead of risking
+  unbounded memory.
+- `max_fetch_bytes` also bounds filtered-header sections.
+- `max_concurrent_fetches` bounds concurrent FETCH commands across client
+  sessions with a shared semaphore.
+- Metadata-only FETCH items do not load message content.
+
+The defaults are 64 MiB for `max_fetch_bytes` and 8 for
+`max_concurrent_fetches`. Both are configurable.
 
 ---
 
@@ -749,6 +1204,15 @@ Sequence numbers must be calculated according to the current selected mailbox st
 
 They must not be persisted as permanent message identities because they can change when messages are added or removed.
 
+Sequence sets are parsed into ordered ranges instead of expanded value sets.
+Open ranges such as `UID FETCH 1:*` and `FETCH 1:*` therefore stay bounded when
+UIDs are large, and legitimate mailboxes are not rejected because their UID
+space exceeds an implementation limit. `UIDNEXT` is derived as at least one
+greater than the highest stored UID for the mailbox generation, even when
+persisted metadata is stale.
+
+**Decision references:** D059, D071.
+
 ## 5.2 UIDVALIDITY
 
 Each mailbox must maintain its current UIDVALIDITY.
@@ -775,7 +1239,23 @@ Upstream capabilities must not automatically be forwarded to local clients.
 
 For example, if the upstream server supports QRESYNC but the local server does not, the local server must not advertise QRESYNC merely because upstream supports it.
 
+The server advertises `SPECIAL-USE` and returns `\Sent`, `\Drafts`, `\Trash`,
+and `\Junk` for recognized mailboxes. The mailbox record stores the upstream
+RFC 6154 designation when the server reports it; this takes precedence over
+name-based recognition. When the upstream omits the attribute, the local
+server recognizes common localized names, including Exchange variants such as
+`Sent Items`, `Gesendete Elemente`, `Éléments envoyés`, and
+`Elementos enviados`. Special-use recognition is a presentation concern; it
+does not change mailbox identity or synchronization state.
+
+Local-only mailboxes are a client-compatibility mechanism. APPEND, DELETE,
+RENAME, and local COPY/MOVE operate on them without an upstream identity. When
+an operation would require an upstream identity that does not exist, the
+M1-service rejects it rather than queueing an invalid operation.
+
 ---
+
+**Decision references:** D039, D040, D054.
 
 # 6. Concurrency and Consistency
 
@@ -826,30 +1306,31 @@ Possible deployment:
 ```text
 imapcacheproxy
     |
-    +-- Front-facing IMAP server
+    +-- Front-facing IMAP server (M1-front)
     |
-    +-- Mailbox backend
+    +-- M1-service (owns mailbox data and the typed internal API)
+    |       |
+    |       +-- Database
+    |       +-- Message storage
+    |       +-- Search engine
+    |       +-- Operation queue
     |
-    +-- Database
-    |
-    +-- Message storage
-    |
-    +-- Search engine
-    |
-    +-- Synchronization engine
+    +-- Synchronization engine (S1)
     |
     +-- Scheduler
-    |
-    +-- Operation queue
 ```
 
 The internal interfaces should avoid unnecessary coupling.
 
-If the synchronization engine or mailbox backend is later moved into a separate process, communication may use an internal API or Unix domain socket.
+Each account has an independent synchronization task and connection pool. A failure in one account's task must not terminate the process or stop other accounts.
+
+If S1 is later moved into a separate process, it must use a dedicated typed internal RPC or Unix-socket API with the same ownership rules. The client-facing IMAP port is not the internal synchronization API.
 
 This is a future deployment decision, not a requirement for the initial implementation.
 
 ---
+
+**Decision references:** D013, D014.
 
 # 8. Suggested Rust Module Boundaries
 
@@ -970,6 +1451,10 @@ An upstream connectivity failure must not cause the local IMAP service to termin
 
 ## 9.1 Startup Recovery
 
+After listeners and the control socket are ready, startup emits a general
+notification describing the local IMAP address. Notification delivery remains
+best effort and never blocks serving mail.
+
 At startup:
 
 1. Load and validate configuration.
@@ -1011,8 +1496,342 @@ The architecture must enforce the following boundaries:
 - Database and storage access must be restricted to the application account.
 
 Credential storage and encryption details are implementation decisions.
+Milestone 4 uses environment variables keyed by `auth_reference`; secrets are
+not written to the account record, database, logs, or test fixtures.
+
+## 10.1 Security problem: plaintext local listener and SMTP/Outbox trust boundary
+
+The current implementation has one material residual security problem: the
+local IMAP listener is plaintext. A client sends its local password and the
+full message content without transport encryption. Loopback binding reduces
+exposure but does not remove it. Another local process, a local user, malware,
+a port forward, or a misconfigured reverse proxy can observe or relay the
+traffic. `--allow-external-listener` makes that exposure remote.
+
+The SMTP and Outbox path adds related risks:
+
+- `AUTH PLAIN` and `AUTH LOGIN` send reusable credentials. With
+  `allow_plaintext = true`, those credentials and the message cross the network
+  in clear text.
+- Outbox messages, envelope recipients, and submission errors are stored
+  unencrypted. Filesystem and database permissions are the only access control.
+  Backups, copies, and full-disk images inherit the same exposure.
+- The QRESYNC path writes a tagged command directly to the `async-imap`
+  underlying stream. If that connection were shared or had outstanding
+  commands, response ordering could desynchronize and mix protocol state.
+
+Required handling:
+
+1. Keep the local listener on loopback. Do not use `--allow-external-listener`
+   unless the listener has local TLS or a trusted TLS terminator or SSH tunnel
+   protects the connection. Local TLS is implemented by G109.
+2. Use `tls` or `starttls` for SMTP. Set `allow_plaintext = true` only for an
+   isolated test network. Never send real credentials over plaintext SMTP.
+3. Keep credentials in environment variables through the credential provider.
+   Do not put passwords in the accounts file, database, logs, or Outbox rows.
+4. Restrict the database, message store, and backup permissions to the service
+   account. Use full-disk encryption where the threat model includes disk
+   theft. Apply retention and eviction to limit the data at rest.
+5. Run QRESYNC only on a dedicated short-lived connection, with one command at
+   a time and a tagged completion check. Treat unexpected responses as a
+   protocol error and fall back to UID/CONDSTORE synchronization.
+6. Accept the residual risk that a compromised service account or root can read
+   cached mail and queued Outbox messages. The application does not defend
+   against a compromised host.
+
+**Decision references:** D012, D023, D033, D034.
+
+## 10.2 Local TLS security review (G109)
+
+**Existing model.** The local listener bound to loopback by default and spoke
+plain IMAP. Local authentication used a password from the environment, and the
+whole session, including the password and message bodies, was unencrypted.
+
+**Trust boundaries and data affected.** The boundary is between the local IMAP
+client and the proxy process. Data crossing it includes the local password,
+mailbox metadata, message content, and queued modifications.
+
+**Change.** An optional PEM certificate and private key enable implicit TLS on
+the local listener through the existing rustls and tokio-rustls stack. Both
+files must be configured together. TLS is established before the IMAP greeting,
+so a plaintext client never receives a greeting. Certificate and key parsing
+failures stop startup. No client certificate is requested; local authentication
+still uses the configured password over the encrypted channel. No on-disk
+format, credential store, or authentication model changes.
+
+**Attack surface and failure handling.** New inputs are the certificate and key
+paths and their contents. Files are opened at startup, parsed with
+`rustls-pemfile`, and validated by rustls before the listener accepts clients.
+A failed handshake is logged without certificate or key material and the
+connection is dropped. A missing or mismatched file is a startup error, not a
+silent fallback to plaintext. Operators remain responsible for key file
+permissions and certificate validity.
+
+**Alternatives considered.** A TLS terminator or SSH tunnel avoids new code but
+requires external operational components and is easy to misconfigure. STARTTLS
+on the local listener would add a downgrade window and protocol state changes.
+Implicit TLS is simpler, fails closed, and matches the existing upstream TLS
+model.
+
+**Decision.** Implement optional implicit TLS with rustls. Keep plaintext as the
+explicit default for loopback-only development. Do not claim that TLS protects a
+compromised host, a stolen private key, or a client that ignores certificate
+validation.
 
 ---
+
+**Decision references:** D012, D048.
+
+## 10.3 Control socket security problem and handling
+
+The local control socket is a privileged local interface. It can add, disable,
+enable, remove, and purge accounts, and it changes the account set used for
+local IMAP authorization and synchronization. If another local user or process
+can connect to it, that process can take over account lifecycle management,
+remove access, or purge cached data.
+
+The socket also exposes account metadata in `server status`: local names, UUIDs,
+lifecycle, synchronization status, and whether a runtime credential is
+available. It never returns passwords, tokens, or message content.
+
+Required handling:
+
+1. The control socket is Unix-domain only. It must not be replaced by a TCP
+   listener or exposed through a network interface.
+2. The default path is `$XDG_RUNTIME_DIR/imapcacheproxy/control.sock`, falling
+   back to the database directory. The path is configurable for containers and
+   tests.
+3. The socket is created with mode `0600`. The parent directory must be owned
+   and writable by the service account.
+4. The server checks the connecting peer's user ID with Unix peer credentials
+   and rejects connections from other users before reading a request.
+5. Requests are newline-delimited JSON with a bounded line size. Malformed
+   requests receive an error response and do not change state.
+6. Account mutations are written to the database first and then applied to the
+   running scheduler and authorization set. A failed reload is reported; the
+   database remains the authoritative record and the next successful reload
+   repairs runtime state.
+7. `account purge` requires explicit CLI confirmation and is the only operation
+   that deletes cached content. Removal retains data as `cached_only`.
+8. Control logs record lifecycle changes and failures but never credentials,
+   tokens, or message content.
+
+Residual risk: the service account and root can control the socket. A local
+process running as the service account can also replace the socket while the
+server is stopped. The design does not defend against a compromised service
+account or host; filesystem and runtime isolation remain the outer boundary.
+
+**Decision references:** D008, D021, D022.
+
+## 10.4 Runtime Upstream Authentication
+
+Upstream credentials are supplied like a standard IMAP client: the operator
+enters a username and password (or another supported secret) while the server
+runs. Secrets live only in process memory.
+
+```text
+server run
+  -> account definitions from SQLite (non-secret)
+  -> activate accounts with environment credentials
+  -> print auth commands for accounts still missing credentials
+  -> in-memory CredentialStore
+  -> upstream connection authenticates
+```
+
+There is no vault, no passphrase, and no encrypted credential column. Local
+multi-user support is also removed: one local IMAP login grants access to the
+account namespace.
+
+Secret sources:
+
+- `auth start <account> --secret-prompt`, `--secret-file`, or `--secret-fd`
+  against a running server's control socket. `server run` prints the applicable
+  command at startup but does not prompt.
+- The GUI, which sends the secret to the loopback listener and passes it to the
+  CLI subprocess through an inherited file descriptor on Unix.
+- `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` as a non-interactive
+  compatibility fallback.
+
+Implementation details:
+
+- `src/auth.rs` defines `AuthMethod`, `AuthState`, `CredentialKind`,
+  `StoredCredential`, and `CredentialStore`. The store is keyed by credential
+  reference and is wrapped in `Arc`; it is never serialized.
+- `src/upstream/credentials.rs` provides `PromptCredentialProvider`, which
+  resolves from the in-memory store and then the environment fallback.
+  `EnvironmentCredentialProvider` remains available for tests and simple
+  deployments.
+- `account_auth` stores only the authentication method and state. A new server
+  process resets previously authenticated rows to pending because the secret no
+  longer exists.
+- The control socket handles `SetCredential` and `ClearCredential`. Supplying a
+  credential marks the account authenticated, activates it, and registers it
+  with the scheduler. Clearing it returns the account to pending and unregisters
+  the scheduler job without deleting cached data.
+- `auth status`, `auth list`, `auth start`, and `auth revoke` are the operator
+  interface. `account add` defers authentication by default; use `auth start`
+  after the server is running.
+- Password credentials use IMAP `LOGIN`. OAuth refresh tokens use
+  `AUTHENTICATE XOAUTH2`. Client certificates use mutual TLS plus
+  `AUTHENTICATE EXTERNAL`. Kerberos uses the system credential cache.
+- `--method auto` stores `auto` in `account_auth` and resolves the mechanism per
+  connection. After TLS, the unauthenticated client issues `CAPABILITY` and
+  selects in this order: supplied client certificate -> `EXTERNAL`; OAuth token
+  and `AUTH=XOAUTH2` or `AUTH=OAUTHBEARER` -> `XOAUTH2`; password and no
+  `LOGINDISABLED` -> `LOGIN`. If OAuth is supplied but not advertised, a
+  password is used when available. Missing candidates fail with an
+  authentication error. Explicit methods bypass this selection.
+- Password auto selection uses `LOGIN`; password SASL mechanisms (`SCRAM`,
+  `CRAM-MD5`, `PLAIN`) are not implemented. OAuth auto selection sends
+  `XOAUTH2` even when the server advertises only `OAUTHBEARER`.
+- The OAuth device flow remains a CLI operation. The refresh token and
+  non-secret endpoint metadata are held in memory for the current server run.
+  Before an upstream login, the refresh token is exchanged for a short-lived
+  access token. Endpoint schemes are validated, redirects and environment
+  proxies are disabled, and token lifetimes and poll intervals are clamped.
+- Secret files may be read-only mounted with group read access, as Kubernetes
+  and Docker do by default, but must not be group- or world-writable.
+
+Account export contains metadata only. It never contains secrets.
+
+Cached message content and account metadata are not encrypted. Encrypting
+message content is out of scope.
+
+**Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067.
+
+### 10.4.1 Dynamic authentication attention and notifications
+
+General notifications and authentication prompts are separate subsystems.
+
+`src/notifications.rs` owns the generic notification contract. It accepts a
+title, body, severity, and optional deduplication key. The desktop backend uses
+the freedesktop D-Bus notification service through `notify-rust`; failure to
+reach a session bus or notification daemon falls back to structured logging.
+A failed delivery does not consume the deduplication cooldown, and startup
+notification attempts retry briefly so a notification daemon that is still
+starting can receive the notice. Notification content never includes
+credentials. `server notify-test` sends one notice synchronously and reports
+the exact backend error, including whether `DBUS_SESSION_BUS_ADDRESS` is unset.
+Lifetime notifications include newly discovered messages and synchronization
+failures. New-mail notices are not deduplicated; failure notices use a
+per-account cooldown. Accounts with the `silent` policy emit no notifications.
+
+`src/auth_attention.rs` decides how to ask for an account credential after an
+authentication failure, after startup finds an active or pending account
+without a runtime credential, and when a local IMAP client logs in to an
+accessible account without a credential:
+
+```text
+authentication failure, missing startup credential, or client login without a credential
+  -> read per-account auth_prompt policy
+  -> ask:    native prompt when DISPLAY or WAYLAND_DISPLAY exists
+             otherwise generic notification
+  -> notify: generic notification
+  -> silent: log the auth start command
+  -> pause the account's scheduler entry until a new credential is supplied
+```
+
+The per-account policy is `ask`, `notify`, or `silent`; its default is `ask`.
+It is persisted in the account's non-secret settings JSON and exposed through
+`account add --auth-prompt` and `account auth-prompt`. Startup never prompts on
+the terminal. After the control socket and local listener are ready, startup
+applies the policy to accounts still missing credentials, then prints the same
+`auth start` directions. A successful start also emits a general D-Bus notice
+with the local listener address.
+
+The native prompt is a borderless, fixed-size eframe window centered on the
+active monitor through `ViewportCommand::center_on_screen`. It omits window
+manager decorations, uses a compact 440x300 window, requests viewport focus,
+places keyboard focus in the secret field, submits on Enter, and provides Close
+and Escape actions so it remains dismissible outside a window manager. Focus
+requests are retried for up to 120 frames because the window manager may grant
+viewport focus several frames after the window appears. A successful
+submission closes the window; a failed submission keeps it open and shows the
+error. The prompt is a focused authentication surface, not the full operator
+GUI.
+
+The one-shot prompt renders only the requested account. It shows the account
+name and configured method as read-only labels, renders only the fields that
+method needs, and has no account or method selector. `ensure_selections` must
+not replace the requested account when the first snapshot arrives; it only
+adopts the account's authentication method. The account selector and method
+selector belong to the multi-account operator GUI.
+
+The native prompt is launched as the current executable:
+
+```text
+imapcacheproxy auth prompt <account>
+  --database-path <path>
+  --storage-path <path>
+  --control-socket <path>
+```
+
+The command opens the native eframe authentication view with the account
+preselected. It submits through the existing control socket and
+`CredentialStore`, exactly like `auth gui`. Secrets are not placed in the
+spawned process arguments or environment; inherited
+`IMAPCACHEPROXY_PASSWORD_*` variables are removed from the prompt child.
+
+Attention is rate-limited per account. Authentication failures and startup
+checks use a ten-minute window; client-login checks use a one-minute window so
+a user action can prompt again after a missed or dismissed startup prompt. A
+failed authentication also removes the account from the scheduler.
+
+Credential submission reports storage and verification separately. The control
+runtime logs and notifies that a credential was stored, then the first
+successful synchronization for that account logs and notifies upstream
+acceptance. An upstream rejection logs and notifies the failure and removes the
+pending-verification state. `auth start` prints `stored` with
+`upstream_verification: pending`; it never claims upstream acceptance before a
+synchronization attempt. A later `auth start`, `auth revoke`, or other
+control operation that reloads credentials re-registers the account when a
+credential is available. Network and TLS failures do not trigger authentication
+prompts.
+
+**Decision references:** D068, D071, D075, D076.
+
+## 10.5 Operator GUI
+
+The operator GUI is a second presentation layer over the existing CLI command
+surface. It does not own account, authentication, or storage state.
+
+```text
+account gui / auth gui
+  -> loopback web server (default) or native eframe window (--native)
+  -> GUI backend
+  -> existing CLI subprocess
+  -> existing database, control socket, and storage
+```
+
+The web GUI binds to a loopback address only. At launch it generates a random
+session token, prints a URL containing the token, and validates the token at
+`/`. A successful launch sets an `HttpOnly`, `SameSite=Strict` session cookie.
+The operator opens the printed URL; the browser is not auto-opened, so the
+token does not enter another process's argv. Reloads authenticate with the
+session cookie. API requests require that cookie and an `X-GUI-Request: 1`
+header.
+Responses use a strict content security policy, `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`, and embedded first-party assets only.
+
+The backend invokes the project binary with the documented account and auth
+subcommands and parses their JSON output. This preserves one account and
+authentication implementation and the existing control-socket notifications. Secrets are
+passed to the child through inherited file descriptors on Unix
+(`--secret-fd` and related flags). Secrets are never
+placed in argv, URLs, HTML, JavaScript, browser storage, logs, or persistent GUI
+state. On non-Unix platforms, secret-bearing GUI actions report that
+file-descriptor transport is unavailable.
+
+The native GUI uses the same backend in-process. It runs long operations on a
+worker thread and refreshes account and authentication snapshots through a
+channel, so the window remains responsive. It provides the same account
+lifecycle and runtime authentication operations as the web GUI.
+
+OAuth device-code enrollment remains a CLI operation because it requires an
+interactive provider flow. The GUI can store an existing refresh token or a
+client certificate. Purge requires explicit confirmation in both GUI modes.
+
+**Decision references:** D065.
 
 # 11. Future Extensions
 
@@ -1020,19 +1839,124 @@ The architecture should accommodate the following without major redesign.
 
 ## 11.1 SMTP and Outbox
 
-Add an SMTP submission interface and a persistent Outbox.
+The SMTP submission interface and persistent Outbox are implemented.
 
-The Outbox will use the same persistent storage and operation-management principles.
+- The Outbox is an account-scoped local-only mailbox named `Outbox`. Clients
+  submit messages with `APPEND`.
+- The metadata database stores the envelope sender, recipient list, status,
+  attempts, next attempt time, and last error.
+- `src/smtp/client.rs` performs SMTP submission with implicit TLS, STARTTLS, or
+  explicitly allowed plaintext, plus `AUTH PLAIN`/`AUTH LOGIN`.
+- `src/smtp/worker.rs` independently submits queued messages, retries with
+  exponential backoff, and marks permanent failures after the configured
+  attempt limit.
+- Submission status is available in the database and in `--health` output.
 
-The sending engine will independently submit queued messages when connectivity returns.
+The worker does not share mailbox state ownership with the IMAP server. It
+loads content through the mailbox service and updates only Outbox status.
+
+**Decision references:** D020, D034, D063.
+
+## 11.1.1 Policy hot reload
+
+`MailboxService` stores the `PolicyRegistry` behind a shared read-write lock.
+Readers take a short read lock and copy the effective policy; a reload builds a
+complete new registry and swaps it under the write lock. Synchronization and
+client operations therefore see either the old or the new snapshot, never a
+partial one. In-flight work finishes with the snapshot it already read.
+
+The G110 file-watch reload remains available for imported accounts. Once G115
+makes accounts database-authoritative, policy changes are delivered through the
+local control socket and the registry is replaced in the same way. A parse or
+validation failure leaves the previous registry in place. Listener, storage,
+database, and credential settings require a restart.
+
+**Decision references:** D017.
+
+## 11.1.2 Per-mailbox storage limits
+
+Each mailbox policy may set `storage_limit_bytes`. The effective policy carries
+the limit independently of the global limit. Eviction first applies age-based
+retention, then each mailbox limit, then the global limit. Mailbox groups are
+evicted oldest-access first, and already-selected content is not counted twice.
+A zero or omitted mailbox limit disables only that mailbox limit; the global
+limit still applies. Health output reports the configured limit and the current
+complete-content usage for each configured mailbox.
+
+**Decision references:** D064.
+
+## 11.1.3 Local-destination move policy
+
+An account sets `local_move_policy`. `reject` is the default and preserves the
+previous refusal. `copy_only` copies the message to the local-only destination
+and keeps both the local source and upstream state. `move_after_copy` copies,
+removes the local source, and queues a `delete` operation for the upstream
+source. Replay marks the upstream messages `\Deleted` and expunges them. If
+that replay fails, the existing conflict path records the failure and the local
+copy is untouched. The policy is part of the effective account policy, so
+`policy show` and `--health` report it.
+
+**Decision references:** D018.
+
+## 11.1.4 Policy editing
+
+`policy set` and `policy unset` currently edit the TOML configuration file
+directly with `toml_edit`, preserving comments and formatting. The edit is
+written to a temporary file in the same directory, parsed with the same loader
+used at startup, and renamed over the original only after validation succeeds.
+A lock file serializes editors. Readers do not take the lock; the atomic rename
+means they observe either the old or the new complete file. Invalid input,
+unknown accounts, and missing overrides fail without changing the file.
+
+After G115, policy overrides are stored with the account record in the metadata
+database. The same validation and atomicity rules apply, and changes are
+delivered to the running server through the control socket.
+
+**Decision references:** D017, D019.
+
+## 11.1.5 Command-line interface architecture
+
+The CLI is a thin operator adapter over the same services used by the server.
+It must not duplicate mailbox, policy, Outbox, or storage logic.
+
+- `src/cli.rs` owns the command tree, parsing, help text, compatibility
+  aliases, and JSON rendering.
+- Command handlers call `MailboxService`, `Database`, `PolicyRegistry`, the
+  storage layer, or the existing internal listeners.
+- The server startup path remains available through `server run` and the legacy
+  bare invocation.
+- Destructive commands require explicit confirmation or an explicit `--yes`
+  flag.
+- Read-only commands never open a listener and never mutate state.
+- Command output must be safe for logs: no credentials, tokens, or message
+  bodies.
+
+**Decision references:** D019, D055.
 
 ## 11.2 Multiple Accounts
 
-The data model should include an account identity from the beginning.
+Multiple upstream IMAP accounts are a required capability.
 
-Mailbox and message identities must be scoped to an account.
+Accounts are stored in the metadata database and managed through the `account`
+CLI. Import and export files are declarative inputs, not the runtime source of
+truth. Each account has its own:
 
-The initial deployment may use one account, but the architecture should not assume that only one account can ever exist.
+- Immutable UUID and mutable local namespace name.
+- Lifecycle state and runtime authentication state.
+- Connection, authentication, and TLS settings.
+- Synchronization policy overrides.
+- Connection limits and backoff state.
+- Health and synchronization status.
+
+Mailbox and message identities must be scoped to an account. Local clients access account mailboxes through an account-scoped namespace; the initial proposed form is `<account>/<remote-mailbox>`. Account prefixes remain the default multi-account model. Per-account listeners are deferred backlog and are not assigned to Milestones 22–25. Hostname-based routing is not supported because IMAP has no host header; only distinct listener addresses or TLS SNI could provide it.
+
+Cached-only accounts remain visible in health and policy reports, marked as
+`cached_only`, but are not synchronized. Their content is subject to an explicit
+retention policy, not an automatic exemption.
+
+The local authentication policy must map a client session to the accounts it may access. A failure or misconfiguration in one account must not expose another account's data or stop synchronization of other accounts.
+
+Per-account and per-mailbox download and retention overrides are implemented by G94. Unspecified mailbox fields inherit from the account policy; account fields inherit from global defaults. A zero retention value disables age-based retention for that scope.
 
 ## 11.3 Multiple Local Clients
 
@@ -1058,38 +1982,43 @@ Their logical interfaces should make this possible without requiring it initiall
 
 ## 12.1 Decisions Established
 
-| Area | Decision |
-|---|---|
-| Overall architecture | Persistent synchronized local mailbox |
-| Client interface | Local IMAP server |
-| Front-facing protocol implementation | Prefer an existing Rust IMAP server |
-| Local storage | Persistent metadata database and message storage |
-| Synchronization | Independent background synchronization engine |
-| Caching | Metadata-first, recent-message body download, lazy older content |
-| Offline operation | Serve locally available mailbox data |
-| Search | Local search index |
-| Message identity | Account + Mailbox + UIDVALIDITY + UID |
-| Client independence | No dependency on a specific mail client |
-| Future sending | Persistent Outbox and SMTP support |
-| Process architecture | Logical modularity; process separation optional |
+| Area | Decision | Decision IDs |
+|---|---|---|
+| Overall architecture | Persistent synchronized local mailbox | D001 |
+| Client interface | Local IMAP server | D001, D003 |
+| Front-facing protocol implementation | Project-owned session layer in `src/server`; no suitable embeddable server was found. `imap-codec` is dev-only for protocol smoke tests. | D003, D051 |
+| Local storage | Persistent metadata database and message storage | D004, D005 |
+| Storage limits | Global and per-mailbox limits; zero disables the mailbox limit | D064 |
+| Synchronization | Independent background synchronization engine | D006 |
+| Caching | Metadata-first, recent-message body download, lazy older content | D028, D043 |
+| Offline operation | Serve locally available mailbox data | D001, D028 |
+| Search | Local search index | D016 |
+| Message identity | Account + Mailbox + UIDVALIDITY + UID | D059 |
+| Client independence | No dependency on a specific mail client | D001 |
+| Account identity and lifecycle | Immutable UUID, mutable local alias, explicit lifecycle | D007, D024, D025 |
+| Security boundary | Verified upstream TLS, loopback default, local control socket | D011, D012, D021, D022 |
+| Future sending | Persistent Outbox and SMTP support | D020, D034, D063 |
+| Process architecture | Logical modularity; process separation optional | D013, D014 |
 
-## 12.2 Decisions Deferred to IMPLEMENTATION.md
+## 12.2 Decisions Recorded in IMPLEMENTATION_PLAN.md and DECISIONS.md
 
-The following are intentionally not decided here:
+The following are recorded in `IMPLEMENTATION_PLAN.md` and tracked in
+`DECISIONS.md` rather than duplicated here:
 
-- Which Rust IMAP server implementation to use.
-- Whether to embed it as a library or fork it.
-- Database technology.
-- Message storage format and directory layout.
-- Search engine technology.
-- Exact Rust traits and function signatures.
-- Async runtime and task organization.
-- Internal communication protocol.
-- Configuration file format.
-- Credential encryption mechanism.
-- Exact crate dependencies and versions.
+- Front-facing protocol implementation details: D003, D051.
+- Database technology and multi-database scope: D004, D035, D049.
+- Message storage format and directory layout: D005.
+- Search engine technology: D016.
+- Exact Rust traits and function signatures: D026.
+- Async runtime and task organization: D006.
+- Internal communication protocol and adapter ownership: D013, D014, D058.
+- Configuration file format and account import/export: D007, D010.
+- Credential encryption mechanism and unlock policy: D030, D031, D041, D047.
+- Exact crate dependencies and versions: D026.
+- Per-mailbox storage limits: D064.
 
-These choices must be evaluated against the requirements and architecture before implementation.
+`DECISIONS.md` is the authoritative status register for these choices. Its §11
+maps this document's sections back to decision IDs.
 
 ---
 
@@ -1106,7 +2035,7 @@ The architecture is considered adequately defined when:
 7. Concurrent client access and background synchronization are supported.
 8. Incomplete downloads cannot appear as complete cached messages.
 9. Synchronization can recover after process restarts.
-10. Future SMTP and Outbox support can reuse the mailbox and storage architecture.
+10. SMTP and Outbox support reuses the mailbox, storage, and credential architecture.
 
 ---
 
@@ -1114,15 +2043,19 @@ The architecture is considered adequately defined when:
 
 The project will be developed as a persistent local IMAP mailbox backed by an independent upstream synchronization engine.
 
-An existing Rust IMAP server will provide the client-facing protocol implementation.
+A project-owned IMAP session layer will provide the client-facing protocol
+implementation. No embeddable Rust IMAP server with a compatible license and a
+pluggable mailbox backend was found.
 
-The project's own mailbox backend will provide the local data model and operations, backed by persistent metadata storage and message storage.
+The project's own mailbox backend (`MailboxService`) will provide the local
+data model and operations, backed by persistent metadata storage and message
+storage.
 
 The synchronization engine will independently maintain consistency with the remote IMAP server.
 
 The system must serve cached content locally, retrieve missing content when online, and continue providing access to locally available mail when offline.
 
-The specific Rust server, database, storage technology, and implementation details remain subject to evaluation and documentation in `IMPLEMENTATION.md`.
+Technology choices and their decision records are maintained in `IMPLEMENTATION_PLAN.md`.
 
 **The fundamental design decision is to synchronize mail into a local mailbox and serve that mailbox through IMAP, rather than intercepting and caching individual upstream IMAP commands.**
 
