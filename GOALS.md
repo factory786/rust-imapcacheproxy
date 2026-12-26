@@ -4873,8 +4873,8 @@ G131 then added reconnect-and-continue for that network failure.
 - Validation: `cargo fmt --check`, `cargo check`, `cargo clippy
   --all-targets --all-features -- -D warnings`, and `cargo test` passed.
 
-**Branch:** pending.
-**Commit:** pending.
+**Branch:** `feature/G140-select-unsynchronized`.
+**Commit:** 280a4e9.
 
 # 16. Completion criteria
 
