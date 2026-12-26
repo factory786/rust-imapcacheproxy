@@ -202,6 +202,18 @@ async fn start_sync_scheduler(
                 match &outcome.result {
                     Ok(report) => {
                         attention.synchronization_succeeded(&account.name).await;
+                        if !report.failed_mailboxes.is_empty() {
+                            attention
+                                .synchronization_failed(
+                                    &account.name,
+                                    &format!(
+                                        "{} mailbox(es) failed: {}",
+                                        report.failed_mailboxes.len(),
+                                        report.failed_mailboxes.join("; ")
+                                    ),
+                                )
+                                .await;
+                        }
                         attention
                             .synchronization_discovered(
                                 &account.name,

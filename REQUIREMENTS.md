@@ -197,6 +197,14 @@ UID-based synchronization must be preferred over message sequence numbers.
 
 Each account has its own connection lifecycle, credentials, TLS settings, synchronization state, and error status. One account's authentication or network failure must not terminate the local service or stop synchronization of other accounts.
 
+Mailbox synchronization within an account must be fair. A single large or slow
+mailbox must not consume the entire account job before later mailboxes run.
+Mailboxes are ordered by least-recent attempt, INBOX is attempted after other
+mailboxes in the same attempt bucket, and each mailbox has a bounded time slice.
+When a mailbox exceeds its slice, its partial metadata is retained, the
+connection is reset before the next mailbox, and the mailbox failure does not
+hide successful work in other mailboxes.
+
 **Decision references:** D006, D013, D014, D015.
 
 ### 2.5 Local Search and Indexing Engine
@@ -720,7 +728,11 @@ recoverable by reconnecting.
 A synchronization job must have a bounded execution time. If an upstream
 command stops making progress, the job must be abandoned, recorded as a
 failure, and removed from the active set so queued jobs and later mailboxes can
-run. A timed-out job must not leave the scheduler permanently busy.
+run. A timed-out job must not leave the scheduler permanently busy. Individual
+mailboxes also have a shorter time slice so a large INBOX cannot starve Sent
+Items or other folders; the next pass starts with the least-recently attempted
+mailbox. A mailbox timeout is reported as a mailbox failure while successful
+mailboxes remain successful.
 
 The local control interface must report whether the synchronization scheduler
 is running, how many accounts are registered, and how many jobs are queued or
@@ -1078,9 +1090,15 @@ Requirements:
     secret is entered, provide an explicit Close control, respond to Escape,
     and close automatically after a successful authentication. A failed
     submission must keep the window open and show the error.
+19. The native one-shot authentication prompt targets exactly one account. It
+    must not offer an account selector or a method selector, must retain the
+    account name passed by the server, must show the account's configured
+    method, and must focus the secret field when the method requires a secret.
+    The multi-account authentication page remains available only in the
+    operator GUI.
 
 **Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067,
-D068, D070, D071, D075, D076.
+D068, D070, D071, D075, D076, D078, D079.
 
 ## 12. Reliability and Performance
 

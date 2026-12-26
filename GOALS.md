@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G136 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G137 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4725,6 +4725,43 @@ G131 then added reconnect-and-continue for that network failure.
   `cargo check`, and `cargo clippy -D warnings` passed.
 
 **Commit:** `881e5b8`.
+
+## G137 — Fair mailbox synchronization and single-account prompt ✅
+
+**Decision links:** D078, D079.
+
+**Acceptance criteria:**
+- Mailboxes are attempted by least-recent attempt; INBOX is last within the
+  same attempt bucket.
+- Each mailbox has a 60-second time slice; a timeout records that mailbox as
+  failed and reconnects before the next mailbox.
+- Partial mailbox failures return an account report with `failed_mailboxes`
+  instead of discarding successful mailbox work.
+- The first successful synchronization logs each mailbox and its message count.
+- The one-shot prompt preserves the requested account, shows the configured
+  method read-only, renders only method-relevant fields, and does not show
+  account or method selectors.
+- The prompt window is compact and still focuses the secret field.
+
+**Implementation evidence (2026-12-15):**
+- `src/upstream/sync.rs`: `DEFAULT_MAILBOX_TIMEOUT`,
+  `AccountSyncContext::with_mailbox_timeout`, `sync_mailbox_bounded`,
+  `order_mailboxes_for_sync`, `AccountSyncReport.failed_mailboxes`, and
+  mailbox success logging.
+- `src/main.rs` reports partial mailbox failures while retaining upstream
+  authentication success.
+- `src/gui/native.rs`: `render_prompt_auth`, `focus_secret_field`,
+  `auth_method_label`, prompt account preservation in `ensure_selections`, and
+  compact 440x300 prompt window.
+- Tests:
+  `upstream::sync::tests::mailbox_order_rotates_away_from_the_last_attempted_mailbox`,
+  `one_mailbox_failure_does_not_stop_later_mailboxes`, and
+  `network_failure_in_one_mailbox_reconnects_and_syncs_later_mailboxes`.
+- Validation: 357 library tests, 27 IMAP integration tests, `cargo fmt`,
+  `cargo check`, and `cargo clippy -D warnings` passed.
+
+**Branch:** `feature/G137-mailbox-fairness-prompt`.
+**Commit:** b6934dd.
 
 # 16. Completion criteria
 

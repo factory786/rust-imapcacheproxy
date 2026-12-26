@@ -25,6 +25,9 @@ pub const DEFAULT_BODY_DOWNLOAD_WINDOW: std::time::Duration =
 /// Default timeout for opening an upstream connection.
 pub const DEFAULT_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Maximum time spent on one mailbox before rotating to the next one.
+pub const DEFAULT_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Body caching policy for proactive downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CachePolicy {
@@ -45,6 +48,7 @@ impl Default for CachePolicy {
 pub struct AccountSyncContext<'a> {
     pub service: &'a MailboxService,
     pub batch_size: usize,
+    mailbox_timeout: Option<std::time::Duration>,
     cache_policy_override: Option<CachePolicy>,
 }
 
@@ -53,8 +57,15 @@ impl<'a> AccountSyncContext<'a> {
         Self {
             service,
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
+            mailbox_timeout: Some(DEFAULT_MAILBOX_TIMEOUT),
             cache_policy_override: None,
         }
+    }
+
+    /// Override the per-mailbox time slice. `None` disables the time slice.
+    pub fn with_mailbox_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.mailbox_timeout = timeout;
+        self
     }
 
     pub fn with_cache_policy(mut self, policy: CachePolicy) -> Self {
@@ -118,6 +129,7 @@ pub struct AccountSyncReport {
     pub deleted: usize,
     pub operations_replayed: usize,
     pub operations_conflicted: usize,
+    pub failed_mailboxes: Vec<String>,
 }
 
 /// Result of one account in a multi-account synchronization run.
@@ -231,6 +243,14 @@ fn operation_error(error: Error, operation: &str) -> Error {
     }
 }
 
+fn is_mailbox_timeout(error: Option<&Error>) -> bool {
+    matches!(
+        error,
+        Some(Error::Protocol(message))
+            if message.starts_with("mailbox ") && message.contains("synchronization exceeded")
+    )
+}
+
 fn is_transient_network_error(error: &Error) -> bool {
     let Error::Network(message) = error else {
         return false;
@@ -312,11 +332,12 @@ async fn sync_account_with_qresync(
         &mut crate::sync::operations::ImapOperationApplier(source),
     )
     .await?;
-    let mailboxes = context
+    let mut mailboxes = context
         .service
         .list_account_mailboxes(account.id)
         .await
         .map_err(|error| operation_error(error, "load local mailboxes"))?;
+    order_mailboxes_for_sync(&mut mailboxes);
 
     let mut report = AccountSyncReport {
         account: account.id,
@@ -328,6 +349,7 @@ async fn sync_account_with_qresync(
         deleted: 0,
         operations_replayed: replay.completed,
         operations_conflicted: replay.conflicts,
+        failed_mailboxes: Vec::new(),
     };
 
     let mut failures = Vec::new();
@@ -339,11 +361,17 @@ async fn sync_account_with_qresync(
             .service
             .mark_mailbox_sync_started(mailbox.id)
             .await?;
-        let mut result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
-            .await
-            .map_err(|error| {
-                operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
-            });
+        log::debug!(
+            "account {}: synchronizing mailbox {}",
+            account.id.get(),
+            mailbox.remote_name
+        );
+        let mut result =
+            sync_mailbox_bounded(source, context, account.id, mailbox, capabilities, qresync)
+                .await
+                .map_err(|error| {
+                    operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
+                });
         if matches!(result.as_ref().err(), Some(Error::Network(_))) {
             if let Some(access) = qresync {
                 log::warn!(
@@ -351,12 +379,32 @@ async fn sync_account_with_qresync(
                     mailbox.remote_name
                 );
                 reconnect(source, access).await?;
-                result = sync_mailbox(source, context, account.id, mailbox, capabilities, qresync)
-                    .await
-                    .map_err(|error| {
-                        operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
-                    });
+                result = sync_mailbox_bounded(
+                    source,
+                    context,
+                    account.id,
+                    mailbox,
+                    capabilities,
+                    qresync,
+                )
+                .await
+                .map_err(|error| {
+                    operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
+                });
             }
+        }
+        if is_mailbox_timeout(result.as_ref().err()) {
+            let Some(access) = qresync else {
+                return Err(Error::Protocol(format!(
+                    "mailbox {} timed out and cannot be reset without a reconnect",
+                    mailbox.remote_name
+                )));
+            };
+            log::warn!(
+                "mailbox {} reached its time slice; reconnecting before the next mailbox",
+                mailbox.remote_name
+            );
+            reconnect(source, access).await?;
         }
         match result {
             Ok(result) => {
@@ -368,6 +416,15 @@ async fn sync_account_with_qresync(
                         result.status.highest_modseq,
                     )
                     .await?;
+                if mailbox.sync_state.last_successful.is_none() || result.messages > 0 {
+                    log::info!(
+                        "account {}: mailbox {} synchronized ({} new message(s), {} body download(s) queued)",
+                        account.id.get(),
+                        mailbox.remote_name,
+                        result.messages,
+                        result.scheduled
+                    );
+                }
                 report.mailboxes += 1;
                 report.messages += result.messages;
                 report.scheduled_downloads += result.scheduled;
@@ -410,11 +467,13 @@ async fn sync_account_with_qresync(
         }
     }
     if !failures.is_empty() {
-        return Err(Error::Protocol(format!(
-            "{} mailbox(es) failed to synchronize: {}",
+        log::warn!(
+            "account {}: {} mailbox(es) failed to synchronize: {}",
+            account.id.get(),
             failures.len(),
             failures.join("; ")
-        )));
+        );
+        report.failed_mailboxes = failures;
     }
     Ok(report)
 }
@@ -425,6 +484,52 @@ struct MailboxSyncResult {
     flags_updated: usize,
     deleted: usize,
     status: super::UpstreamMailboxStatus,
+}
+
+/// Rotate the first mailbox on each pass so a slow mailbox cannot starve later ones.
+fn order_mailboxes_for_sync(mailboxes: &mut [Mailbox]) {
+    mailboxes.sort_by(|left, right| {
+        let left_inbox = left.remote_name.eq_ignore_ascii_case("INBOX");
+        let right_inbox = right.remote_name.eq_ignore_ascii_case("INBOX");
+        left.sync_state
+            .last_attempted
+            .unwrap_or(0)
+            .cmp(&right.sync_state.last_attempted.unwrap_or(0))
+            .then_with(|| left_inbox.cmp(&right_inbox))
+            .then_with(|| {
+                left.sync_state
+                    .last_successful
+                    .is_some()
+                    .cmp(&right.sync_state.last_successful.is_some())
+            })
+            .then_with(|| left.remote_name.cmp(&right.remote_name))
+    });
+}
+
+async fn sync_mailbox_bounded(
+    source: &mut ImapUpstream,
+    context: &AccountSyncContext<'_>,
+    account: AccountId,
+    mailbox: &Mailbox,
+    capabilities: UpstreamCapabilities,
+    qresync: Option<&QresyncAccess<'_>>,
+) -> Result<MailboxSyncResult> {
+    let Some(limit) = context.mailbox_timeout else {
+        return sync_mailbox(source, context, account, mailbox, capabilities, qresync).await;
+    };
+    match tokio::time::timeout(
+        limit,
+        sync_mailbox(source, context, account, mailbox, capabilities, qresync),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(Error::Protocol(format!(
+            "mailbox {} synchronization exceeded {} seconds",
+            mailbox.remote_name,
+            limit.as_secs()
+        ))),
+    }
 }
 
 async fn sync_mailbox(
@@ -717,6 +822,54 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn mailbox_order_rotates_away_from_the_last_attempted_mailbox() {
+        let mailbox = |name: &str, attempted: Option<i64>, successful: Option<i64>| Mailbox {
+            id: crate::mailbox::MailboxId::new(1),
+            account: crate::mailbox::AccountId::new(1),
+            remote_name: name.to_string(),
+            delimiter: Some("/".to_string()),
+            attributes: crate::mailbox::MailboxAttributes::default(),
+            uidvalidity: Some(1),
+            uidnext: Some(1),
+            highest_modseq: None,
+            sync_state: crate::mailbox::SyncState {
+                last_successful: successful,
+                last_attempted: attempted,
+                status: crate::mailbox::SyncStatus::Idle,
+                last_error: None,
+            },
+            local_only: false,
+        };
+        let mut mailboxes = vec![
+            mailbox("INBOX", Some(300), Some(200)),
+            mailbox("Sent Items", None, None),
+            mailbox("Archive", Some(100), Some(50)),
+        ];
+        order_mailboxes_for_sync(&mut mailboxes);
+        assert_eq!(
+            mailboxes
+                .iter()
+                .map(|mailbox| mailbox.remote_name.as_str())
+                .collect::<Vec<_>>(),
+            ["Sent Items", "Archive", "INBOX"]
+        );
+
+        let mut first_pass = vec![
+            mailbox("INBOX", None, None),
+            mailbox("Sent Items", None, None),
+            mailbox("Archive", None, None),
+        ];
+        order_mailboxes_for_sync(&mut first_pass);
+        assert_eq!(
+            first_pass
+                .iter()
+                .map(|mailbox| mailbox.remote_name.as_str())
+                .collect::<Vec<_>>(),
+            ["Archive", "Sent Items", "INBOX"]
+        );
+    }
+
     #[tokio::test]
     async fn one_mailbox_failure_does_not_stop_later_mailboxes() {
         let server = spawn_tls(TestServerOptions {
@@ -737,10 +890,10 @@ mod tests {
         let (work, _) = accounts(&database, server.addr.port(), 993).await;
         let context = AccountSyncContext::new(&service);
 
-        let result = sync_account(&mut source, &context, &work).await;
-        assert!(result.is_err(), "account should report the failed mailbox");
+        let report = sync_account(&mut source, &context, &work).await.unwrap();
+        assert_eq!(report.failed_mailboxes.len(), 1);
         assert!(
-            result.unwrap_err().to_string().contains("Archive"),
+            report.failed_mailboxes[0].contains("Archive"),
             "failure should name the mailbox"
         );
 
@@ -828,10 +981,15 @@ mod tests {
         let tls =
             TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
 
-        let error = connect_and_sync(&service, &credentials, &tls, &work)
+        let report = connect_and_sync(&service, &credentials, &tls, &work)
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("Broken"), "{error}");
+            .unwrap();
+        assert_eq!(report.failed_mailboxes.len(), 1);
+        assert!(
+            report.failed_mailboxes[0].contains("Broken"),
+            "{:?}",
+            report.failed_mailboxes
+        );
 
         let mailboxes = database.list_mailboxes(work.id).await.unwrap();
         let broken = mailboxes

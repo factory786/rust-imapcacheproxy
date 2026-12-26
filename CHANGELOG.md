@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, and D077.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, and D079.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+- Mailbox synchronization now rotates by least-recent attempt, keeps INBOX
+  after other folders in the same bucket, and gives each mailbox a 60-second
+  time slice. A slow INBOX can no longer consume the whole account job before
+  Sent Items runs. Partial mailbox failures are reported without discarding
+  successful mailboxes (G137; D078).
+- The one-shot authentication prompt is now single-account: it preserves the
+  requested account, shows the configured method read-only, omits account and
+  method selectors, and uses a compact window (G137; D079).
 
 - Supplying a credential now logs and notifies that it was stored, then reports
   upstream acceptance after the first successful synchronization or reports

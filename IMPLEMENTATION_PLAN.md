@@ -1631,6 +1631,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
 | 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
 | 31 | Bounded synchronization jobs, login-triggered authentication, lifetime notifications, and credential status feedback | G133, G134, G135, G136 | ✅ Complete | D074, D075, D076, D077 |
+| 32 | Fair mailbox scheduling and a single-account native prompt | G137 | ✅ Complete | D078, D079 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1666,6 +1667,10 @@ implementation.
 - **G136:** Report credential storage, upstream acceptance, and rejection
   separately in logs and notifications. Retry prompt focus until the secret
   field is focused.
+- **G137:** Rotate mailbox attempts, cap each mailbox at 60 seconds, keep INBOX
+  for the end of its attempt bucket, and reconnect after a mailbox timeout.
+  Return mailbox failures in the account report without discarding successful
+  mailboxes. Render the one-shot prompt for one preserved account only.
 - **Compatibility:** No database or IMAP protocol change. `bind_with_attention`
   is additive; existing `bind` callers keep working.
 

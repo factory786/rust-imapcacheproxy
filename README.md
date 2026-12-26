@@ -24,7 +24,10 @@ move, and expunge are applied immediately and queued for upstream replay. A
 runtime scheduler drives periodic upstream synchronization when credentials
 are available; without credentials the listener runs in cache-only mode.
 Mailbox synchronization is isolated per mailbox: a failure in one folder is
-recorded and the pass continues with later mailboxes, while authentication,
+recorded and the pass continues with later mailboxes. Mailboxes are attempted by
+least-recent attempt, INBOX runs after other folders in the same bucket, and each
+mailbox gets a 60-second time slice so a large INBOX cannot starve Sent Items.
+Authentication,
 TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
@@ -238,7 +241,7 @@ The policies are:
 
 | Policy | Behavior |
 |---|---|
-| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, retries focus until the secret field is active, submits with Enter, closes after success, and also closes with its Close button or Escape. |
+| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is single-account: it shows the requested account and method as read-only labels, renders only the fields that method needs, and has no account or method selector. It is borderless, centered, compact, retries focus until the secret field is active, submits with Enter, closes after success, and also closes with its Close button or Escape. The multi-account authentication page is available only in the operator GUI. |
 | `notify` | Never open the window; send a desktop notification. |
 | `silent` | Log the required `auth start` command only. |
 
