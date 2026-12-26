@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G140 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4875,6 +4875,32 @@ G131 then added reconnect-and-continue for that network failure.
 
 **Branch:** `feature/G140-select-unsynchronized`.
 **Commit:** 280a4e9.
+
+## G141 — Demand shows recent messages and does not collide with pass writes ✅ Achieved
+
+**Decision links:** D083.
+
+**Acceptance criteria:**
+- A demanded mailbox gets a longer slice than background rotation.
+- A demanded mailbox fetches newest UIDs first, so recent messages appear even
+  when the mailbox backlog outlives the slice.
+- The account pass does not synchronize a mailbox already claimed by the demand
+  worker.
+- SQLite write contention does not abort the account pass after five seconds.
+- Existing `database is locked` conditions are retried by SQLite's busy timeout.
+
+**Implementation evidence (2026-12-15):**
+- `src/upstream/sync.rs`: `DEMAND_MAILBOX_TIMEOUT` (600 seconds),
+  `AccountSyncContext::with_newest_first`, newest-first metadata chunks, and
+  pass-side skip for a claimed mailbox.
+- `src/upstream/scheduler.rs`: `is_mailbox_claimed`.
+- `src/database/mod.rs`: SQLite busy timeout raised from five to sixty seconds;
+  WAL remains enabled.
+- Validation: `cargo fmt --check`, `cargo check`, `cargo clippy
+  --all-targets --all-features -- -D warnings`, and `cargo test` passed.
+
+**Branch:** `feature/G141-demand-freshness-locks`.
+**Commit:** b6afadf.
 
 # 16. Completion criteria
 
