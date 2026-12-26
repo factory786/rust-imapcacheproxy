@@ -27,7 +27,9 @@ Mailbox synchronization is isolated per mailbox: a failure in one folder is
 recorded and the pass continues with later mailboxes. Mailboxes are attempted by
 least-recent attempt, INBOX runs after other folders in the same bucket, and each
 mailbox gets a 60-second time slice so a large INBOX cannot starve Sent Items.
-Authentication,
+A folder a client just opened (`SELECT`/`EXAMINE`/`STATUS`) jumps that queue:
+it syncs in parallel when a connection slot is free, or preempts the running
+folder at the next safe boundary otherwise. Authentication,
 TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,

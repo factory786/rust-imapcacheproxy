@@ -12,6 +12,7 @@ use super::credentials::CredentialProvider;
 use super::discovery::discover_and_persist_mailboxes;
 use super::limiter::ConnectionLimiter;
 use super::qresync::select_qresync;
+use super::scheduler::SyncScheduler;
 use super::tls::TlsConnectorFactory;
 use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 
@@ -50,6 +51,12 @@ pub struct AccountSyncContext<'a> {
     pub batch_size: usize,
     mailbox_timeout: Option<std::time::Duration>,
     cache_policy_override: Option<CachePolicy>,
+    /// Client demand registry. When set, demanded mailboxes run before the
+    /// fair rotation and a newer demand preempts the mailbox in progress.
+    pub scheduler: Option<&'a SyncScheduler>,
+    /// Demand notifications used to interrupt a mailbox in progress. The
+    /// pass subscribes fresh for each mailbox, so no field is needed here.
+    demand_receiver: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -59,7 +66,16 @@ impl<'a> AccountSyncContext<'a> {
             batch_size: DEFAULT_METADATA_BATCH_SIZE,
             mailbox_timeout: Some(DEFAULT_MAILBOX_TIMEOUT),
             cache_policy_override: None,
+            scheduler: None,
+            demand_receiver: None,
         }
+    }
+
+    /// Enable client-demand ordering and preemption for this pass.
+    pub fn with_scheduler(mut self, scheduler: &'a SyncScheduler) -> Self {
+        self.scheduler = Some(scheduler);
+        self.demand_receiver = Some(scheduler.demand_receiver());
+        self
     }
 
     /// Override the per-mailbox time slice. `None` disables the time slice.
@@ -130,6 +146,10 @@ pub struct AccountSyncReport {
     pub operations_replayed: usize,
     pub operations_conflicted: usize,
     pub failed_mailboxes: Vec<String>,
+    /// Mailboxes abandoned mid-sync because newer client demand took over.
+    /// Their partial metadata is kept; they are retried on a later pass and
+    /// are not failures.
+    pub preempted_mailboxes: Vec<String>,
 }
 
 /// Result of one account in a multi-account synchronization run.
@@ -171,6 +191,20 @@ pub async fn sync_configured_accounts_with_limiter(
     accounts: &[Account],
     limiter: &ConnectionLimiter,
 ) -> Vec<AccountSyncOutcome> {
+    sync_configured_accounts_with_scheduler(service, credentials, tls, accounts, limiter, None)
+        .await
+}
+
+/// Like [`sync_configured_accounts_with_limiter`], but the pass honors client
+/// demand from `scheduler` when one is supplied.
+pub async fn sync_configured_accounts_with_scheduler(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    accounts: &[Account],
+    limiter: &ConnectionLimiter,
+    scheduler: Option<&SyncScheduler>,
+) -> Vec<AccountSyncOutcome> {
     let futures = accounts.iter().map(|account| async move {
         let _permit = match limiter.acquire(account.id, account.connection_limit).await {
             Ok(permit) => permit,
@@ -181,7 +215,8 @@ pub async fn sync_configured_accounts_with_limiter(
                 }
             }
         };
-        let mut result = connect_and_sync(service, credentials, tls, account).await;
+        let mut result =
+            connect_and_sync_with_scheduler(service, credentials, tls, account, scheduler).await;
         if result
             .as_ref()
             .err()
@@ -192,7 +227,9 @@ pub async fn sync_configured_accounts_with_limiter(
                 account.name,
                 result.as_ref().err().map(ToString::to_string).unwrap_or_default()
             );
-            result = connect_and_sync(service, credentials, tls, account).await;
+            result =
+                connect_and_sync_with_scheduler(service, credentials, tls, account, scheduler)
+                    .await;
         }
         AccountSyncOutcome {
             account: account.id,
@@ -202,16 +239,105 @@ pub async fn sync_configured_accounts_with_limiter(
     join_all(futures).await
 }
 
+/// Synchronize one client-demanded mailbox on its own connection.
+///
+/// Returns `Ok(true)` when a connection slot was free and the mailbox was
+/// synced, `Ok(false)` when no slot was free (the running pass can preempt
+/// instead), and `Err` for a real synchronization failure.
+pub async fn sync_demanded_mailbox(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    limiter: &ConnectionLimiter,
+    account: &Account,
+    mailbox_id: crate::mailbox::MailboxId,
+) -> Result<bool> {
+    let Some(_permit) = limiter.try_acquire(account.id, account.connection_limit) else {
+        return Ok(false);
+    };
+    let config = connection_config(account);
+    let mut source =
+        ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?;
+    let context = AccountSyncContext::new(service);
+    let access = QresyncAccess {
+        config: &config,
+        username: &account.username,
+        auth_reference: &account.auth,
+        credentials,
+        tls,
+    };
+    let mailboxes = service.list_account_mailboxes(account.id).await?;
+    let Some(mailbox) = mailboxes.iter().find(|mailbox| {
+        mailbox.id == mailbox_id && !mailbox.local_only && !mailbox.attributes.no_select
+    }) else {
+        let _ = source.logout().await;
+        return Ok(true);
+    };
+    let capabilities = source.capabilities().await?;
+    let result = sync_mailbox_bounded_inner(
+        &mut source,
+        &context,
+        account.id,
+        mailbox,
+        capabilities,
+        Some(&access),
+        None,
+        None,
+    )
+    .await;
+    let _ = source.logout().await;
+    match result {
+        MailboxBounded::Completed(result) => {
+            service
+                .mark_mailbox_sync_completed(
+                    mailbox.id,
+                    result.status.uidnext,
+                    result.status.highest_modseq,
+                )
+                .await?;
+            log::info!(
+                "account {}: demanded mailbox {} synchronized ({} new message(s), {} body download(s) queued)",
+                account.id.get(),
+                mailbox.remote_name,
+                result.messages,
+                result.scheduled
+            );
+            Ok(true)
+        }
+        MailboxBounded::Failed(error) => {
+            service
+                .mark_mailbox_sync_failed(mailbox.id, &error.to_string())
+                .await?;
+            Err(error)
+        }
+        MailboxBounded::Preempted => Ok(true),
+    }
+}
+
+#[cfg(test)]
 async fn connect_and_sync(
     service: &MailboxService,
     credentials: &dyn CredentialProvider,
     tls: &TlsConnectorFactory,
     account: &Account,
 ) -> Result<AccountSyncReport> {
+    connect_and_sync_with_scheduler(service, credentials, tls, account, None).await
+}
+
+async fn connect_and_sync_with_scheduler(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+    scheduler: Option<&SyncScheduler>,
+) -> Result<AccountSyncReport> {
     let config = connection_config(account);
     let mut source =
         ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?;
-    let context = AccountSyncContext::new(service);
+    let mut context = AccountSyncContext::new(service);
+    if let Some(scheduler) = scheduler {
+        context = context.with_scheduler(scheduler);
+    }
     let access = QresyncAccess {
         config: &config,
         username: &account.username,
@@ -338,6 +464,7 @@ async fn sync_account_with_qresync(
         .await
         .map_err(|error| operation_error(error, "load local mailboxes"))?;
     order_mailboxes_for_sync(&mut mailboxes);
+    order_demanded_mailboxes_first(context, account.id, &mut mailboxes);
 
     let mut report = AccountSyncReport {
         account: account.id,
@@ -350,13 +477,30 @@ async fn sync_account_with_qresync(
         operations_replayed: replay.completed,
         operations_conflicted: replay.conflicts,
         failed_mailboxes: Vec::new(),
+        preempted_mailboxes: Vec::new(),
     };
 
-    let mut failures = Vec::new();
-    for mailbox in mailboxes
-        .iter()
+    // Work queue: rotation order, with demanded mailboxes pulled to the front
+    // whenever new demand appears. A mailbox preempted by newer demand is
+    // re-queued at the back so the pass can still finish it later.
+    let mut queue: std::collections::VecDeque<Mailbox> = mailboxes
+        .into_iter()
         .filter(|mailbox| !mailbox.local_only && !mailbox.attributes.no_select)
-    {
+        .collect();
+    let mut failures = Vec::new();
+    let mut preempted = Vec::new();
+    let mut attempted: std::collections::HashSet<crate::mailbox::MailboxId> =
+        std::collections::HashSet::new();
+    while let Some(mailbox) = queue.pop_front() {
+        // Newest demand first: if a client asked for a mailbox still queued
+        // behind this one, run that mailbox now instead.
+        if context.scheduler.is_some() {
+            if let Some(next) = take_demanded_next(context, account.id, &queue, &mailbox) {
+                queue.push_front(mailbox);
+                queue = next;
+                continue;
+            }
+        }
         context
             .service
             .mark_mailbox_sync_started(mailbox.id)
@@ -366,48 +510,19 @@ async fn sync_account_with_qresync(
             account.id.get(),
             mailbox.remote_name
         );
-        let mut result =
-            sync_mailbox_bounded(source, context, account.id, mailbox, capabilities, qresync)
-                .await
-                .map_err(|error| {
-                    operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
-                });
-        if matches!(result.as_ref().err(), Some(Error::Network(_))) {
-            if let Some(access) = qresync {
-                log::warn!(
-                    "mailbox {} synchronization lost the upstream connection; reconnecting and retrying once",
-                    mailbox.remote_name
-                );
-                reconnect(source, access).await?;
-                result = sync_mailbox_bounded(
-                    source,
-                    context,
-                    account.id,
-                    mailbox,
-                    capabilities,
-                    qresync,
-                )
-                .await
-                .map_err(|error| {
-                    operation_error(error, &format!("sync mailbox {}", mailbox.remote_name))
-                });
-            }
-        }
-        if is_mailbox_timeout(result.as_ref().err()) {
-            let Some(access) = qresync else {
-                return Err(Error::Protocol(format!(
-                    "mailbox {} timed out and cannot be reset without a reconnect",
-                    mailbox.remote_name
-                )));
-            };
-            log::warn!(
-                "mailbox {} reached its time slice; reconnecting before the next mailbox",
-                mailbox.remote_name
-            );
-            reconnect(source, access).await?;
-        }
-        match result {
-            Ok(result) => {
+        let first_attempt = attempted.insert(mailbox.id);
+        let outcome = sync_mailbox_with_recovery(
+            source,
+            context,
+            account.id,
+            &mailbox,
+            capabilities,
+            qresync,
+            first_attempt,
+        )
+        .await?;
+        match outcome {
+            MailboxOutcome::Synced(result) => {
                 context
                     .service
                     .mark_mailbox_sync_completed(
@@ -431,7 +546,18 @@ async fn sync_account_with_qresync(
                 report.flags_updated += result.flags_updated;
                 report.deleted += result.deleted;
             }
-            Err(error) => {
+            MailboxOutcome::Preempted => {
+                // Partial metadata stays; the mailbox is not a failure and is
+                // retried after the demanded mailbox (or on a later pass when
+                // there is no reconnect available to reset the session).
+                log::warn!(
+                    "mailbox {} synchronization preempted by newer client demand; will retry",
+                    mailbox.remote_name
+                );
+                preempted.push(mailbox.remote_name.clone());
+                queue.push_back(mailbox);
+            }
+            MailboxOutcome::Failed(error) => {
                 context
                     .service
                     .mark_mailbox_sync_failed(mailbox.id, &error.to_string())
@@ -447,21 +573,20 @@ async fn sync_account_with_qresync(
                     mailbox.remote_name
                 );
                 failures.push(format!("{}: {error}", mailbox.remote_name));
-                if matches!(error, Error::Network(_)) {
-                    if let Some(access) = qresync {
-                        log::warn!(
-                            "mailbox {} synchronization still failed after reconnect; continuing with a fresh connection",
-                            mailbox.remote_name
-                        );
-                        reconnect(source, access).await?;
-                        continue;
+                match &error {
+                    Error::Network(_) => {
+                        if let Some(access) = qresync {
+                            log::warn!(
+                                "mailbox {} synchronization still failed after reconnect; continuing with a fresh connection",
+                                mailbox.remote_name
+                            );
+                            reconnect(source, access).await?;
+                            continue;
+                        }
+                        return Err(error);
                     }
-                }
-                if matches!(
-                    error,
-                    Error::Authentication(_) | Error::Network(_) | Error::Tls(_)
-                ) {
-                    return Err(error);
+                    Error::Authentication(_) | Error::Tls(_) => return Err(error),
+                    _ => {}
                 }
             }
         }
@@ -475,7 +600,165 @@ async fn sync_account_with_qresync(
         );
         report.failed_mailboxes = failures;
     }
+    if !preempted.is_empty() {
+        log::info!(
+            "account {}: {} mailbox(es) preempted by client demand and retried later: {}",
+            account.id.get(),
+            preempted.len(),
+            preempted.join("; ")
+        );
+        report.preempted_mailboxes = preempted;
+    }
     Ok(report)
+}
+
+/// Outcome of one mailbox attempt inside an account pass.
+enum MailboxOutcome {
+    Synced(MailboxSyncResult),
+    /// Canceled because a client demanded another mailbox. Not a failure.
+    Preempted,
+    Failed(Error),
+}
+
+/// Run one mailbox, applying the existing reconnect/timeout recovery and —
+/// when a scheduler is attached — preemption, in that order:
+///
+/// 1. If the mailbox is canceled by newer demand, the session is reset and
+///    the caller runs the demanded mailbox next.
+/// 2. A network error retries once on a fresh connection (unless the retry
+///    was already consumed by a preemption reset).
+/// 3. A time-slice timeout resets the session before the next mailbox.
+///
+/// The retry flag is shared across those resets so recovery stays bounded:
+/// at most one retry per mailbox per pass attempt.
+#[allow(clippy::too_many_arguments)]
+async fn sync_mailbox_with_recovery(
+    source: &mut ImapUpstream,
+    context: &AccountSyncContext<'_>,
+    account: AccountId,
+    mailbox: &Mailbox,
+    capabilities: UpstreamCapabilities,
+    qresync: Option<&QresyncAccess<'_>>,
+    first_attempt: bool,
+) -> Result<MailboxOutcome> {
+    let result = sync_mailbox_bounded(
+        source,
+        context,
+        account,
+        mailbox,
+        capabilities,
+        qresync,
+        first_attempt,
+    )
+    .await;
+    if matches!(result, MailboxBounded::Preempted) {
+        // The canceled command may have left the session unusable.
+        if let Some(access) = qresync {
+            reconnect(source, access).await?;
+        }
+        return Ok(MailboxOutcome::Preempted);
+    }
+    let mut error = match result {
+        MailboxBounded::Completed(result) => return Ok(MailboxOutcome::Synced(result)),
+        MailboxBounded::Failed(error) => error,
+        MailboxBounded::Preempted => unreachable!("handled above"),
+    };
+    if matches!(error, Error::Network(_)) && first_attempt {
+        if let Some(access) = qresync {
+            log::warn!(
+                "mailbox {} synchronization lost the upstream connection; reconnecting and retrying once",
+                mailbox.remote_name
+            );
+            reconnect(source, access).await?;
+            match sync_mailbox_bounded(
+                source,
+                context,
+                account,
+                mailbox,
+                capabilities,
+                qresync,
+                false,
+            )
+            .await
+            {
+                MailboxBounded::Completed(result) => return Ok(MailboxOutcome::Synced(result)),
+                MailboxBounded::Preempted => return Ok(MailboxOutcome::Preempted),
+                MailboxBounded::Failed(retry_error) => error = retry_error,
+            }
+        }
+    }
+    if is_mailbox_timeout(Some(&error)) {
+        let Some(access) = qresync else {
+            return Err(Error::Protocol(format!(
+                "mailbox {} timed out and cannot be reset without a reconnect",
+                mailbox.remote_name
+            )));
+        };
+        log::warn!(
+            "mailbox {} reached its time slice; reconnecting before the next mailbox",
+            mailbox.remote_name
+        );
+        reconnect(source, access).await?;
+    }
+    Ok(MailboxOutcome::Failed(operation_error(
+        error,
+        &format!("sync mailbox {}", mailbox.remote_name),
+    )))
+}
+
+/// Pull the newest demanded mailbox out of `queue` (excluding `current`) and
+/// return the reordered queue with it first, or `None` when nothing newer is
+/// demanded. Only peeks: the demand stays claimable by the parallel worker.
+fn take_demanded_next(
+    context: &AccountSyncContext<'_>,
+    account: AccountId,
+    queue: &std::collections::VecDeque<Mailbox>,
+    current: &Mailbox,
+) -> Option<std::collections::VecDeque<Mailbox>> {
+    let scheduler = context.scheduler?;
+    let ids: Vec<crate::mailbox::MailboxId> = queue
+        .iter()
+        .filter(|mailbox| mailbox.id != current.id)
+        .map(|mailbox| mailbox.id)
+        .collect();
+    let demanded = scheduler.demanded_mailboxes(account, &ids);
+    let next_id = *demanded.first()?;
+    let mut reordered: std::collections::VecDeque<Mailbox> =
+        std::collections::VecDeque::with_capacity(queue.len());
+    let mut next = None;
+    for mailbox in queue.iter().cloned() {
+        if mailbox.id == next_id {
+            next = Some(mailbox);
+        } else {
+            reordered.push_back(mailbox);
+        }
+    }
+    let next = next?;
+    reordered.push_front(next);
+    Some(reordered)
+}
+
+/// Stable-sort `mailboxes` so demanded mailboxes (newest demand first) run
+/// before rotation-only ones. Peek-only: claiming happens in the pass loop.
+fn order_demanded_mailboxes_first(
+    context: &AccountSyncContext<'_>,
+    account: AccountId,
+    mailboxes: &mut [Mailbox],
+) {
+    let Some(scheduler) = context.scheduler else {
+        return;
+    };
+    let ids: Vec<crate::mailbox::MailboxId> = mailboxes.iter().map(|mailbox| mailbox.id).collect();
+    let demanded = scheduler.demanded_mailboxes(account, &ids);
+    if demanded.is_empty() {
+        return;
+    }
+    let rank: std::collections::HashMap<crate::mailbox::MailboxId, usize> = demanded
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    mailboxes.sort_by_key(|mailbox| rank.get(&mailbox.id).copied().unwrap_or(usize::MAX));
 }
 
 struct MailboxSyncResult {
@@ -506,6 +789,97 @@ fn order_mailboxes_for_sync(mailboxes: &mut [Mailbox]) {
     });
 }
 
+/// Result of one bounded mailbox synchronization attempt.
+enum MailboxBounded {
+    Completed(MailboxSyncResult),
+    /// Canceled because newer client demand took over. Not a failure.
+    Preempted,
+    Failed(Error),
+}
+
+/// Run [`sync_mailbox`] bounded by the per-mailbox time slice and, when the
+/// context carries a scheduler, by newer client demand for this account.
+/// Whichever bound fires first wins; both cancel the future, so the caller
+/// must reset the session before the next mailbox.
+#[allow(clippy::too_many_arguments)]
+async fn sync_mailbox_bounded_inner(
+    source: &mut ImapUpstream,
+    context: &AccountSyncContext<'_>,
+    account: AccountId,
+    mailbox: &Mailbox,
+    capabilities: UpstreamCapabilities,
+    qresync: Option<&QresyncAccess<'_>>,
+    allow_preempt: Option<&tokio::sync::watch::Receiver<u64>>,
+    demanded_account: Option<AccountId>,
+) -> MailboxBounded {
+    let work = sync_mailbox(source, context, account, mailbox, capabilities, qresync);
+    let limit = context.mailbox_timeout.unwrap_or(std::time::Duration::MAX);
+    let timeout_error = || {
+        MailboxBounded::Failed(Error::Protocol(format!(
+            "mailbox {} synchronization exceeded {} seconds",
+            mailbox.remote_name,
+            limit.as_secs()
+        )))
+    };
+    let Some(receiver) = allow_preempt else {
+        return match tokio::time::timeout(limit, work).await {
+            Ok(Ok(result)) => MailboxBounded::Completed(result),
+            Ok(Err(error)) => MailboxBounded::Failed(error),
+            Err(_) => timeout_error(),
+        };
+    };
+    let mut receiver = receiver.clone();
+    let mut seen = *receiver.borrow();
+    tokio::pin!(work);
+    let sleep = tokio::time::sleep(limit);
+    tokio::pin!(sleep);
+    // The same work future is polled across demand wakes for other accounts;
+    // restarting it would replay already-applied metadata writes.
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut work => {
+                return match result {
+                    Ok(result) => MailboxBounded::Completed(result),
+                    Err(error) => MailboxBounded::Failed(error),
+                };
+            }
+            _ = &mut sleep => return timeout_error(),
+            changed = receiver.changed() => {
+                if changed.is_err() {
+                    // Demand channel closed: finish without preemption.
+                    return match tokio::time::timeout(limit, work).await {
+                        Ok(Ok(result)) => MailboxBounded::Completed(result),
+                        Ok(Err(error)) => MailboxBounded::Failed(error),
+                        Err(_) => timeout_error(),
+                    };
+                }
+                let current = *receiver.borrow();
+                if current > seen && has_newer_demand(context, demanded_account) {
+                    return MailboxBounded::Preempted;
+                }
+                seen = current;
+            }
+        }
+    }
+}
+
+/// Whether the scheduler holds unclaimed demand for `account` other than the
+/// mailbox currently being synchronized. Callers pass no account (tests) to
+/// mean "any demand at all".
+fn has_newer_demand(context: &AccountSyncContext<'_>, demanded_account: Option<AccountId>) -> bool {
+    let Some(scheduler) = context.scheduler else {
+        return false;
+    };
+    match demanded_account {
+        Some(account) => scheduler.has_demand(account),
+        None => scheduler
+            .registered_accounts()
+            .iter()
+            .any(|account| scheduler.has_demand(*account)),
+    }
+}
+
 async fn sync_mailbox_bounded(
     source: &mut ImapUpstream,
     context: &AccountSyncContext<'_>,
@@ -513,23 +887,21 @@ async fn sync_mailbox_bounded(
     mailbox: &Mailbox,
     capabilities: UpstreamCapabilities,
     qresync: Option<&QresyncAccess<'_>>,
-) -> Result<MailboxSyncResult> {
-    let Some(limit) = context.mailbox_timeout else {
-        return sync_mailbox(source, context, account, mailbox, capabilities, qresync).await;
-    };
-    match tokio::time::timeout(
-        limit,
-        sync_mailbox(source, context, account, mailbox, capabilities, qresync),
+    first_attempt: bool,
+) -> MailboxBounded {
+    let _ = first_attempt;
+    let receiver = context.demand_receiver.as_ref();
+    sync_mailbox_bounded_inner(
+        source,
+        context,
+        account,
+        mailbox,
+        capabilities,
+        qresync,
+        receiver,
+        Some(account),
     )
     .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(Error::Protocol(format!(
-            "mailbox {} synchronization exceeded {} seconds",
-            mailbox.remote_name,
-            limit.as_secs()
-        ))),
-    }
 }
 
 async fn sync_mailbox(
@@ -922,6 +1294,253 @@ mod tests {
                 "mailbox {name} should have synchronized after Archive failed"
             );
         }
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn demanded_mailbox_runs_before_rotation_mailboxes() {
+        // G138: a mailbox a client asked for must jump the rotation queue.
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Slow", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("INBOX", "\\HasNoChildren", 2, 20, Some(2)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 3, 30, Some(3)),
+            ],
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let scheduler =
+            crate::upstream::SyncScheduler::new(crate::upstream::SchedulerConfig::default());
+        scheduler.register_account(work.id, 0);
+        // Pre-create local rows so the mailbox IDs are known before the pass
+        // discovers anything; demand must be registered against those IDs.
+        let mut source = connect(&server).await;
+        let ctx = AccountSyncContext::new(&service);
+        let _ = sync_account(&mut source, &ctx, &work).await.unwrap();
+        let _ = source.logout().await;
+        let mailboxes = database.list_mailboxes(work.id).await.unwrap();
+        let sent = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "Sent Items")
+            .unwrap();
+        scheduler.request_mailbox(work.id, sent.id);
+
+        let report =
+            connect_and_sync_with_scheduler(&service, &credentials, &tls, &work, Some(&scheduler))
+                .await
+                .unwrap();
+        assert_eq!(report.mailboxes, 3);
+        assert!(
+            report.failed_mailboxes.is_empty(),
+            "{:?}",
+            report.failed_mailboxes
+        );
+        let sent = database
+            .list_mailboxes(work.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "Sent Items")
+            .unwrap();
+        assert_eq!(sent.sync_state.status, crate::mailbox::SyncStatus::Idle);
+        assert!(
+            database
+                .find_message_in_mailbox(&sent, sent.uidvalidity.unwrap(), 101)
+                .await
+                .unwrap()
+                .is_some(),
+            "demanded mailbox must be synchronized by the pass"
+        );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn newer_demand_preempts_a_running_mailbox() {
+        // G138: while "Slow" is mid-FETCH, a client asks for "Sent Items".
+        // The pass must abandon "Slow" at the next safe boundary, sync the
+        // demanded mailbox, then retry "Slow" — not wait out the slice.
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Slow", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 2, 20, Some(2)),
+            ],
+            uids: vec![101],
+            fetch_delay_mailboxes: vec![("Slow".to_string(), 20_000)],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (work, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let scheduler = std::sync::Arc::new(crate::upstream::SyncScheduler::new(
+            crate::upstream::SchedulerConfig::default(),
+        ));
+        scheduler.register_account(work.id, 0);
+        // Learn IDs via a discovery-only pass with instant responses.
+        let fast_server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("Slow", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 2, 20, Some(2)),
+            ],
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let tls_fast =
+            TlsConnectorFactory::with_extra_roots(None, vec![fast_server.certificate.clone()])
+                .unwrap();
+        let mut source = connect(&fast_server).await;
+        let ctx = AccountSyncContext::new(&service);
+        let _ = sync_account(&mut source, &ctx, &work).await.unwrap();
+        let _ = source.logout().await;
+        let sent_id = database
+            .list_mailboxes(work.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "Sent Items")
+            .unwrap()
+            .id;
+
+        let slow_id = database
+            .list_mailboxes(work.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "Slow")
+            .unwrap()
+            .id;
+        drop(tls_fast);
+        let pass_scheduler = std::sync::Arc::clone(&scheduler);
+        let demand_scheduler = std::sync::Arc::clone(&scheduler);
+        let demand_database = database.clone();
+        let demander = tokio::spawn(async move {
+            // Wait until "Slow" is actually in progress, so the request
+            // lands mid-sync (preemption) rather than before the pass order.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let in_progress = demand_database
+                    .list_mailboxes(work.id)
+                    .await
+                    .map(|mailboxes| {
+                        mailboxes.iter().any(|mailbox| {
+                            mailbox.id == slow_id
+                                && mailbox.sync_state.status
+                                    == crate::mailbox::SyncStatus::InProgress
+                        })
+                    })
+                    .unwrap_or(false);
+                if in_progress || std::time::Instant::now() > deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            demand_scheduler.request_mailbox(work.id, sent_id);
+        });
+        let started = std::time::Instant::now();
+        let report = connect_and_sync_with_scheduler(
+            &service,
+            &credentials,
+            &tls,
+            &work,
+            Some(pass_scheduler.as_ref()),
+        )
+        .await
+        .unwrap();
+        demander.await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            report.failed_mailboxes.is_empty(),
+            "preemption is not a failure: {:?}",
+            report.failed_mailboxes
+        );
+        // The pass still takes ~20s: the retry of "Slow" waits out its
+        // delayed FETCH. What proves preemption is that "Slow" is reported
+        // preempted (it was abandoned mid-FETCH for the demanded mailbox)
+        // and both mailboxes end synchronized.
+        assert!(
+            elapsed < std::time::Duration::from_secs(35),
+            "pass should finish after the retried Slow sync, took {elapsed:?}"
+        );
+        assert!(
+            !report.preempted_mailboxes.is_empty(),
+            "the preempted mailbox must be reported, got {report:?}"
+        );
+        let mailboxes = database.list_mailboxes(work.id).await.unwrap();
+        for name in ["Slow", "Sent Items"] {
+            let mailbox = mailboxes
+                .iter()
+                .find(|mailbox| mailbox.remote_name == name)
+                .unwrap();
+            assert_eq!(
+                mailbox.sync_state.status,
+                crate::mailbox::SyncStatus::Idle,
+                "{name} should end synchronized"
+            );
+        }
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn parallel_demand_uses_a_free_connection_slot() {
+        // G138: with limit 2 and no pass running, a demanded mailbox syncs
+        // on its own connection; with limit 1 already taken it declines.
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("INBOX", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 2, 20, Some(2)),
+            ],
+            uids: vec![101],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (mut work, _) = accounts(&database, server.addr.port(), 993).await;
+        work.connection_limit = 2;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let limiter = crate::upstream::ConnectionLimiter::new();
+        // Seed local rows via one pass on a dedicated connection.
+        let mut source = connect(&server).await;
+        let ctx = AccountSyncContext::new(&service);
+        let _ = sync_account(&mut source, &ctx, &work).await.unwrap();
+        let _ = source.logout().await;
+        let sent_id = database
+            .list_mailboxes(work.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "Sent Items")
+            .unwrap()
+            .id;
+
+        let ran = sync_demanded_mailbox(&service, &credentials, &tls, &limiter, &work, sent_id)
+            .await
+            .unwrap();
+        assert!(ran, "free slot must run the demanded mailbox");
+
+        // Take both slots; the next demand must decline (preemption path).
+        let _a = limiter.acquire(work.id, 2).await.unwrap();
+        let _b = limiter.acquire(work.id, 2).await.unwrap();
+        let ran = sync_demanded_mailbox(&service, &credentials, &tls, &limiter, &work, sent_id)
+            .await
+            .unwrap();
+        assert!(!ran, "exhausted slots must decline, not block");
         database.close().await.unwrap();
     }
 

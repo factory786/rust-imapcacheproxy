@@ -1,10 +1,11 @@
 //! Per-account synchronization job scheduling.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::mailbox::AccountId;
+use crate::mailbox::{AccountId, MailboxId};
 
 /// Kind of synchronization work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,20 +74,119 @@ struct SchedulerState {
     queued: Vec<SyncJob>,
     active: HashSet<(AccountId, SyncJobKind)>,
     schedules: HashMap<AccountId, AccountSchedule>,
+    /// Client demand for one mailbox: coalesced, keyed by mailbox, ordered by
+    /// the sequence of the latest request so the newest demand runs first.
+    demand: HashMap<(AccountId, MailboxId), u64>,
+    /// Demand already claimed by a worker. A claimed entry stays until the
+    /// worker finishes, so a pass starting meanwhile cannot claim it twice;
+    /// a newer request during the claim re-queues it (see `clear_demand`).
+    claimed_demand: HashMap<(AccountId, MailboxId), u64>,
 }
 
 /// Queues synchronization jobs with duplicate suppression and priority.
 pub struct SyncScheduler {
     config: SchedulerConfig,
     state: Mutex<SchedulerState>,
+    /// Monotonic sequence stamped on each demand request; also the version
+    /// used by the demand watch channel to wake waiting workers.
+    demand_sequence: AtomicU64,
+    demand_watch: tokio::sync::watch::Sender<u64>,
 }
 
 impl SyncScheduler {
     pub fn new(config: SchedulerConfig) -> Self {
+        let (demand_watch, _) = tokio::sync::watch::channel(0);
         Self {
             config,
             state: Mutex::new(SchedulerState::default()),
+            demand_sequence: AtomicU64::new(1),
+            demand_watch,
         }
+    }
+
+    /// Record that a client wants `mailbox` synchronized next. Repeated
+    /// requests coalesce into one entry carrying the newest sequence, and
+    /// waiting workers are woken. Returns the stamped sequence.
+    pub fn request_mailbox(&self, account: AccountId, mailbox: MailboxId) -> u64 {
+        let sequence = self.demand_sequence.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut state = self.lock();
+            state.demand.insert((account, mailbox), sequence);
+        }
+        let _ = self.demand_watch.send(sequence);
+        sequence
+    }
+
+    /// Subscribe to demand notifications. The receiver observes every
+    /// `request_mailbox` stamp, including ones already claimed.
+    pub fn demand_receiver(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.demand_watch.subscribe()
+    }
+
+    /// Claim the newest unclaimed demand for `account`, returning the mailbox
+    /// and its demand sequence. Claimed demand is invisible to other workers
+    /// until `clear_demand` finishes it.
+    pub fn claim_demand(&self, account: AccountId) -> Option<(MailboxId, u64)> {
+        let mut state = self.lock();
+        let ((_, mailbox), sequence) = state
+            .demand
+            .iter()
+            .filter(|((demand_account, _), _)| *demand_account == account)
+            .max_by_key(|(_, sequence)| **sequence)
+            .map(|(key, sequence)| (*key, *sequence))?;
+        state.demand.remove(&(account, mailbox));
+        state.claimed_demand.insert((account, mailbox), sequence);
+        Some((mailbox, sequence))
+    }
+
+    /// Newest-first mailbox order among `mailboxes` demands still unclaimed.
+    /// Pure peek: nothing is claimed or removed.
+    pub fn demanded_mailboxes(
+        &self,
+        account: AccountId,
+        mailboxes: &[MailboxId],
+    ) -> Vec<MailboxId> {
+        let state = self.lock();
+        let mut demanded: Vec<(MailboxId, u64)> = mailboxes
+            .iter()
+            .filter_map(|mailbox| {
+                state
+                    .demand
+                    .get(&(account, *mailbox))
+                    .map(|sequence| (*mailbox, *sequence))
+            })
+            .collect();
+        demanded.sort_by_key(|(_, sequence)| std::cmp::Reverse(*sequence));
+        demanded.into_iter().map(|(mailbox, _)| mailbox).collect()
+    }
+
+    /// Finish a claimed demand. If a newer request arrived while it was being
+    /// worked, that request stays pending for the next worker.
+    pub fn clear_demand(&self, account: AccountId, mailbox: MailboxId, sequence: u64) {
+        let mut state = self.lock();
+        if state.claimed_demand.get(&(account, mailbox)) == Some(&sequence) {
+            state.claimed_demand.remove(&(account, mailbox));
+        }
+    }
+
+    /// Whether any unclaimed demand exists for `account`.
+    pub fn has_demand(&self, account: AccountId) -> bool {
+        let state = self.lock();
+        state
+            .demand
+            .keys()
+            .any(|(demand_account, _)| *demand_account == account)
+    }
+
+    /// Drop all demand for an account (unregister or auth failure).
+    pub fn clear_account_demand(&self, account: AccountId) {
+        let mut state = self.lock();
+        state
+            .demand
+            .retain(|(demand_account, _), _| *demand_account != account);
+        state
+            .claimed_demand
+            .retain(|(demand_account, _), _| *demand_account != account);
     }
 
     pub fn config(&self) -> SchedulerConfig {
@@ -139,9 +239,13 @@ impl SyncScheduler {
 
     /// Remove an account and discard its queued jobs.
     pub fn unregister_account(&self, account: AccountId) -> bool {
-        let mut state = self.lock();
-        let removed = state.schedules.remove(&account).is_some();
-        state.queued.retain(|job| job.account != account);
+        let removed = {
+            let mut state = self.lock();
+            let removed = state.schedules.remove(&account).is_some();
+            state.queued.retain(|job| job.account != account);
+            removed
+        };
+        self.clear_account_demand(account);
         removed
     }
 
@@ -334,6 +438,52 @@ mod tests {
             scheduler.next_job().unwrap().kind,
             SyncJobKind::BodyDownload
         );
+    }
+
+    #[test]
+    fn demand_is_newest_first_coalesced_and_claimed_once() {
+        let scheduler = SyncScheduler::new(SchedulerConfig::default());
+        let account = AccountId::new(1);
+        let inbox = MailboxId::new(1);
+        let sent = MailboxId::new(2);
+        let first = scheduler.request_mailbox(account, inbox);
+        let second = scheduler.request_mailbox(account, sent);
+        // A repeat request for INBOX coalesces and becomes the newest demand.
+        let third = scheduler.request_mailbox(account, inbox);
+        assert!(first < second && second < third);
+        assert_eq!(
+            scheduler.demanded_mailboxes(account, &[inbox, sent]),
+            vec![inbox, sent]
+        );
+        // Peek does not claim: a second peek sees the same order.
+        assert_eq!(
+            scheduler.demanded_mailboxes(account, &[sent, inbox]),
+            vec![inbox, sent]
+        );
+        assert_eq!(scheduler.claim_demand(account), Some((inbox, third)));
+        // The parallel worker claimed INBOX; the pass must not claim it again.
+        assert_eq!(scheduler.claim_demand(account), Some((sent, second)));
+        assert_eq!(scheduler.claim_demand(account), None);
+        // A request arriving while INBOX is being worked re-queues it.
+        let fourth = scheduler.request_mailbox(account, inbox);
+        scheduler.clear_demand(account, inbox, third);
+        assert_eq!(scheduler.claim_demand(account), Some((inbox, fourth)));
+        scheduler.clear_demand(account, sent, second);
+        scheduler.clear_demand(account, inbox, fourth);
+        assert!(!scheduler.has_demand(account));
+    }
+
+    #[test]
+    fn demand_does_not_leak_across_accounts() {
+        let scheduler = SyncScheduler::new(SchedulerConfig::default());
+        let first_account = AccountId::new(1);
+        let second_account = AccountId::new(2);
+        let mailbox = MailboxId::new(7);
+        scheduler.request_mailbox(first_account, mailbox);
+        assert!(!scheduler.has_demand(second_account));
+        assert_eq!(scheduler.claim_demand(second_account), None);
+        scheduler.clear_account_demand(first_account);
+        assert!(!scheduler.has_demand(first_account));
     }
 
     #[test]

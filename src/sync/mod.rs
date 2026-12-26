@@ -7,7 +7,7 @@ pub mod operations;
 pub mod runtime;
 
 pub use operations::{replay_pending_operations, OperationReplayReport};
-pub use runtime::{epoch_seconds, run_scheduler};
+pub use runtime::{epoch_seconds, run_demand_worker, run_scheduler};
 
 use std::sync::Arc;
 

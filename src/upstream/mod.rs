@@ -40,9 +40,9 @@ pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts,
-    sync_configured_accounts_with_limiter, AccountSyncContext, AccountSyncOutcome,
-    AccountSyncReport, CachePolicy, DEFAULT_BODY_DOWNLOAD_WINDOW, DEFAULT_CONNECTION_TIMEOUT,
-    DEFAULT_METADATA_BATCH_SIZE,
+    sync_configured_accounts_with_limiter, sync_configured_accounts_with_scheduler,
+    sync_demanded_mailbox, AccountSyncContext, AccountSyncOutcome, AccountSyncReport, CachePolicy,
+    DEFAULT_BODY_DOWNLOAD_WINDOW, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
 };
 pub use tls::TlsConnectorFactory;
 

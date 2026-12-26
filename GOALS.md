@@ -4763,7 +4763,7 @@ G131 then added reconnect-and-continue for that network failure.
 **Branch:** `feature/G137-mailbox-fairness-prompt`.
 **Commit:** b6934dd.
 
-## G138 — Client-demand mailbox synchronization ⬜ Not achieved
+## G138 — Client-demand mailbox synchronization ✅ Achieved
 
 **Decision links:** D080.
 
@@ -4779,6 +4779,46 @@ G131 then added reconnect-and-continue for that network failure.
   the demanded mailbox next.
 - Repeated demand for one mailbox coalesces; a claimed demand is never lost
   or run twice.
+
+**Implementation detail:**
+
+- Demand registry in `src/upstream/scheduler.rs`: coalesced
+  `(account, mailbox) -> sequence` entries (newest stamp wins), a `watch`
+  sequence channel to wake workers, `claim_demand`/`clear_demand` exactly-once
+  semantics (a newer request during a claim re-queues), newest-first peek
+  ordering, and per-account clearing on unregister.
+- In-pass behavior in `src/upstream/sync.rs`: demanded mailboxes sort ahead
+  of fair rotation and are re-checked before each mailbox; while a mailbox
+  runs, newer demand for the same account cancels it at the next safe
+  boundary (`MailboxBounded::Preempted`) — the session is reconnected, the
+  mailbox is reported in `AccountSyncReport::preempted_mailboxes` (not
+  failed), its partial metadata stays, and it is re-queued at the back. The
+  bounded future keeps polling the same work across unrelated demand wakes
+  for other accounts instead of restarting it.
+- Parallel path: `sync_demanded_mailbox` syncs one demanded mailbox on its
+  own connection when `ConnectionLimiter::try_acquire` finds a free slot
+  within the account connection limit, and declines otherwise (the running
+  pass then preempts). `run_demand_worker` in `src/sync/runtime.rs` claims
+  demand until shutdown; a failed demand is dropped so a broken mailbox
+  cannot spin the worker.
+- Wiring in `src/main.rs`: account passes run through
+  `sync_configured_accounts_with_scheduler` with the same scheduler the
+  demand worker and the IMAP listener share. `SELECT`/`EXAMINE`/`STATUS`
+  in `src/server/session.rs` register demand as a non-blocking hint; local-only
+  mailboxes are skipped.
+- Tests: `demanded_mailbox_runs_before_rotation_mailboxes`,
+  `newer_demand_preempts_a_running_mailbox` (test server delays the FETCH of
+  the running mailbox; the demanded mailbox still syncs and the preempted one
+  is retried to completion), `parallel_demand_uses_a_free_connection_slot`,
+  `select_and_status_register_sync_demand`, `demand_worker_claims_each_demand_once`,
+  `demand_is_newest_first_coalesced_and_claimed_once`, and
+  `try_acquire_fails_fast_at_the_limit`.
+
+**Validation:** `cargo fmt --check`, `cargo check`, `cargo clippy
+--all-targets --all-features -- -D warnings`, and `cargo test` passed
+(see the G138 commit for the exact counts).
+
+**Branch:** `feature/G138-client-demand-sync`.
 
 # 16. Completion criteria
 

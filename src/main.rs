@@ -32,12 +32,12 @@ use imapcacheproxy::storage::{
     evict_content_with_policies, measure_storage, recover_storage, FilesystemMessageStore,
     MessageStore, RetentionPolicy,
 };
-use imapcacheproxy::sync::{epoch_seconds, run_scheduler, SyncReport};
+use imapcacheproxy::sync::{epoch_seconds, run_demand_worker, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
-    environment_key, sync_configured_accounts_with_limiter, ConnectionLimiter, CredentialProvider,
-    ImapUpstream, PromptCredentialProvider, TlsConnectorFactory, UpstreamConnectionConfig,
-    DEFAULT_CONNECTION_TIMEOUT,
+    environment_key, sync_configured_accounts_with_scheduler, sync_demanded_mailbox,
+    ConnectionLimiter, CredentialProvider, ImapUpstream, PromptCredentialProvider,
+    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
 };
 
 struct LazyContentSource {
@@ -77,6 +77,7 @@ impl UpstreamContentSource for LazyContentSource {
 
 struct SyncSchedulerRuntime {
     handle: tokio::task::JoinHandle<()>,
+    demand_handle: tokio::task::JoinHandle<()>,
     shutdown: tokio::sync::watch::Sender<bool>,
     scheduler: Arc<SyncScheduler>,
 }
@@ -91,6 +92,7 @@ impl Drop for SyncSchedulerRuntime {
     fn drop(&mut self) {
         self.request_shutdown();
         self.handle.abort();
+        self.demand_handle.abort();
     }
 }
 
@@ -153,7 +155,13 @@ async fn start_sync_scheduler(
     let timeout_attention = Arc::clone(&attention);
     let failure_scheduler = Arc::clone(&scheduler);
     let runtime_scheduler = Arc::clone(&scheduler);
+    let pass_scheduler = Arc::clone(&scheduler);
     let limiter = Arc::new(ConnectionLimiter::new());
+    let demand_limiter = Arc::clone(&limiter);
+    let demand_service = Arc::clone(&service);
+    let demand_credentials = Arc::clone(&credentials);
+    let demand_tls = tls.clone();
+    let demand_attention = Arc::clone(&attention);
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(run_scheduler(
         scheduler,
@@ -163,6 +171,7 @@ async fn start_sync_scheduler(
             let tls = tls.clone();
             let limiter = Arc::clone(&limiter);
             let failure_scheduler = Arc::clone(&failure_scheduler);
+            let pass_scheduler = Arc::clone(&pass_scheduler);
             let attention = Arc::clone(&attention);
             async move {
                 let account = service
@@ -171,12 +180,13 @@ async fn start_sync_scheduler(
                     .into_iter()
                     .find(|account| account.id == job.account)
                     .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
-                let outcomes = sync_configured_accounts_with_limiter(
+                let outcomes = sync_configured_accounts_with_scheduler(
                     service.as_ref(),
                     credentials.as_ref(),
                     &tls,
                     std::slice::from_ref(&account),
                     limiter.as_ref(),
+                    Some(pass_scheduler.as_ref()),
                 )
                 .await;
                 let outcome = outcomes
@@ -250,12 +260,47 @@ async fn start_sync_scheduler(
                     .await;
             }
         },
-        receiver,
+        receiver.clone(),
         Duration::from_secs(1),
+    ));
+    let demand_handle = tokio::spawn(run_demand_worker(
+        Arc::clone(&runtime_scheduler),
+        move |account_id, mailbox_id| {
+            let service = Arc::clone(&demand_service);
+            let credentials = Arc::clone(&demand_credentials);
+            let tls = demand_tls.clone();
+            let limiter = Arc::clone(&demand_limiter);
+            let attention = Arc::clone(&demand_attention);
+            async move {
+                let account = service
+                    .list_accounts()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|account| account.id == account_id)
+                    .ok_or_else(|| format!("account {account_id} disappeared"))?;
+                let ran = sync_demanded_mailbox(
+                    service.as_ref(),
+                    credentials.as_ref(),
+                    &tls,
+                    limiter.as_ref(),
+                    &account,
+                    mailbox_id,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                if ran {
+                    attention.synchronization_succeeded(&account.name).await;
+                }
+                Ok::<bool, String>(ran)
+            }
+        },
+        receiver,
     ));
     log::info!("synchronization scheduler started for {enabled} account(s)");
     Ok(Some(SyncSchedulerRuntime {
         handle,
+        demand_handle,
         shutdown,
         scheduler: runtime_scheduler,
     }))
@@ -2501,7 +2546,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     } else {
         None
     };
-    let server = imapcacheproxy::server::bind_with_attention(
+    let server = imapcacheproxy::server::bind_with_sync_demand(
         ServerConfig {
             local_addr: config.local_addr,
             allow_external_listener: config.allow_external_listener,
@@ -2513,6 +2558,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         backend,
         auth,
         Some(Arc::clone(&attention)),
+        sync_scheduler
+            .as_ref()
+            .map(|runtime| Arc::clone(&runtime.scheduler)),
     )
     .await
     .context("failed to start local IMAP listener")?;

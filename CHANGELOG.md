@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, and D079.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, and D080.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Client demand now drives synchronization priority: `SELECT`, `EXAMINE`, and
+  `STATUS` register the requested mailbox as demand. With a free upstream
+  connection slot the mailbox syncs in parallel; otherwise the running pass
+  preempts the current mailbox at the next safe boundary (partial metadata
+  kept, not recorded as failed) and runs the demanded mailbox next, newest
+  demand first. Rotation and the 60-second slice still govern non-demanded
+  mailboxes (G138; D080).
 - Mailbox synchronization now rotates by least-recent attempt, keeps INBOX
   after other folders in the same bucket, and gives each mailbox a 60-second
   time slice. A slow INBOX can no longer consume the whole account job before
