@@ -612,6 +612,17 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   path. This prevents
   one blocked upstream read or body download from holding the scheduler
   forever.
+- Bound each mailbox inside the account pass to a 60-second time slice. The
+  slice prevents a large or slow INBOX from consuming the entire account job.
+  Mailboxes are ordered by least-recent attempt, with INBOX after other
+  mailboxes in the same attempt bucket, so later passes rotate to folders that
+  have not run. A timed-out mailbox keeps the metadata already upserted, is
+  recorded as failed, and the upstream connection is reset before the next
+  mailbox because the canceled command may have left the session unusable.
+- Return the account pass as successful when only individual mailboxes failed.
+  `AccountSyncReport.failed_mailboxes` carries their names and errors. This
+  keeps upstream authentication success visible even when one folder fails,
+  while the operator still receives the mailbox failure notification.
 - Preserve stored UID state when discovery cannot read it because an EXAMINE
   failed; a temporary failure must not erase the mailbox generation or its
   cached messages.
@@ -1701,14 +1712,21 @@ with the local listener address.
 
 The native prompt is a borderless, fixed-size eframe window centered on the
 active monitor through `ViewportCommand::center_on_screen`. It omits window
-manager decorations, uses a medium window size, requests viewport focus, places
-keyboard focus in the secret field, submits on Enter, and provides Close and
-Escape actions so it remains dismissible outside a window manager. Focus
+manager decorations, uses a compact 440x300 window, requests viewport focus,
+places keyboard focus in the secret field, submits on Enter, and provides Close
+and Escape actions so it remains dismissible outside a window manager. Focus
 requests are retried for up to 120 frames because the window manager may grant
 viewport focus several frames after the window appears. A successful
 submission closes the window; a failed submission keeps it open and shows the
 error. The prompt is a focused authentication surface, not the full operator
 GUI.
+
+The one-shot prompt renders only the requested account. It shows the account
+name and configured method as read-only labels, renders only the fields that
+method needs, and has no account or method selector. `ensure_selections` must
+not replace the requested account when the first snapshot arrives; it only
+adopts the account's authentication method. The account selector and method
+selector belong to the multi-account operator GUI.
 
 The native prompt is launched as the current executable:
 

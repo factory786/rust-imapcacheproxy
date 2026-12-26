@@ -21,17 +21,18 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
         native: true,
     })?;
     let account = account.to_string();
+    let title = format!("Sign in to {account}");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([640.0, 520.0])
-            .with_min_inner_size([520.0, 420.0])
+            .with_inner_size([440.0, 300.0])
+            .with_min_inner_size([380.0, 240.0])
             .with_decorations(false)
             .with_resizable(false)
-            .with_title("imapcacheproxy authentication"),
+            .with_title(title.clone()),
         ..Default::default()
     };
     eframe::run_native(
-        "imapcacheproxy authentication",
+        &title,
         options,
         Box::new(move |context| {
             context.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -41,7 +42,6 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
             app.center_on_first_frame = true;
             app.focus_password = true;
             app.focus_attempts_remaining = 120;
-            app.ensure_selections();
             Ok(Box::new(app))
         }),
     )
@@ -281,6 +281,17 @@ impl NativeApp {
     }
 
     fn ensure_selections(&mut self) {
+        if self.prompt_mode {
+            if let Some(record) = self
+                .snapshot
+                .auth
+                .iter()
+                .find(|record| record.name == self.auth_form.account)
+            {
+                self.auth_form.method = record.method.clone();
+            }
+            return;
+        }
         let account_names = self
             .snapshot
             .accounts
@@ -533,7 +544,78 @@ impl NativeApp {
         }
     }
 
+    fn render_prompt_auth(&mut self, ui: &mut Ui) {
+        let focus_password = self.focus_password;
+        let mut password_focused = false;
+        let mut submit = false;
+        let account = self.auth_form.account.clone();
+        let method = self.auth_form.method.clone();
+
+        ui.heading(format!("Sign in to {account}"));
+        ui.label("This prompt authenticates only this account.");
+        ui.label(format!("Method: {}", auth_method_label(&method)));
+        ui.add_space(6.0);
+
+        match method.as_str() {
+            "kerberos" => {
+                ui.label("Use the Kerberos ticket from the system credential cache.");
+            }
+            "client_certificate" => {
+                text_field(
+                    ui,
+                    "Client certificate PEM path",
+                    &mut self.auth_form.certificate_file,
+                );
+            }
+            "oauth" => {
+                let response =
+                    password_field(ui, "OAuth refresh token", &mut self.auth_form.secret);
+                if focus_password {
+                    password_focused = focus_secret_field(ui, &response);
+                }
+                text_field(
+                    ui,
+                    "OAuth token endpoint",
+                    &mut self.auth_form.oauth_token_endpoint,
+                );
+                text_field(ui, "OAuth client ID", &mut self.auth_form.oauth_client_id);
+                text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
+            }
+            _ => {
+                let response = password_field(ui, "Password", &mut self.auth_form.secret);
+                if focus_password {
+                    password_focused = focus_secret_field(ui, &response);
+                }
+            }
+        }
+        ui.label("Secrets are held in server memory and are not written to disk.");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Sign in").clicked() {
+                submit = true;
+            }
+            if ui.button("Cancel").clicked() {
+                self.close_prompt = true;
+            }
+        });
+
+        if focus_password {
+            if password_focused || self.focus_attempts_remaining == 0 {
+                self.focus_password = false;
+            } else {
+                self.focus_attempts_remaining = self.focus_attempts_remaining.saturating_sub(1);
+            }
+        }
+        if submit {
+            self.submit_auth();
+        }
+    }
+
     fn render_auth(&mut self, ui: &mut Ui) {
+        if self.prompt_mode {
+            self.render_prompt_auth(ui);
+            return;
+        }
         let accounts = self
             .snapshot
             .accounts
@@ -648,6 +730,26 @@ impl NativeApp {
         if let Some(account) = revoke {
             self.revoke_auth(account);
         }
+    }
+}
+
+fn focus_secret_field(ui: &egui::Ui, response: &egui::Response) -> bool {
+    if response.has_focus() {
+        return true;
+    }
+    response.request_focus();
+    ui.ctx().request_repaint();
+    false
+}
+
+fn auth_method_label(method: &str) -> &'static str {
+    match method {
+        "password" => "Password",
+        "oauth" => "OAuth refresh token",
+        "client_certificate" => "Client certificate",
+        "kerberos" => "Kerberos",
+        "auto" => "Auto",
+        _ => "Password",
     }
 }
 
