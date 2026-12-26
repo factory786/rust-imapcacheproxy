@@ -4760,7 +4760,8 @@ G131 then added reconnect-and-continue for that network failure.
 - Validation: 357 library tests, 27 IMAP integration tests, `cargo fmt`,
   `cargo check`, and `cargo clippy -D warnings` passed.
 
-**Commit:** pending.
+**Branch:** `feature/G137-mailbox-fairness-prompt`.
+**Commit:** b6934dd.
 
 # 16. Completion criteria
 
