@@ -25,7 +25,7 @@ use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
 use imapcacheproxy::notifications::{DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink};
 use imapcacheproxy::secrets::SecretInput;
-use imapcacheproxy::server::{bind, EnvPasswordAuthenticator, ServerConfig};
+use imapcacheproxy::server::{EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
 use imapcacheproxy::smtp::{start_outbox_worker, OutboxAccount};
 use imapcacheproxy::storage::{
@@ -150,6 +150,7 @@ async fn start_sync_scheduler(
         }
     };
     let scheduler = Arc::new(scheduler);
+    let timeout_attention = Arc::clone(&attention);
     let failure_scheduler = Arc::clone(&scheduler);
     let runtime_scheduler = Arc::clone(&scheduler);
     let limiter = Arc::new(ConnectionLimiter::new());
@@ -198,6 +199,23 @@ async fn start_sync_scheduler(
                     failure_scheduler.unregister_account(account.id);
                     attention.authentication_failed(&account.name).await;
                 }
+                match &outcome.result {
+                    Ok(report) => {
+                        attention
+                            .synchronization_discovered(
+                                &account.name,
+                                report.mailboxes as u32,
+                                report.messages as u32,
+                            )
+                            .await;
+                    }
+                    Err(Error::Authentication(_)) => {}
+                    Err(error) => {
+                        attention
+                            .synchronization_failed(&account.name, &error.to_string())
+                            .await;
+                    }
+                }
                 let report = outcome.result?;
                 Ok::<SyncReport, anyhow::Error>(SyncReport {
                     mailboxes_synced: report.mailboxes as u32,
@@ -206,6 +224,17 @@ async fn start_sync_scheduler(
                     content_downloads_scheduled: report.scheduled_downloads as u32,
                     ..SyncReport::default()
                 })
+            }
+        },
+        move |job| {
+            let attention = Arc::clone(&timeout_attention);
+            async move {
+                attention
+                    .synchronization_failed_account(
+                        job.account,
+                        "synchronization timed out after 10 minutes",
+                    )
+                    .await;
             }
         },
         receiver,
@@ -2384,7 +2413,11 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .filter(|configured| configured.lifecycle.synchronizes())
         .map(|configured| configured.name.clone())
         .collect::<Vec<_>>();
-    let attention = Arc::new(AuthAttention::new(Arc::clone(&database), config.clone()));
+    let attention = Arc::new(AuthAttention::new(
+        Arc::clone(&database),
+        config.clone(),
+        Arc::clone(&credentials),
+    ));
     let sync_scheduler = start_sync_scheduler(
         Arc::clone(&service),
         Arc::clone(&credentials),
@@ -2453,7 +2486,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     } else {
         None
     };
-    let server = bind(
+    let server = imapcacheproxy::server::bind_with_attention(
         ServerConfig {
             local_addr: config.local_addr,
             allow_external_listener: config.allow_external_listener,
@@ -2464,6 +2497,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         },
         backend,
         auth,
+        Some(Arc::clone(&attention)),
     )
     .await
     .context("failed to start local IMAP listener")?;

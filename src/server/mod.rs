@@ -18,6 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::{Error, Result};
 
+use crate::auth_attention::AuthAttention;
 pub use auth::{EnvPasswordAuthenticator, LocalAuthenticator, StaticAuthenticator};
 pub use backend::{LocalBackend, MailboxSnapshot, ScopedMailbox};
 
@@ -143,6 +144,17 @@ pub async fn bind(
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
 ) -> Result<ServerHandle> {
+    bind_with_attention(config, backend, auth, None).await
+}
+
+/// Bind the local IMAP listener and report missing credentials to the user when
+/// a client starts using an account.
+pub async fn bind_with_attention(
+    config: ServerConfig,
+    backend: Arc<LocalBackend>,
+    auth: Arc<dyn LocalAuthenticator>,
+    attention: Option<Arc<AuthAttention>>,
+) -> Result<ServerHandle> {
     config.validate()?;
     let listener = TcpListener::bind(config.local_addr)
         .await
@@ -172,6 +184,7 @@ pub async fn bind(
                     Ok((stream, peer)) => {
                         let backend = Arc::clone(&backend);
                         let auth = Arc::clone(&auth);
+                        let attention = attention.clone();
                         let fetch_limiter = Arc::clone(&fetch_limiter);
                         let tls = tls.clone();
                         clients.spawn(async move {
@@ -195,6 +208,7 @@ pub async fn bind(
                                 auth,
                                 fetch_limiter,
                                 max_fetch_bytes,
+                                attention,
                             )
                             .await
                             {

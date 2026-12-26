@@ -605,6 +605,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   upstream connection, reconnect and retry it once, then continue with later
   mailboxes on the fresh connection if the retry also fails. Authentication and
   TLS failures still stop the account pass.
+- Bound each scheduler job. `SchedulerConfig.job_timeout` defaults to ten
+  minutes. `run_scheduler` aborts the job future on timeout, records a failure,
+  invokes the timeout observer, removes it from the active set, and continues
+  with queued work. The observer reports the failure through the notification
+  path. This prevents
+  one blocked upstream read or body download from holding the scheduler
+  forever.
 - Preserve stored UID state when discovery cannot read it because an EXAMINE
   failed; a temporary failure must not erase the mailbox generation or its
   cached messages.
@@ -1665,13 +1672,17 @@ notification attempts retry briefly so a notification daemon that is still
 starting can receive the notice. Notification content never includes
 credentials. `server notify-test` sends one notice synchronously and reports
 the exact backend error, including whether `DBUS_SESSION_BUS_ADDRESS` is unset.
+Lifetime notifications include newly discovered messages and synchronization
+failures. New-mail notices are not deduplicated; failure notices use a
+per-account cooldown. Accounts with the `silent` policy emit no notifications.
 
 `src/auth_attention.rs` decides how to ask for an account credential after an
-authentication failure, and after startup finds an active or pending account
-without a runtime credential:
+authentication failure, after startup finds an active or pending account
+without a runtime credential, and when a local IMAP client logs in to an
+accessible account without a credential:
 
 ```text
-authentication failure or missing startup credential
+authentication failure, missing startup credential, or client login without a credential
   -> read per-account auth_prompt policy
   -> ask:    native prompt when DISPLAY or WAYLAND_DISPLAY exists
              otherwise generic notification
@@ -1690,9 +1701,12 @@ with the local listener address.
 
 The native prompt is a borderless, fixed-size eframe window centered on the
 active monitor through `ViewportCommand::center_on_screen`. It omits window
-manager decorations, uses a medium window size, and provides Close and Escape
-actions so it remains dismissible outside a window manager. The prompt is a
-focused authentication surface, not the full operator GUI.
+manager decorations, uses a medium window size, requests viewport focus, places
+keyboard focus in the secret field, submits on Enter, and provides Close and
+Escape actions so it remains dismissible outside a window manager. A successful
+submission closes the window; a failed submission keeps it open and shows the
+error. The prompt is a focused authentication surface, not the full operator
+GUI.
 
 The native prompt is launched as the current executable:
 
@@ -1709,13 +1723,15 @@ preselected. It submits through the existing control socket and
 spawned process arguments or environment; inherited
 `IMAPCACHEPROXY_PASSWORD_*` variables are removed from the prompt child.
 
-Attention is rate-limited per account. A failed authentication also removes
-the account from the scheduler. A later `auth start`, `auth revoke`, or other
+Attention is rate-limited per account. Authentication failures and startup
+checks use a ten-minute window; client-login checks use a one-minute window so
+a user action can prompt again after a missed or dismissed startup prompt. A
+failed authentication also removes the account from the scheduler. A later `auth start`, `auth revoke`, or other
 control operation that reloads credentials re-registers the account when a
 credential is available. Network and TLS failures do not trigger authentication
 prompts.
 
-**Decision references:** D068, D071.
+**Decision references:** D068, D071, D075, D076.
 
 ## 10.5 Operator GUI
 

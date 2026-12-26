@@ -46,6 +46,8 @@ pub struct SchedulerConfig {
     pub polling_interval: Duration,
     pub full_reconciliation_interval: Duration,
     pub idle_timeout: Duration,
+    /// Hard limit for one queued synchronization job.
+    pub job_timeout: Duration,
 }
 
 impl Default for SchedulerConfig {
@@ -54,6 +56,7 @@ impl Default for SchedulerConfig {
             polling_interval: Duration::from_secs(5 * 60),
             full_reconciliation_interval: Duration::from_secs(24 * 60 * 60),
             idle_timeout: Duration::from_secs(29 * 60),
+            job_timeout: Duration::from_secs(10 * 60),
         }
     }
 }

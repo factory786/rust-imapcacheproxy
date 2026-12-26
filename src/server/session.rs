@@ -28,6 +28,7 @@ use super::response::{
     format_bodystructure, format_envelope, format_flags, format_internal_date, parse_imap_date,
     quote,
 };
+use crate::auth_attention::AuthAttention;
 
 const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE UIDPLUS SPECIAL-USE NAMESPACE";
 const SELECT_FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
@@ -101,6 +102,7 @@ struct ContentItem {
 struct Session {
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
+    attention: Option<Arc<AuthAttention>>,
     fetch_limiter: Arc<Semaphore>,
     max_fetch_bytes: u64,
     user: Option<AuthenticatedUser>,
@@ -116,6 +118,7 @@ pub async fn handle_connection(
     auth: Arc<dyn LocalAuthenticator>,
     fetch_limiter: Arc<Semaphore>,
     max_fetch_bytes: u64,
+    attention: Option<Arc<AuthAttention>>,
 ) -> Result<()> {
     let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
@@ -130,6 +133,7 @@ pub async fn handle_connection(
     let mut session = Session {
         backend,
         auth,
+        attention,
         fetch_limiter,
         max_fetch_bytes,
         user: None,
@@ -427,6 +431,13 @@ impl Session {
         };
         match (!accounts.is_empty()).then_some(accounts) {
             Some(accounts) => {
+                if let Some(attention) = &self.attention {
+                    for account in &accounts {
+                        if let Ok(name) = self.backend.account_name(*account).await {
+                            attention.authentication_required_if_missing(&name).await;
+                        }
+                    }
+                }
                 self.user = Some(AuthenticatedUser { accounts });
                 write_line(writer, &format!("{tag} OK {command_name} completed")).await?;
             }
