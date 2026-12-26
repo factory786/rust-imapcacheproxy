@@ -29,8 +29,9 @@ least-recent attempt, INBOX runs after other folders in the same bucket, and eac
 mailbox gets a 60-second time slice so a large INBOX cannot starve Sent Items.
 A folder a client just opened (`SELECT`/`EXAMINE`/`STATUS`) jumps that queue:
 it syncs in parallel when a connection slot is free, or preempts the running
-folder at the next safe boundary otherwise. Authentication,
-TLS, and network failures still stop the account pass.
+folder at the next safe boundary otherwise. If the parallel worker finds no
+free slot, the demand stays pending so the running pass can preempt for it.
+Authentication, TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,
 `DELETE`, and `RENAME` operate on local-only mailboxes, and `COPY` or `MOVE`

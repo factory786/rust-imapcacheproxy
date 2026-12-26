@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G137 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G139 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4819,6 +4819,35 @@ G131 then added reconnect-and-continue for that network failure.
 (see the G138 commit for the exact counts).
 
 **Branch:** `feature/G138-client-demand-sync`.
+
+## G139 — Demand survives a full connection limit ✅ Achieved
+
+**Decision links:** D081.
+
+**Acceptance criteria:**
+- A demanded mailbox that cannot obtain a parallel connection slot stays
+  pending instead of being discarded.
+- The running pass observes that pending demand, preempts the current mailbox,
+  and claims the demanded mailbox when it starts.
+- A claimed demand is cleared exactly once when the mailbox completes, fails,
+  or is preempted.
+- A newer request arriving during a claim is not overwritten by a requeue.
+
+**Implementation evidence (2026-12-15):**
+- `src/upstream/scheduler.rs`: `claim_mailbox_demand` and `requeue_demand`.
+  Requeue preserves a newer pending sequence and wakes the demand watch.
+- `src/sync/runtime.rs`: the demand worker requeues on `Ok(false)` and waits
+  100 ms so the running pass can preempt; it clears only on success or failure.
+- `src/upstream/sync.rs`: the account pass claims a demanded mailbox before it
+  starts, clears the claim on every exit path, and therefore stops the parallel
+  worker from running the same demand twice.
+- Tests: `requeued_demand_stays_visible_and_keeps_newer_requests` and
+  `demand_worker_requeues_when_no_connection_slot_is_free`.
+- Validation: `cargo fmt --check`, `cargo check`, `cargo clippy
+  --all-targets --all-features -- -D warnings`, and `cargo test` passed.
+
+**Branch:** `feature/G139-demand-requeue`.
+**Commit:** ea47fa9.
 
 # 16. Completion criteria
 

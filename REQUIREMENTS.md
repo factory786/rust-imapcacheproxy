@@ -215,6 +215,10 @@ running pass abandons the current mailbox at the next safe boundary: partial
 metadata is retained, the mailbox is not recorded as failed, and it is retried
 on a later pass. Repeated demand for the same mailbox coalesces into one
 synchronization, and demand does not block the client command that raised it.
+When the parallel worker cannot obtain a connection slot, the demand must stay
+pending for the running pass rather than being discarded. The running pass
+claims the demanded mailbox when it starts it, and the worker must not run the
+same demand again.
 
 **Decision references:** D006, D013, D014, D015, D080.
 

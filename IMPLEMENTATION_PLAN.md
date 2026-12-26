@@ -1678,6 +1678,10 @@ implementation.
   a free connection slot syncs the demanded mailbox in parallel, otherwise the
   running pass preempts the current mailbox at the next safe boundary and runs
   the newest demanded mailbox next.
+- **G139:** Requeue demand when the parallel worker finds no connection slot.
+  The running pass preempts and claims it, and the pass clears each claim on
+  completion, failure, or preemption. This fixes the default connection limit
+  of one.
 - **Compatibility:** No schema or protocol change. Demand is in-memory hint
   state lost on restart; the next periodic pass reconciles everything.
 
