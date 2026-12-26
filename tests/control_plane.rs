@@ -2,17 +2,19 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TestDir(PathBuf);
 
 impl TestDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "imapcacheproxy-control-plane-{}-{}",
-            std::process::id(),
-            name
-        ));
+    fn new(_name: &str) -> Self {
+        // Unix socket paths are limited to 107 bytes. Keep the test directory
+        // short even when TMPDIR is a long Guix build directory.
+        let nonce = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("imc-cp-{}-{nonce}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
