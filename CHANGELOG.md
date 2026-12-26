@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, and D073.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, and D076.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Synchronization jobs now have a ten-minute execution limit. A hung upstream
+  read is abandoned and recorded as a failure instead of blocking every later
+  mailbox (G133; D074).
+- A local IMAP client login now triggers the account authentication prompt when
+  its runtime credential is missing. The native prompt focuses the secret
+  field, submits on Enter, and closes after success (G134; D075).
+- Desktop notifications now cover newly discovered messages and synchronization
+  failures during the server lifetime, not only startup (G135; D076).
 - `sync run [--account NAME]` queues an immediate synchronization pass, and
   `server status` / `sync status` now report scheduler, credential, queued, and
   active-job state (G132; D073).

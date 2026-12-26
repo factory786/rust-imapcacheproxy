@@ -517,6 +517,10 @@ impl MailboxService {
         Ok(namespaces)
     }
 
+    pub async fn account_name(&self, account: AccountId) -> Result<String> {
+        Ok(self.database.find_account(account).await?.name)
+    }
+
     pub async fn list_mailboxes(&self, account_ids: &[AccountId]) -> Result<Vec<ScopedMailbox>> {
         let mut result = Vec::new();
         for account_id in account_ids {

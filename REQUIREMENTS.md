@@ -717,6 +717,11 @@ fails. The account-level result must report any mailbox failures. Account-wide
 authentication or TLS failures may stop the pass; a network failure is
 recoverable by reconnecting.
 
+A synchronization job must have a bounded execution time. If an upstream
+command stops making progress, the job must be abandoned, recorded as a
+failure, and removed from the active set so queued jobs and later mailboxes can
+run. A timed-out job must not leave the scheduler permanently busy.
+
 The local control interface must report whether the synchronization scheduler
 is running, how many accounts are registered, and how many jobs are queued or
 active. It must report whether each account has an available credential.
@@ -726,7 +731,7 @@ restarting the server. The request may target one account or all active
 accounts. If the scheduler is not running or the selected account has no
 credential, the request must fail with an actionable error.
 
-**Decision references:** D015, D028, D072, D073.
+**Decision references:** D015, D028, D072, D073, D074.
 
 ## 8. Client Operations and Offline Changes
 
@@ -1005,7 +1010,9 @@ Requirements:
    its `auth_prompt` policy: `ask` may open the native GUI prompt when a
    graphical display is available, `notify` sends a desktop notification, and
    `silent` logs the `auth start` command. Startup always prints the command
-   needed to supply authentication and continues serving cached data.
+   needed to supply authentication and continues serving cached data. A local
+   IMAP client login must apply the same policy when an accessible account
+   still has no runtime credential.
 5. A running server accepts authentication for an account through `auth start`
    and the GUI. Supplying a credential marks that account authenticated and
    activates it. `auth revoke` removes the in-memory credential without deleting
@@ -1031,13 +1038,18 @@ Requirements:
     They use the freedesktop D-Bus notification service where available and
     fall back to structured logging. They must never carry credentials. A
     successful server start emits a general notification with the local
-    listener address, independent of how the server was launched.
+    listener address, independent of how the server was launched. Important
+    lifetime events must also notify: newly discovered messages, synchronization
+    failures, authentication requirements, and authentication rejection or
+    expiry. Repetitive failures may be deduplicated per account, but new-mail
+    events must not be suppressed by the authentication cooldown.
 12. Each account has a non-secret proactive prompt policy: `ask`, `notify`, or
     `silent`. The policy is stored with account metadata and is configurable
     through `account add --auth-prompt` and `account auth-prompt`.
 13. Startup must not open a terminal credential prompt. After the server is
-    ready, missing credentials and rejected or expired authentication trigger
-    the account's policy. `ask` opens the native prompt when a graphical display
+    ready, missing credentials, a local IMAP client login for an account without
+    a credential, and rejected or expired authentication trigger the account's
+    policy. `ask` opens the native prompt when a graphical display
     is available; `notify` sends a desktop notification; `silent` logs only. If
     a GUI cannot be opened, the notification or log must include the exact
     `auth start` command.
@@ -1053,12 +1065,14 @@ Requirements:
     `<account>/` with delimiter `/`, so clients that use `NAMESPACE` can
     discover the account-scoped hierarchy directly.
 18. The native authentication prompt is a borderless, non-resizable window of
-    medium size, centered on the active monitor. It must provide an explicit
-    Close control and respond to Escape so that it remains dismissible without
-    window-manager decorations.
+    medium size, centered on the active monitor, and focused. It must place
+    keyboard focus in the secret field, submit when Enter is pressed after a
+    secret is entered, provide an explicit Close control, respond to Escape,
+    and close automatically after a successful authentication. A failed
+    submission must keep the window open and show the error.
 
 **Decision references:** D023, D032, D039, D040, D045, D046, D057, D066, D067,
-D068, D070, D071.
+D068, D070, D071, D075, D076.
 
 ## 12. Reliability and Performance
 
@@ -1222,5 +1236,6 @@ The initial usable implementation should satisfy the following:
 ---
 
 **Final architectural direction:** Build a local, persistent, synchronized IMAP mailbox with a client-facing IMAP interface and an independent upstream synchronization engine. Do not build the project around temporary interception and caching of individual upstream IMAP command responses.
+
 
 

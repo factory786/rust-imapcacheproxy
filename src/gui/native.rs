@@ -39,6 +39,7 @@ pub fn run_prompt(account: &str, config: &ConfigArgs) -> Result<()> {
             app.auth_form.account = account;
             app.prompt_mode = true;
             app.center_on_first_frame = true;
+            app.focus_password = true;
             app.ensure_selections();
             Ok(Box::new(app))
         }),
@@ -150,6 +151,8 @@ struct NativeApp {
     auth_form: AuthForm,
     prompt_mode: bool,
     center_on_first_frame: bool,
+    focus_password: bool,
+    close_prompt: bool,
 }
 
 impl NativeApp {
@@ -169,6 +172,8 @@ impl NativeApp {
             auth_form: AuthForm::default(),
             prompt_mode: false,
             center_on_first_frame: false,
+            focus_password: false,
+            close_prompt: false,
         };
         app.refresh();
         app
@@ -240,9 +245,13 @@ impl NativeApp {
                     self.busy = false;
                     match result {
                         Ok(detail) => {
+                            self.auth_form.clear_secrets();
+                            if self.prompt_mode {
+                                self.close_prompt = true;
+                                break;
+                            }
                             self.notice =
                                 Some((if detail.is_empty() { message } else { detail }, false));
-                            self.auth_form.clear_secrets();
                             self.refresh();
                         }
                         Err(error) => self.set_error(error),
@@ -523,6 +532,7 @@ impl NativeApp {
             .iter()
             .map(|account| (account.name.clone(), account.name.clone()))
             .collect::<Vec<_>>();
+        let focus_password = self.focus_password;
         let mut submit = false;
         ui.collapsing("Authenticate account", |ui| {
             Grid::new("auth_form")
@@ -549,7 +559,11 @@ impl NativeApp {
                             ("auto", "Auto"),
                         ],
                     );
-                    password_field(ui, "Upstream secret", &mut self.auth_form.secret);
+                    let password =
+                        password_field(ui, "Upstream secret", &mut self.auth_form.secret);
+                    if focus_password {
+                        password.request_focus();
+                    }
                     text_field(
                         ui,
                         "Certificate PEM path",
@@ -568,6 +582,9 @@ impl NativeApp {
                 submit = true;
             }
         });
+        if focus_password {
+            self.focus_password = false;
+        }
         if submit {
             self.submit_auth();
         }
@@ -619,6 +636,16 @@ impl NativeApp {
 impl eframe::App for NativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if self.close_prompt {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.prompt_mode && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            self.submit_auth();
+        }
+        if self.prompt_mode && self.focus_password {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if self.center_on_first_frame {
             if let Some(command) = egui::ViewportCommand::center_on_screen(ui.ctx()) {
                 ui.ctx().send_viewport_cmd(command);
@@ -684,10 +711,11 @@ fn text_field(ui: &mut Ui, label: &str, value: &mut String) {
     ui.end_row();
 }
 
-fn password_field(ui: &mut Ui, label: &str, value: &mut String) {
+fn password_field(ui: &mut Ui, label: &str, value: &mut String) -> egui::Response {
     ui.label(label);
-    ui.add(TextEdit::singleline(value).password(true));
+    let response = ui.add(TextEdit::singleline(value).password(true));
     ui.end_row();
+    response
 }
 
 fn combo(ui: &mut Ui, label: &str, id: &str, value: &mut String, options: &[(&str, &str)]) {

@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G132 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, and G132 exposes scheduler state and adds a manual synchronization command. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G135 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4620,6 +4620,77 @@ G131 then added reconnect-and-continue for that network failure.
   configured test targets passing.
 
 **Commit:** `3cf821e`.
+
+## G133 — Bounded synchronization jobs ✅
+
+**Decision links:** D074.
+
+**Acceptance criteria:**
+- A scheduler job has a hard execution limit.
+- A timed-out job is recorded as failed, cleared from the active set, and does
+  not block queued jobs.
+- A hung first attempt does not prevent a later attempt from running.
+
+**Implementation evidence (2026-12-15):**
+- `SchedulerConfig.job_timeout` defaults to ten minutes.
+- `src/sync/runtime.rs::run_scheduler` wraps each job in `tokio::time::timeout`,
+  records a failure on expiry, invokes an `on_timeout` observer, and continues
+  the queue.
+- `src/main.rs` reports the timeout through `AuthAttention` as a
+  synchronization failure.
+- Test: `sync::runtime::tests::hung_job_is_abandoned_and_later_attempts_run`
+  verifies the timeout observer and that later attempts run.
+- This explains the operator's `active_jobs: 1` with unchanged mailbox state:
+  the active job never returned, so later jobs could not run.
+
+**Commit:** `852973a`.
+
+## G134 — Client-login authentication prompt and prompt UX ✅
+
+**Decision links:** D075.
+
+**Acceptance criteria:**
+- A local IMAP client login checks accessible accounts for a runtime credential.
+- A missing credential applies the account `auth_prompt` policy.
+- The native prompt requests focus, focuses the secret field, submits on Enter,
+  keeps errors visible, and closes after successful authentication.
+- Prompt cooldown starts only after the prompt process starts successfully.
+
+**Implementation evidence (2026-12-15):**
+- `src/server/mod.rs::bind_with_attention` passes `AuthAttention` to sessions
+  without changing the existing `bind` API used by tests.
+- `src/server/session.rs::finish_authentication` triggers
+  `authentication_required_if_missing` after successful local login.
+- `src/auth_attention.rs` checks the credential provider before prompting and
+  only marks the cooldown after a successful spawn.
+- `src/gui/native.rs` adds viewport focus, secret-field focus, Enter submission,
+  and automatic close on success.
+- Test:
+  `auth_attention::tests::client_login_only_prompts_when_the_credential_is_missing`.
+
+**Commit:** `852973a`.
+
+## G135 — Lifetime synchronization notifications ✅
+
+**Decision links:** D076.
+
+**Acceptance criteria:**
+- Newly discovered messages produce a notification.
+- Non-authentication synchronization failures produce a notification.
+- Repeated failure notices are deduplicated per account.
+- `silent` accounts emit no synchronization notifications.
+
+**Implementation evidence (2026-12-15):**
+- `src/auth_attention.rs` adds `synchronization_discovered`,
+  `synchronization_failed`, and separate deduplicated/unkeyed dispatch.
+- `src/main.rs` reports both outcomes from the scheduler closure.
+- Tests:
+  `auth_attention::tests::synchronization_events_are_notified_during_the_server_lifetime`
+  and `auth_attention::tests::silent_policy_suppresses_synchronization_notifications`.
+- Validation: 355 library tests, 27 IMAP integration tests, `cargo fmt`,
+  `cargo check`, and `cargo clippy -D warnings` passed.
+
+**Commit:** `852973a`.
 
 # 16. Completion criteria
 

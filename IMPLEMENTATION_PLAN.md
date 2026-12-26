@@ -1630,6 +1630,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
 | 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
+| 31 | Bounded synchronization jobs, login-triggered authentication, and lifetime notifications | G133, G134, G135 | ✅ Complete | D074, D075, D076 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1641,11 +1642,30 @@ desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
 the native authentication prompt presentation, per-mailbox synchronization
 failure isolation, reconnection after a mailbox network failure,
 notification/per-mailbox diagnostics, and manual synchronization visibility.
+Milestone 31 bounds scheduler jobs, triggers the authentication prompt when a
+mail client logs in without a credential, fixes native prompt focus and submit
+behavior, and adds new-mail and synchronization-failure notifications.
 Every goal in `GOALS.md` §15.3 has exactly one milestone assignment.
 G114 supplies the CLI command tree used by G110, G111, and the operator
 commands.
 G109 is security-sensitive and requires the review in `AGENTS.md` §8 before
 implementation.
+## 2026-12-15 — G133–G135 — Bounded jobs, login prompting, lifetime notifications
+
+- **Operator report:** `sync run` returned `already_running: 1` with
+  `active_jobs: 1`; no later mailbox synchronized. No GUI prompt appeared when
+  a client connected without a credential. Dunst only showed the startup notice.
+- **G133:** Add a ten-minute job timeout. A hung upstream operation is
+  abandoned, recorded as a failure, reported to the operator, and removed from
+  the active set so queued work continues.
+- **G134:** Trigger authentication attention after a successful local IMAP
+  login when an accessible account lacks a credential. Focus the native prompt,
+  submit on Enter, and close it after success.
+- **G135:** Notify on newly discovered messages and synchronization failures.
+  New-mail notices are not deduplicated; failures are per-account deduplicated.
+- **Compatibility:** No database or IMAP protocol change. `bind_with_attention`
+  is additive; existing `bind` callers keep working.
+
 ## 2026-12-15 — G132 — Manual synchronization and scheduler visibility
 
 - **Operator report:** `server status` showed `credential_available: true`, but

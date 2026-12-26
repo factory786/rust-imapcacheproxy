@@ -210,11 +210,14 @@ fallback. Runtime credentials disappear when the server exits.
 
 Startup never prompts on the terminal. After the control socket and local IMAP
 listener are ready, missing credentials and later upstream authentication
-rejections trigger the account's prompt policy. The server prints the
-`auth start` command and keeps serving cached data. A successful start also
-sends a best-effort desktop notification with the local listener address. Local
-message listing uses UID ranges, so `UID FETCH 1:*` works for mailboxes with
-large UIDs, including Sent and archive folders:
+rejections trigger the account's prompt policy. A successful local IMAP client
+login for an account that still has no runtime credential applies the same
+policy, so a mail client can open the authentication window when it starts
+using an account. The server prints the `auth start` command and keeps serving
+cached data. A successful start also sends a best-effort desktop notification
+with the local listener address. Local message listing uses UID ranges, so
+`UID FETCH 1:*` works for mailboxes with large UIDs, including Sent and archive
+folders:
 
 ```sh
 cargo run -- account add work \
@@ -233,7 +236,7 @@ The policies are:
 
 | Policy | Behavior |
 |---|---|
-| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, and closes with its Close button or Escape. |
+| `ask` (default) | Open the native authentication window when `DISPLAY` or `WAYLAND_DISPLAY` is available; otherwise send a desktop notification. The prompt is borderless, centered, fixed at a medium size, focuses the secret field, submits with Enter, closes after success, and also closes with its Close button or Escape. |
 | `notify` | Never open the window; send a desktop notification. |
 | `silent` | Log the required `auth start` command only. |
 
@@ -247,6 +250,10 @@ server with:
 cargo run -- server notify-test
 ```
 
+During normal operation, notifications report newly discovered messages and
+synchronization failures; repeated failure notices are deduplicated per
+account, while new-mail notices are not.
+
 `sync status` also prints each mailbox's synchronization status, UID state,
 known and cached message counts, and last error. It reports whether the server
 has an upstream credential and whether the synchronization scheduler is running.
@@ -256,11 +263,14 @@ empty folder. If a pass is idle, queue one immediately with `sync run` or
 proxy reconnects, retries that mailbox once, and then continues with later
 mailboxes on a fresh connection.
 
-The server emits at most one notification or prompt per account during a
-ten-minute window. An authentication failure also pauses that account's
+The server emits at most one authentication-failure or startup prompt per
+account during a ten-minute window. A client-login retry prompts at most once
+per minute. An authentication failure also pauses that account's
 synchronization schedule until a credential is supplied with `auth start` or
-the GUI. A transient upstream close such as `Broken pipe` is retried once with
-a fresh connection; authentication and TLS failures are not retried. A manual
+the GUI. A synchronization job is abandoned after ten minutes
+without completion so it cannot block later mailboxes. A transient upstream
+close such as `Broken pipe` is retried once with a fresh connection;
+authentication and TLS failures are not retried. A manual
 native prompt can be opened at any time:
 
 ```sh

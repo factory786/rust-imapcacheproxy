@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 use crate::auth::AuthMethod;
 use crate::config::{AuthPromptMode, Config};
 use crate::database::Database;
+use crate::mailbox::{AccountId, AuthReference};
 use crate::notifications::{Notice, NoticeSeverity, NotificationService};
+use crate::upstream::CredentialProvider;
 
 /// Per-account cooldown for repeated authentication attention.
 const ATTENTION_COOLDOWN: Duration = Duration::from_secs(600);
+const LOGIN_ATTENTION_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Build the command shown to the user when proactive authentication is unavailable.
 pub fn auth_start_hint(account: &str, method: AuthMethod) -> String {
@@ -38,15 +41,21 @@ pub fn auth_start_hint(account: &str, method: AuthMethod) -> String {
 pub struct AuthAttention {
     database: Arc<Database>,
     config: Config,
+    credentials: Arc<dyn CredentialProvider>,
     notifications: Arc<NotificationService>,
     last_attention: Mutex<HashMap<String, Instant>>,
 }
 
 impl AuthAttention {
-    pub fn new(database: Arc<Database>, config: Config) -> Self {
+    pub fn new(
+        database: Arc<Database>,
+        config: Config,
+        credentials: Arc<dyn CredentialProvider>,
+    ) -> Self {
         Self {
             database,
             config,
+            credentials,
             notifications: Arc::new(NotificationService::desktop(ATTENTION_COOLDOWN)),
             last_attention: Mutex::new(HashMap::new()),
         }
@@ -58,6 +67,7 @@ impl AuthAttention {
             account,
             "Upstream authentication was rejected",
             format!("auth:{account}:failed"),
+            ATTENTION_COOLDOWN,
         )
         .await;
     }
@@ -68,11 +78,78 @@ impl AuthAttention {
             account,
             "Upstream authentication is required",
             format!("auth:{account}:required"),
+            ATTENTION_COOLDOWN,
         )
         .await;
     }
 
-    async fn account_attention(&self, account: &str, reason: &str, dedup_key: String) {
+    /// Report a synchronization failure that is not an authentication failure.
+    pub async fn synchronization_failed(&self, account: &str, error: &str) {
+        if self.account_prompt_mode(account).await == Some(AuthPromptMode::Silent) {
+            return;
+        }
+        self.notify(
+            NoticeSeverity::Error,
+            format!("sync:{account}:failed"),
+            format!("Account {account} synchronization failed"),
+            error.to_string(),
+        );
+    }
+
+    /// Report a timeout when only the account identifier is available.
+    pub async fn synchronization_failed_account(&self, account: AccountId, error: &str) {
+        if let Ok(account) = self.database.find_account(account).await {
+            self.synchronization_failed(&account.name, error).await;
+        }
+    }
+
+    /// Report newly discovered messages after a successful pass.
+    pub async fn synchronization_discovered(&self, account: &str, mailboxes: u32, messages: u32) {
+        if messages == 0 || self.account_prompt_mode(account).await == Some(AuthPromptMode::Silent)
+        {
+            return;
+        }
+        self.notify_always(
+            NoticeSeverity::Info,
+            format!("Account {account}: {messages} new message(s)"),
+            format!("{mailboxes} mailbox(es) synchronized"),
+        );
+    }
+
+    async fn account_prompt_mode(&self, account: &str) -> Option<AuthPromptMode> {
+        self.database
+            .account_config_by_name(account)
+            .await
+            .ok()
+            .map(|config| config.auth_prompt)
+    }
+
+    /// Ask for a credential when a client starts using an account without one.
+    pub async fn authentication_required_if_missing(&self, account: &str) {
+        let Ok(config) = self.database.account_config_by_name(account).await else {
+            return;
+        };
+        let Ok(reference) = AuthReference::new(&config.auth_reference) else {
+            return;
+        };
+        if !self.credentials.is_available(&reference).await {
+            self.account_attention(
+                account,
+                "Upstream authentication is required",
+                format!("auth:{account}:login"),
+                LOGIN_ATTENTION_COOLDOWN,
+            )
+            .await;
+        }
+    }
+
+    async fn account_attention(
+        &self,
+        account: &str,
+        reason: &str,
+        dedup_key: String,
+        cooldown: Duration,
+    ) {
         let config = match self.database.account_config_by_name(account).await {
             Ok(config) => config,
             Err(error) => {
@@ -100,12 +177,14 @@ impl AuthAttention {
                     self.notify(NoticeSeverity::Warning, dedup_key, title, body);
                     return;
                 }
-                if !self.claim_attention(account) {
+                if self.is_in_cooldown(account, cooldown) {
                     return;
                 }
                 if let Err(error) = self.spawn_prompt(account) {
                     log::warn!("could not open authentication prompt for {account}: {error}");
                     self.notify(NoticeSeverity::Warning, dedup_key, title, body);
+                } else {
+                    self.mark_attention(account);
                 }
             }
         }
@@ -122,8 +201,17 @@ impl AuthAttention {
     }
 
     fn notify(&self, severity: NoticeSeverity, dedup_key: String, title: String, body: String) {
-        let notice = Notice::new(severity, title.clone(), body.clone()).with_dedup_key(dedup_key);
+        self.dispatch(Notice::new(severity, title, body).with_dedup_key(dedup_key));
+    }
+
+    fn notify_always(&self, severity: NoticeSeverity, title: String, body: String) {
+        self.dispatch(Notice::new(severity, title, body));
+    }
+
+    fn dispatch(&self, notice: Notice) {
         let notifications = Arc::clone(&self.notifications);
+        let title = notice.title.clone();
+        let body = notice.body.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("auth-notification".to_string())
             .spawn(move || {
@@ -142,20 +230,20 @@ impl AuthAttention {
         }
     }
 
-    fn claim_attention(&self, account: &str) -> bool {
+    fn is_in_cooldown(&self, account: &str, cooldown: Duration) -> bool {
         let now = Instant::now();
-        let mut last = self
-            .last_attention
+        self.last_attention
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if last
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(account)
-            .is_some_and(|sent| now.duration_since(*sent) < ATTENTION_COOLDOWN)
-        {
-            return false;
-        }
-        last.insert(account.to_string(), now);
-        true
+            .is_some_and(|sent| now.duration_since(*sent) < cooldown)
+    }
+
+    fn mark_attention(&self, account: &str) {
+        self.last_attention
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(account.to_string(), Instant::now());
     }
 
     fn spawn_prompt(&self, account: &str) -> std::io::Result<()> {
@@ -192,8 +280,12 @@ impl AuthAttention {
             .spawn()?;
         std::thread::Builder::new()
             .name("auth-prompt-wait".to_string())
-            .spawn(move || {
-                let _ = child.wait();
+            .spawn(move || match child.wait() {
+                Ok(status) if !status.success() => {
+                    log::warn!("authentication prompt exited with {status}");
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("could not wait for authentication prompt: {error}"),
             })?;
         Ok(())
     }
@@ -244,6 +336,17 @@ mod tests {
     async fn attention_with_sink(
         policy: AuthPromptMode,
     ) -> (AuthAttention, Arc<AtomicUsize>, std::path::PathBuf) {
+        attention_with_provider(
+            policy,
+            Arc::new(crate::upstream::EnvironmentCredentialProvider),
+        )
+        .await
+    }
+
+    async fn attention_with_provider(
+        policy: AuthPromptMode,
+        credentials: Arc<dyn CredentialProvider>,
+    ) -> (AuthAttention, Arc<AtomicUsize>, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "imapcacheproxy-attention-{}-{}.db",
             std::process::id(),
@@ -274,12 +377,13 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let notifications = Arc::new(NotificationService::with_sink(
             Arc::new(CountingSink(Arc::clone(&count))),
-            Duration::from_secs(0),
+            Duration::from_secs(60),
         ));
         (
             AuthAttention {
                 database: Arc::new(database),
                 config: Config::default(),
+                credentials,
                 notifications,
                 last_attention: Mutex::new(HashMap::new()),
             },
@@ -289,8 +393,12 @@ mod tests {
     }
 
     async fn wait_for_notice(count: &AtomicUsize) {
+        wait_for_notice_count(count, 1).await;
+    }
+
+    async fn wait_for_notice_count(count: &AtomicUsize, expected: usize) {
         for _ in 0..50 {
-            if count.load(Ordering::SeqCst) > 0 {
+            if count.load(Ordering::SeqCst) >= expected {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -312,6 +420,68 @@ mod tests {
         attention.authentication_required("work").await;
         wait_for_notice(&count).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn synchronization_events_are_notified_during_the_server_lifetime() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Notify).await;
+        attention.synchronization_discovered("work", 3, 42).await;
+        wait_for_notice(&count).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        attention
+            .synchronization_failed("work", "upstream timeout")
+            .await;
+        wait_for_notice_count(&count, 2).await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        attention
+            .synchronization_failed("work", "upstream timeout")
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn silent_policy_suppresses_synchronization_notifications() {
+        let (attention, count, path) = attention_with_sink(AuthPromptMode::Silent).await;
+        attention.synchronization_discovered("work", 1, 1).await;
+        attention
+            .synchronization_failed("work", "upstream timeout")
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn client_login_only_prompts_when_the_credential_is_missing() {
+        let store = Arc::new(crate::auth::CredentialStore::new());
+        let provider = Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
+            &store,
+        )));
+        let (missing, count, path) =
+            attention_with_provider(AuthPromptMode::Notify, provider).await;
+        missing.authentication_required_if_missing("work").await;
+        wait_for_notice(&count).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(path);
+
+        store.set(
+            "work-credentials",
+            crate::auth::StoredCredential::password(
+                AuthMethod::Password,
+                secrecy::SecretString::from("secret"),
+            ),
+        );
+        let provider = Arc::new(crate::upstream::PromptCredentialProvider::new(store));
+        let (available, count, path) =
+            attention_with_provider(AuthPromptMode::Notify, provider).await;
+        available.authentication_required_if_missing("work").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_file(path);
     }
 
