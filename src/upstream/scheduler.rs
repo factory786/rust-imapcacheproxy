@@ -195,6 +195,11 @@ impl SyncScheduler {
         }
     }
 
+    /// Whether another worker already claimed this mailbox.
+    pub fn is_mailbox_claimed(&self, account: AccountId, mailbox: MailboxId) -> bool {
+        self.lock().claimed_demand.contains_key(&(account, mailbox))
+    }
+
     /// Whether `mailbox` still has unclaimed or claimed demand.
     pub fn has_pending_mailbox_demand(&self, account: AccountId, mailbox: MailboxId) -> bool {
         let state = self.lock();

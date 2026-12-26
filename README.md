@@ -34,7 +34,9 @@ free slot, the demand stays pending so the running pass can preempt for it.
 `SELECT`/`EXAMINE` of a never-synchronized, locally empty mailbox waits up to
 ten seconds for that synchronization; if it still fails, the command returns
 an explicit unavailable error instead of a misleading `0 EXISTS`. A mailbox
-that completed an empty synchronization still reports zero messages.
+that completed an empty synchronization still reports zero messages. A demanded mailbox uses a ten-minute slice and fetches newest messages first;
+background rotation keeps the 60-second slice. SQLite uses a 60-second busy
+timeout so concurrent demand and pass writes do not abort the account.
 Authentication, TLS, and network failures still stop the account pass.
 `CREATE` creates a local-only mailbox for client compatibility. Local-only
 mailboxes are visible to clients but are not synchronized upstream. `APPEND`,

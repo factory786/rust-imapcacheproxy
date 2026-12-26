@@ -28,6 +28,10 @@ pub const DEFAULT_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration:
 
 /// Maximum time spent on one mailbox before rotating to the next one.
 pub const DEFAULT_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Client-demanded mailboxes get a longer slice than background rotation so
+/// the first view can include the newest messages instead of only the start of
+/// an old backlog.
+pub const DEMAND_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Body caching policy for proactive downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,7 @@ impl Default for CachePolicy {
 }
 
 /// Shared dependencies for account synchronization.
+#[derive(Clone)]
 pub struct AccountSyncContext<'a> {
     pub service: &'a MailboxService,
     pub batch_size: usize,
@@ -57,6 +62,9 @@ pub struct AccountSyncContext<'a> {
     /// Demand notifications used to interrupt a mailbox in progress. The
     /// pass subscribes fresh for each mailbox, so no field is needed here.
     demand_receiver: Option<tokio::sync::watch::Receiver<u64>>,
+    /// Fetch newest UIDs first. Client-demand uses this so a large backlog
+    /// shows recent messages before older ones when a slice expires.
+    newest_first: bool,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -68,6 +76,7 @@ impl<'a> AccountSyncContext<'a> {
             cache_policy_override: None,
             scheduler: None,
             demand_receiver: None,
+            newest_first: false,
         }
     }
 
@@ -82,6 +91,16 @@ impl<'a> AccountSyncContext<'a> {
     pub fn with_mailbox_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.mailbox_timeout = timeout;
         self
+    }
+
+    /// Fetch newest UIDs first. Used for client demand.
+    pub fn with_newest_first(mut self, newest_first: bool) -> Self {
+        self.newest_first = newest_first;
+        self
+    }
+
+    fn fetch_newest_first(&self) -> bool {
+        self.newest_first
     }
 
     pub fn with_cache_policy(mut self, policy: CachePolicy) -> Self {
@@ -258,7 +277,9 @@ pub async fn sync_demanded_mailbox(
     let config = connection_config(account);
     let mut source =
         ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?;
-    let context = AccountSyncContext::new(service);
+    let context = AccountSyncContext::new(service)
+        .with_mailbox_timeout(Some(DEMAND_MAILBOX_TIMEOUT))
+        .with_newest_first(true);
     let access = QresyncAccess {
         config: &config,
         username: &account.username,
@@ -501,6 +522,16 @@ async fn sync_account_with_qresync(
                 continue;
             }
         }
+        if let Some(scheduler) = context.scheduler {
+            if scheduler.is_mailbox_claimed(account.id, mailbox.id) {
+                log::debug!(
+                    "account {}: mailbox {} is already claimed by the demand worker",
+                    account.id.get(),
+                    mailbox.remote_name
+                );
+                continue;
+            }
+        }
         context
             .service
             .mark_mailbox_sync_started(mailbox.id)
@@ -513,6 +544,16 @@ async fn sync_account_with_qresync(
         let claimed_demand = context
             .scheduler
             .and_then(|scheduler| scheduler.claim_mailbox_demand(account.id, mailbox.id));
+        let demand_context;
+        let context = if claimed_demand.is_some() {
+            demand_context = context
+                .clone()
+                .with_mailbox_timeout(Some(DEMAND_MAILBOX_TIMEOUT))
+                .with_newest_first(true);
+            &demand_context
+        } else {
+            context
+        };
         let first_attempt = attempted.insert(mailbox.id);
         let outcome = match sync_mailbox_with_recovery(
             source,
@@ -965,7 +1006,11 @@ async fn sync_mailbox(
     let mut scheduled = 0;
     let batch_size = context.batch_size.max(1);
     let now = crate::database::now_epoch();
-    for chunk in new_uids.chunks(batch_size) {
+    let mut fetch_uids = new_uids.clone();
+    if context.fetch_newest_first() {
+        fetch_uids.reverse();
+    }
+    for chunk in fetch_uids.chunks(batch_size) {
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
             context

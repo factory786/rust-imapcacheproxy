@@ -311,7 +311,7 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055 |
-| §12 architectural decisions | D001–D082 |
+| §12 architectural decisions | D001–D083 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
@@ -323,6 +323,7 @@ plan, and process documents.
 | D080 | Client demand overrides fair rotation, as a mix: a free upstream connection slot (within the account connection limit) runs the demanded mailbox in parallel on its own connection; with no free slot the running pass preempts the current mailbox at the next safe boundary (partial metadata kept, not recorded failed) and runs the newest demanded mailbox next. Demand is newest-first, claimed exactly once by whichever worker takes it, and registering it never blocks the client command. | Fixed rotation made the folder the user just opened wait behind a full 60-second INBOX slice and possibly a whole extra pass. Parallel-only would exceed configured connection limits; preempt-only would discard useful in-progress work whenever a slot was actually free. | G138; `REQUIREMENTS.md` §2.4, §7.5; `DESIGN.md` §8 |
 | D081 | A demand that cannot obtain a parallel connection slot is requeued, not cleared. The demand worker waits briefly so the running pass can observe it, preempt, and claim the mailbox when it starts. The pass clears the claim when the mailbox finishes, fails, or is preempted. | The default account connection limit is one. The demand worker claimed the request, found no slot, and then cleared it, so the running pass never saw the demand and could not preempt. The documented no-slot fallback therefore did not work in the default configuration. | G139; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 | D082 | `SELECT`/`EXAMINE` waits up to ten seconds for a never-synchronized, locally empty mailbox. If synchronization still has not completed, it returns `NO [UNAVAILABLE]` with the last error. A completed empty synchronization returns `0 EXISTS`; `STATUS` never waits. | Discovery examines every mailbox and stores UIDVALIDITY before any message synchronization. A client opening such a mailbox therefore received a valid-looking `0 EXISTS`, and Claws Mail showed an empty folder even though the mailbox had never been synchronized. Deleting the client profile could not change the cached server response. | G140; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
+| D083 | Demanded mailboxes use a ten-minute slice and fetch newest UIDs first. The pass skips a mailbox already claimed by the demand worker. SQLite keeps WAL and raises the busy timeout from five to sixty seconds. | A sixty-second demand slice stopped in the middle of an old backlog, so Claws Mail showed some Sent Items messages but not the latest. Concurrent pass and demand writes also produced `database is locked` and aborted the account pass. | G141; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 
 ### 11.3 GOALS.md
 
@@ -367,6 +368,7 @@ plan, and process documents.
 | G138 client-demand mailbox synchronization | D080 |
 | G139 demand survives a full connection limit | D081 |
 | G140 SELECT distinguishes unsynchronized from empty | D082 |
+| G141 recent messages and write contention on demand | D083 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -394,6 +396,7 @@ plan, and process documents.
 | Milestone 33 client-demand mailbox synchronization | D080 |
 | Milestone 34 demand fallback at the connection limit | D081 |
 | Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
+| Milestone 36 demand freshness and SQLite write contention | D083 |
 
 ### 11.5 Process and overview documents
 

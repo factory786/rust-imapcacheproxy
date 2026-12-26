@@ -1635,6 +1635,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 33 | Client-demand mailbox synchronization | G138 | ✅ Complete | D080 |
 | 34 | Demand fallback when the connection limit is full | G139 | ✅ Complete | D081 |
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
+| 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1688,6 +1689,10 @@ implementation.
   never-synchronized, locally empty mailbox. On timeout it returns
   `NO [UNAVAILABLE]` with the last error instead of `0 EXISTS`. A completed
   empty mailbox and `STATUS` stay non-blocking.
+- **G141:** Demanded mailboxes use a ten-minute slice and fetch newest UIDs
+  first. The pass skips worker-claimed mailboxes, and SQLite's busy timeout is
+  sixty seconds. This keeps recent Sent Items messages visible and prevents
+  `database is locked` from aborting the account pass.
 - **Compatibility:** No schema or protocol change. Demand is in-memory hint
   state lost on restart; the next periodic pass reconciles everything.
 

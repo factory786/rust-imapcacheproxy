@@ -224,7 +224,11 @@ still be reported as empty.
 When the parallel worker cannot obtain a connection slot, the demand must stay
 pending for the running pass rather than being discarded. The running pass
 claims the demanded mailbox when it starts it, and the worker must not run the
-same demand again.
+same demand again. A demanded mailbox gets a longer synchronization slice than
+background rotation and fetches its newest UIDs first, so a large backlog shows
+recent messages before older ones when a slice expires. A mailbox already
+claimed by the demand worker must not be synchronized concurrently by the
+account pass.
 
 **Decision references:** D006, D013, D014, D015, D080.
 

@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NO [UNAVAILABLE]` with the last synchronization error. A mailbox that
   completed an empty synchronization still returns `0 EXISTS` (G140; D082).
 
+### Fixed
+
+- A demanded mailbox now gets ten minutes and fetches newest UIDs first, so
+  recent Sent Items messages appear even when the folder has a large backlog.
+  The account pass skips mailboxes already claimed by the demand worker, and
+  SQLite's busy timeout is sixty seconds instead of five, preventing
+  `database is locked` from aborting the whole account pass (G141; D083).
+
 ### Added
 
 - A client-demanded mailbox is no longer dropped when the parallel worker

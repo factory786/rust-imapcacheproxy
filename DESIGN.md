@@ -641,6 +641,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   command returns `NO [UNAVAILABLE]` with the stored last error. A mailbox that
   has completed an empty synchronization is returned normally as empty. `STATUS`
   remains non-blocking.
+- Demanded mailboxes use a ten-minute slice and fetch UIDs newest first. The
+  background pass keeps its 60-second slice. The pass skips a mailbox already
+  claimed by the demand worker, so two writers do not synchronize the same
+  mailbox concurrently.
+- SQLite uses WAL and a 60-second busy timeout. The previous five-second timeout
+  surfaced `database is locked` during concurrent demand and pass writes and
+  aborted the whole account pass.
 - Return the account pass as successful when only individual mailboxes failed.
   `AccountSyncReport.failed_mailboxes` carries their names and errors. This
   keeps upstream authentication success visible even when one folder fails,
