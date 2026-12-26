@@ -4899,8 +4899,8 @@ G131 then added reconnect-and-continue for that network failure.
 - Validation: `cargo fmt --check`, `cargo check`, `cargo clippy
   --all-targets --all-features -- -D warnings`, and `cargo test` passed.
 
-**Branch:** pending.
-**Commit:** pending.
+**Branch:** `feature/G141-demand-freshness-locks`.
+**Commit:** b6afadf.
 
 # 16. Completion criteria
 
