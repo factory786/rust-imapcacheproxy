@@ -103,6 +103,10 @@ struct Session {
     backend: Arc<LocalBackend>,
     auth: Arc<dyn LocalAuthenticator>,
     attention: Option<Arc<AuthAttention>>,
+    /// Client-demand sink: `SELECT`/`EXAMINE`/`STATUS` register demand here
+    /// so synchronization prioritizes the requested mailbox. Hint only —
+    /// registering never blocks the client command.
+    sync_demand: Option<Arc<crate::upstream::scheduler::SyncScheduler>>,
     fetch_limiter: Arc<Semaphore>,
     max_fetch_bytes: u64,
     user: Option<AuthenticatedUser>,
@@ -119,6 +123,7 @@ pub async fn handle_connection(
     fetch_limiter: Arc<Semaphore>,
     max_fetch_bytes: u64,
     attention: Option<Arc<AuthAttention>>,
+    sync_demand: Option<Arc<crate::upstream::scheduler::SyncScheduler>>,
 ) -> Result<()> {
     let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
@@ -134,6 +139,7 @@ pub async fn handle_connection(
         backend,
         auth,
         attention,
+        sync_demand,
         fetch_limiter,
         max_fetch_bytes,
         user: None,
@@ -165,6 +171,17 @@ pub async fn handle_connection(
 }
 
 impl Session {
+    /// Tell synchronization the client just asked for this mailbox. Never
+    /// blocks and never fails the command: demand is a scheduling hint.
+    fn request_sync_demand(&self, scoped: &ScopedMailbox) {
+        if scoped.mailbox.local_only {
+            return;
+        }
+        if let Some(scheduler) = &self.sync_demand {
+            scheduler.request_mailbox(scoped.mailbox.account, scoped.mailbox.id);
+        }
+    }
+
     async fn dispatch(
         &mut self,
         line: &str,
@@ -597,6 +614,7 @@ impl Session {
             return Ok(());
         };
         let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        self.request_sync_demand(&scoped);
         let cached_only = self.backend.is_cached_only(scoped.mailbox.account).await?;
         let snapshot = self.backend.snapshot(scoped).await?;
         write_line(writer, &format!("* FLAGS {SELECT_FLAGS}")).await?;
@@ -820,6 +838,7 @@ impl Session {
             return Ok(());
         };
         let scoped = self.backend.resolve_mailbox(self.accounts(), name).await?;
+        self.request_sync_demand(&scoped);
         let snapshot = self.backend.snapshot(scoped).await?;
         let mut values = Vec::new();
         for item in command.args.iter().skip(1) {

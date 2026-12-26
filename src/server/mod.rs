@@ -155,6 +155,19 @@ pub async fn bind_with_attention(
     auth: Arc<dyn LocalAuthenticator>,
     attention: Option<Arc<AuthAttention>>,
 ) -> Result<ServerHandle> {
+    bind_with_sync_demand(config, backend, auth, attention, None).await
+}
+
+/// Bind the local IMAP listener, additionally forwarding client mailbox
+/// demand (`SELECT`/`EXAMINE`/`STATUS`) to `sync_demand` so synchronization
+/// can prioritize the mailbox the client just asked for.
+pub async fn bind_with_sync_demand(
+    config: ServerConfig,
+    backend: Arc<LocalBackend>,
+    auth: Arc<dyn LocalAuthenticator>,
+    attention: Option<Arc<AuthAttention>>,
+    sync_demand: Option<Arc<crate::upstream::scheduler::SyncScheduler>>,
+) -> Result<ServerHandle> {
     config.validate()?;
     let listener = TcpListener::bind(config.local_addr)
         .await
@@ -185,6 +198,7 @@ pub async fn bind_with_attention(
                         let backend = Arc::clone(&backend);
                         let auth = Arc::clone(&auth);
                         let attention = attention.clone();
+                        let sync_demand = sync_demand.clone();
                         let fetch_limiter = Arc::clone(&fetch_limiter);
                         let tls = tls.clone();
                         clients.spawn(async move {
@@ -209,6 +223,7 @@ pub async fn bind_with_attention(
                                 fetch_limiter,
                                 max_fetch_bytes,
                                 attention,
+                                sync_demand,
                             )
                             .await
                             {
@@ -569,6 +584,83 @@ mod tests {
             Arc::clone(&env.store),
         ));
         bind(config, backend, Arc::new(auth)).await
+    }
+
+    #[tokio::test]
+    async fn select_and_status_register_sync_demand() {
+        // G138: a client's SELECT/STATUS must hand its mailbox to the sync
+        // scheduler as demand (newest first), without needing a pass.
+        let env = setup().await;
+        let account = env.account_id;
+        let mailboxes = env.database.list_mailboxes(account).await.unwrap();
+        let archive = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.remote_name == "Archive")
+            .unwrap();
+        let (inbox_id, archive_id) = (
+            mailboxes
+                .iter()
+                .find(|mailbox| mailbox.remote_name == "INBOX")
+                .unwrap()
+                .id,
+            archive.id,
+        );
+        let scheduler = Arc::new(crate::upstream::SyncScheduler::new(
+            crate::upstream::SchedulerConfig::default(),
+        ));
+        scheduler.register_account(account, 0);
+        let mut auth = StaticAuthenticator::new();
+        auth.add_user("alice", "secret", vec![account]).unwrap();
+        let backend = Arc::new(LocalBackend::new(
+            Arc::clone(&env.database),
+            Arc::clone(&env.store),
+        ));
+        let server = bind_with_sync_demand(
+            ServerConfig {
+                local_addr: "127.0.0.1:0".parse().unwrap(),
+                ..ServerConfig::default()
+            },
+            backend,
+            Arc::new(auth),
+            None,
+            Some(Arc::clone(&scheduler)),
+        )
+        .await
+        .unwrap();
+        let mut client = TestClient::connect(server.local_addr).await;
+        assert!(client.line().await.starts_with("* OK"));
+        let login = client.command("A1", "A1 LOGIN \"alice\" \"secret\"").await;
+        assert!(login.contains("A1 OK"));
+
+        let status = client
+            .command("A2", "A2 STATUS \"work/Archive\" (MESSAGES)")
+            .await;
+        assert!(status.contains("A2 OK"), "{status}");
+        assert!(scheduler.has_demand(account), "STATUS must register demand");
+        assert_eq!(
+            scheduler.demanded_mailboxes(account, &[inbox_id, archive_id]),
+            vec![archive_id],
+            "only the requested mailbox is demanded"
+        );
+        // A newer SELECT of another mailbox jumps ahead (newest first).
+        let select = client.command("A3", "A3 SELECT \"work/INBOX\"").await;
+        assert!(select.contains("A3 OK"), "{select}");
+        assert_eq!(
+            scheduler.demanded_mailboxes(account, &[inbox_id, archive_id]),
+            vec![inbox_id, archive_id]
+        );
+        assert_eq!(
+            scheduler.claim_demand(account).map(|(id, _)| id),
+            Some(inbox_id)
+        );
+        assert_eq!(
+            scheduler.claim_demand(account).map(|(id, _)| id),
+            Some(archive_id)
+        );
+        assert_eq!(scheduler.claim_demand(account), None);
+
+        let _ = client.command("A4", "A4 LOGOUT").await;
+        server.shutdown().await.unwrap();
     }
 
     #[tokio::test]

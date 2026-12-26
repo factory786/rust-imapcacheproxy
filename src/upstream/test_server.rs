@@ -68,6 +68,10 @@ pub struct TestServerOptions {
     pub header: Vec<u8>,
     pub body: Vec<u8>,
     pub vanished: Vec<u32>,
+    /// Delay answering FETCH metadata for these mailboxes (milliseconds).
+    /// A client-demand preemption test uses it to keep one mailbox in flight
+    /// while demand for another mailbox arrives. Other commands stay instant.
+    pub fetch_delay_mailboxes: Vec<(String, u64)>,
 }
 
 impl Default for TestServerOptions {
@@ -101,6 +105,7 @@ impl Default for TestServerOptions {
             header,
             body,
             vanished: Vec::new(),
+            fetch_delay_mailboxes: Vec::new(),
         }
     }
 }
@@ -413,6 +418,13 @@ where
             }
             if options.unsolicited_fetch {
                 write_line(stream, "* 1 FETCH (FLAGS (\\Seen))").await?;
+            }
+            if let Some((_, delay_ms)) = options.fetch_delay_mailboxes.iter().find(|(name, _)| {
+                selected_mailbox_name
+                    .as_ref()
+                    .is_some_and(|selected| selected == name)
+            }) {
+                tokio::time::sleep(std::time::Duration::from_millis(*delay_ms)).await;
             }
             write_fetch(stream, tag, command, options, body_fetches).await?;
         } else if upper.starts_with("LOGOUT") {
