@@ -4724,7 +4724,7 @@ G131 then added reconnect-and-continue for that network failure.
 - Validation: 356 library tests, 27 IMAP integration tests, `cargo fmt`,
   `cargo check`, and `cargo clippy -D warnings` passed.
 
-**Commit:** pending.
+**Commit:** `881e5b8`.
 
 # 16. Completion criteria
 
