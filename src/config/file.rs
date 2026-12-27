@@ -35,6 +35,7 @@ struct ConfigFile {
     #[serde(default)]
     log_level: Option<String>,
     user: Option<String>,
+    data: Option<PathBuf>,
     #[serde(alias = "database-path")]
     database_path: Option<PathBuf>,
     #[serde(alias = "storage-path")]
@@ -55,6 +56,16 @@ struct ConfigFile {
     rpc_max_frame_bytes: Option<u64>,
     #[serde(default)]
     accounts: Vec<AccountEntry>,
+}
+
+fn expand_home(path: PathBuf) -> Result<PathBuf> {
+    if let Ok(relative) = path.strip_prefix("~") {
+        let home = std::env::home_dir().ok_or_else(|| {
+            Error::Config("cannot expand ~/ without a home directory".to_string())
+        })?;
+        return Ok(home.join(relative));
+    }
+    Ok(path)
 }
 
 /// Load the complete application configuration from a TOML file.
@@ -89,7 +100,15 @@ pub(crate) fn load_config_file_with_paths(
         ))
     })?;
     let defaults = Config::default();
-    let (database_path, storage_path) = resolve_paths(file.database_path, file.storage_path)?;
+    let database_path = file
+        .database_path
+        .or_else(|| file.data.as_ref().map(|dir| dir.join("imapcacheproxy.db")));
+    let storage_path = file
+        .storage_path
+        .or_else(|| file.data.as_ref().map(|dir| dir.join("messages")));
+    let (database_path, storage_path) = resolve_paths(database_path, storage_path)?;
+    let database_path = expand_home(database_path)?;
+    let storage_path = expand_home(storage_path)?;
     let accounts = file
         .accounts
         .into_iter()
@@ -100,8 +119,8 @@ pub(crate) fn load_config_file_with_paths(
         allow_external_listener: file
             .allow_external_listener
             .unwrap_or(defaults.allow_external_listener),
-        local_tls_cert: file.local_tls_cert,
-        local_tls_key: file.local_tls_key,
+        local_tls_cert: file.local_tls_cert.map(expand_home).transpose()?,
+        local_tls_key: file.local_tls_key.map(expand_home).transpose()?,
         accounts,
         local_user: file.user,
         database_path,
@@ -141,8 +160,8 @@ pub(crate) fn load_config_file_with_paths(
         sync_max_literal_bytes: file
             .sync_max_literal_bytes
             .unwrap_or(defaults.sync_max_literal_bytes),
-        control_socket: file.control_socket,
-        rpc_socket: file.rpc_socket,
+        control_socket: file.control_socket.map(expand_home).transpose()?,
+        rpc_socket: file.rpc_socket.map(expand_home).transpose()?,
         rpc_token: None,
         rpc_max_frame_bytes: file
             .rpc_max_frame_bytes

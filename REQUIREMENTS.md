@@ -406,6 +406,9 @@ for paths not specified individually on the CLI, ahead of TOML. `--config-file` 
 paths, use the `./data/imapcacheproxy.db` and `./data/messages` pair when the
 legacy database exists, otherwise the equivalent pair under
 `~/.cache/imapcacheproxy/`. Without a home directory, retain the `./data` defaults.
+TOML path values may begin with `~/` to refer to the user’s home directory.
+The TOML `data` directory supplies both paths unless a more specific TOML
+path or CLI option overrides them.
 An invalid or unreadable configuration file must not silently select a different
 cache. TOML may set the local IMAP `user`; passwords are not read from TOML.
 
