@@ -1636,6 +1636,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 34 | Demand fallback when the connection limit is full | G139 | ✅ Complete | D081 |
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
+| 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1897,6 +1898,11 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+Interactive amendment: append Milestone 37 for G142 (D084). Exit condition:
+server and operator commands use the same CLI/TOML/path precedence, preserve
+the legacy database/store pair, and keep passwords out of TOML. G121 and G128
+are unchanged.
 
 Every milestone in Milestone Mode and Bulk Milestone Stack Mode MUST have an
 entry here before its first implementation branch is created. Material decisions

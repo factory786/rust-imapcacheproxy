@@ -416,18 +416,11 @@ fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_
     })
 }
 
-async fn print_health(
-    database_path: PathBuf,
-    storage_path: PathBuf,
-    global_retention_days: Option<u64>,
-) -> Result<()> {
-    if let Some(parent) = database_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create database directory {}", parent.display())
-            })?;
-        }
-    }
+async fn print_health(config: Config) -> Result<()> {
+    init_logging(&config.log_level);
+    let database_path = config.database_path;
+    let storage_path = config.storage_path;
+    prepare_database_directory(&database_path)?;
     let database = Database::connect(
         &DatabaseConfig::sqlite(&database_path).context("invalid database configuration")?,
     )
@@ -469,9 +462,7 @@ async fn print_health(
     let policies = PolicyRegistry::from_account_configs(
         &policy_configs,
         &account_ids,
-        global_retention_days
-            .filter(|days| *days > 0)
-            .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
+        config.retention.content_retention,
     )
     .context("invalid mailbox policy configuration")?;
     let mut outbox_counts = std::collections::BTreeMap::<String, usize>::new();
@@ -646,7 +637,16 @@ async fn open_readonly_database(path: &PathBuf) -> Result<Database> {
     Ok(database)
 }
 
+fn prepare_database_directory(path: &std::path::Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create database directory {}", parent.display()))?;
+    }
+    Ok(())
+}
+
 async fn open_writable_database(path: &PathBuf) -> Result<Database> {
+    prepare_database_directory(path)?;
     let database =
         Database::connect(&DatabaseConfig::sqlite(path).context("invalid database configuration")?)
             .await
@@ -762,7 +762,8 @@ async fn server_status(args: &imapcacheproxy::cli::ServerStatusArgs) -> Result<(
 }
 
 async fn account_list(args: &imapcacheproxy::cli::AccountListArgs) -> Result<()> {
-    let database = open_readonly_database(&args.config.database_path).await?;
+    let config = args.config.load()?;
+    let database = open_readonly_database(&config.database_path).await?;
     let accounts = database.list_account_models().await?;
     if args.output.json {
         let values = accounts
@@ -1723,13 +1724,7 @@ async fn main() -> Result<()> {
     match cli.command {
         None => {
             if cli.health {
-                init_logging(&cli.legacy.config.log_level);
-                return print_health(
-                    cli.legacy.config.database_path.clone(),
-                    cli.legacy.config.storage_path.clone(),
-                    cli.legacy.config.content_retention_days,
-                )
-                .await;
+                return print_health(cli.legacy.config.load()?).await;
             }
             let config = cli.legacy.load()?;
             run_server(config, RunMode::Full).await
@@ -1737,15 +1732,7 @@ async fn main() -> Result<()> {
         Some(Command::Server { command }) => match command {
             ServerCommand::Run(args) => run_server(args.load()?, RunMode::Full).await,
             ServerCommand::Status(args) => server_status(&args).await,
-            ServerCommand::Health(args) => {
-                init_logging(&args.config.log_level);
-                print_health(
-                    args.config.database_path.clone(),
-                    args.config.storage_path.clone(),
-                    args.config.content_retention_days,
-                )
-                .await
-            }
+            ServerCommand::Health(args) => print_health(args.config.load()?).await,
             ServerCommand::CheckConfig(args) => check_config(&args),
             ServerCommand::NotifyTest(_) => server_notify_test(),
         },
@@ -2150,13 +2137,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         anyhow::bail!("internal rpc requires --rpc-socket");
     }
 
-    if let Some(parent) = config.database_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create database directory {}", parent.display())
-            })?;
-        }
-    }
+    prepare_database_directory(&config.database_path)?;
 
     let database_config =
         DatabaseConfig::sqlite(&config.database_path).context("invalid database configuration")?;
@@ -2490,6 +2471,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .or_else(|_| std::env::var("IMAPCACHEPROXY_LOCAL_USERNAME"))
         .ok()
         .filter(|user| !user.trim().is_empty())
+        .or_else(|| config.local_user.clone())
         .unwrap_or_else(|| "local".to_string());
     let allowed_ids = account_configs
         .iter()

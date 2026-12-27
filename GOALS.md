@@ -4902,6 +4902,36 @@ G131 then added reconnect-and-continue for that network failure.
 **Branch:** `feature/G141-demand-freshness-locks`.
 **Commit:** b6afadf.
 
+## G142 — Share per-user configuration across commands ✅ Achieved
+
+**Decision links:** D084. **Milestone:** 37.
+
+**Acceptance criteria:**
+- Automatically load `~/.config/imapcacheproxy/config.toml` unless
+  `--config-file` selects another file.
+- Explicit CLI paths override TOML; absent paths use the legacy pair if the
+  working directory contains the legacy database, otherwise the home cache pair.
+- Server, account, health, sync, and GUI commands use consistent configuration.
+- TOML sets the local IMAP `user`, not passwords. Environment login overrides
+  remain supported.
+- Tests cover precedence, both fallback locations, and shared command behavior.
+
+**Follow-up:** `--data DIR` sets both paths unless individually overridden.
+
+**Implementation:** `src/cli.rs` resolves the per-user or explicit TOML file,
+CLI overrides, and legacy/home path pair. `src/config/file.rs` parses the local
+username and path aliases. Account listing, health, and GUI subprocesses use the
+shared settings; the server retains environment-based local passwords.
+
+**Tests:** `tests/control_plane.rs` covers shared settings, CLI overrides,
+local username at startup, both fallback locations, and invalid TOML handling
+without printing file contents. `cargo fmt --check`, `cargo check --offline`,
+strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
+`cargo test --offline` passed (412 passed; one opt-in real-client test ignored).
+
+**Branch:** `feature/G142-user-config`.
+**Implementation commit:** `762203e`.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

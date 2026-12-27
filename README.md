@@ -180,8 +180,9 @@ cargo test
 
 The binary validates configuration, opens the SQLite metadata database, applies
 migrations, prepares message storage, and starts the local IMAP listener. There
-is one local IMAP account, selected with `IMAPCACHEPROXY_LOCAL_USER` and
-authenticated with `IMAPCACHEPROXY_LOCAL_PASSWORD`.
+is one local IMAP account. Set its name with `user` in TOML or override it with
+`IMAPCACHEPROXY_LOCAL_USER`. Supply its password with
+`IMAPCACHEPROXY_LOCAL_PASSWORD`.
 
 Upstream credentials are not stored in the database. Add an account, start the
 server, and supply its upstream password while the server runs:
@@ -347,7 +348,7 @@ accepts an existing refresh token or client certificate. Purge requires explicit
 confirmation.
 
 The listener binds to `127.0.0.1:1143` by default. Connect a client to that
-address with `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`.
+address with the configured local username and password.
 The account database is authoritative; a server with zero accounts starts and
 exposes its control socket.
 
@@ -459,6 +460,39 @@ cargo run -- account export --file accounts.toml
 cargo run -- account import --file accounts.toml --yes
 ```
 
+### Per-user configuration
+
+Create `~/.config/imapcacheproxy/config.toml` to share settings between
+`server run`, `account list`, `sync status`, and other commands:
+
+```toml
+user = "alice"
+database_path = "/home/alice/.cache/imapcacheproxy/imapcacheproxy.db"
+storage_path = "/home/alice/.cache/imapcacheproxy/messages"
+```
+
+`database-path` and `storage-path` are also accepted in TOML. Use absolute
+paths if you run commands from different directories. Relative paths are
+resolved from the working directory. Do not put passwords in TOML. Supply the
+local IMAP password through `IMAPCACHEPROXY_LOCAL_PASSWORD` as before; an
+explicit `IMAPCACHEPROXY_LOCAL_USER` overrides `user`.
+
+To keep both paths together, use `data = "~/.cache/imapcacheproxy/"` in TOML
+instead. A leading `~/` expands to your home directory in TOML path values.
+
+Paths are resolved in this order:
+
+1. Explicit `--database-path` and `--storage-path` options.
+2. `--data DIR` supplies `DIR/imapcacheproxy.db` and `DIR/messages` for paths
+   not set by an individual CLI flag.
+3. Values in `--config-file`, or in the per-user file if no file was specified.
+   Individual TOML paths override the TOML `data` directory.
+4. The `./data/` database and message store if `./data/imapcacheproxy.db` exists.
+5. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
+   `~/.cache/imapcacheproxy/messages`. Without a home directory, use `./data/`.
+
+Use `imapcacheproxy config show` to check which paths a command will use.
+
 ### Configuration options
 
 | Option | Default | Description |
@@ -471,10 +505,10 @@ cargo run -- account import --file accounts.toml --yes
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
-| `--config-file` | none | TOML file defining global application settings |
+| `--config-file` | `~/.config/imapcacheproxy/config.toml` if present | TOML file defining global application settings |
 | `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
-| `--database-path` | `data/imapcacheproxy.db` | Path to the metadata database |
-| `--storage-path` | `data/messages` | Directory for stored message content |
+| `--database-path` | See path precedence above | Path to the metadata database |
+| `--storage-path` | See path precedence above | Directory for stored message content |
 | `--content-retention-days` | disabled | Evict complete content older than this many days |
 | `--storage-limit-bytes` | unlimited | Evict oldest content above this storage limit |
 | `--sync-listen` | disabled | Dedicated internal synchronization listener address; must be loopback |

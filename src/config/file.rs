@@ -34,9 +34,11 @@ struct ConfigFile {
     cached_only_serving: Option<bool>,
     #[serde(default)]
     log_level: Option<String>,
-    #[serde(default)]
+    user: Option<String>,
+    data: Option<PathBuf>,
+    #[serde(alias = "database-path")]
     database_path: Option<PathBuf>,
-    #[serde(default)]
+    #[serde(alias = "storage-path")]
     storage_path: Option<PathBuf>,
     #[serde(default)]
     content_retention_days: Option<u64>,
@@ -56,8 +58,31 @@ struct ConfigFile {
     accounts: Vec<AccountEntry>,
 }
 
+fn expand_home(path: PathBuf) -> Result<PathBuf> {
+    if let Ok(relative) = path.strip_prefix("~") {
+        let home = std::env::home_dir().ok_or_else(|| {
+            Error::Config("cannot expand ~/ without a home directory".to_string())
+        })?;
+        return Ok(home.join(relative));
+    }
+    Ok(path)
+}
+
 /// Load the complete application configuration from a TOML file.
 pub fn load_config_file(path: &Path) -> Result<Config> {
+    load_config_file_with_paths(path, |database, storage| {
+        let defaults = Config::default();
+        Ok((
+            database.unwrap_or(defaults.database_path),
+            storage.unwrap_or(defaults.storage_path),
+        ))
+    })
+}
+
+pub(crate) fn load_config_file_with_paths(
+    path: &Path,
+    resolve_paths: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<(PathBuf, PathBuf)>,
+) -> Result<Config> {
     let contents = std::fs::read_to_string(path).map_err(|error| {
         Error::Config(format!(
             "read configuration file {}: {error}",
@@ -65,12 +90,25 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         ))
     })?;
     let file: ConfigFile = toml::from_str(&contents).map_err(|error| {
+        let location = error
+            .span()
+            .map(|span| format!(" near byte {}", span.start))
+            .unwrap_or_default();
         Error::Config(format!(
-            "parse configuration file {}: {error}",
+            "invalid TOML in configuration file {}{location}",
             path.display()
         ))
     })?;
     let defaults = Config::default();
+    let database_path = file
+        .database_path
+        .or_else(|| file.data.as_ref().map(|dir| dir.join("imapcacheproxy.db")));
+    let storage_path = file
+        .storage_path
+        .or_else(|| file.data.as_ref().map(|dir| dir.join("messages")));
+    let (database_path, storage_path) = resolve_paths(database_path, storage_path)?;
+    let database_path = expand_home(database_path)?;
+    let storage_path = expand_home(storage_path)?;
     let accounts = file
         .accounts
         .into_iter()
@@ -81,11 +119,12 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         allow_external_listener: file
             .allow_external_listener
             .unwrap_or(defaults.allow_external_listener),
-        local_tls_cert: file.local_tls_cert,
-        local_tls_key: file.local_tls_key,
+        local_tls_cert: file.local_tls_cert.map(expand_home).transpose()?,
+        local_tls_key: file.local_tls_key.map(expand_home).transpose()?,
         accounts,
-        database_path: file.database_path.unwrap_or(defaults.database_path),
-        storage_path: file.storage_path.unwrap_or(defaults.storage_path),
+        local_user: file.user,
+        database_path,
+        storage_path,
         retention: RetentionConfig {
             content_retention: file
                 .content_retention_days
@@ -121,8 +160,8 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         sync_max_literal_bytes: file
             .sync_max_literal_bytes
             .unwrap_or(defaults.sync_max_literal_bytes),
-        control_socket: file.control_socket,
-        rpc_socket: file.rpc_socket,
+        control_socket: file.control_socket.map(expand_home).transpose()?,
+        rpc_socket: file.rpc_socket.map(expand_home).transpose()?,
         rpc_token: None,
         rpc_max_frame_bytes: file
             .rpc_max_frame_bytes

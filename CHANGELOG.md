@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Commands share `~/.config/imapcacheproxy/config.toml`. Explicit CLI paths
+  override TOML; unset paths use the existing `./data` cache or the home cache.
+  TOML can set the local IMAP username; the password stays in the environment
+  (G142; D084).
 - A client-demanded mailbox is no longer dropped when the parallel worker
   cannot obtain a connection slot. The demand is requeued, the running account
   pass preempts and claims it, and the claim is cleared exactly once. This

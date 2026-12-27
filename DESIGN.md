@@ -1933,6 +1933,22 @@ It must not duplicate mailbox, policy, Outbox, or storage logic.
 
 **Decision references:** D019, D055.
 
+### Shared CLI configuration resolution
+
+`src/cli.rs` resolves application configuration for server and operator
+commands. It reads the selected TOML file, applies explicit CLI overrides,
+resolves missing paths, and validates the resulting configuration. The TOML
+loader expands home-relative paths and derives missing TOML paths from `data`.
+The legacy
+pair is selected by the metadata database, not by the presence of a standalone
+message directory. GUI subprocesses use the same resolution and receive the
+same explicit overrides. `user` configures the local listener username;
+existing local login environment variables take precedence, and the password
+still comes from `IMAPCACHEPROXY_LOCAL_PASSWORD`. Upstream credential handling
+is unchanged.
+
+**Decision reference:** D084.
+
 ## 11.2 Multiple Accounts
 
 Multiple upstream IMAP accounts are a required capability.
