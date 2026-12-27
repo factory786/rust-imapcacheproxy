@@ -4916,6 +4916,8 @@ G131 then added reconnect-and-continue for that network failure.
   remain supported.
 - Tests cover precedence, both fallback locations, and shared command behavior.
 
+**Follow-up:** `--data DIR` sets both paths unless individually overridden.
+
 **Implementation:** `src/cli.rs` resolves the per-user or explicit TOML file,
 CLI overrides, and legacy/home path pair. `src/config/file.rs` parses the local
 username and path aliases. Account listing, health, and GUI subprocesses use the

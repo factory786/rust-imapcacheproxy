@@ -106,6 +106,7 @@ impl Operator {
             base_args.push(path.display().to_string());
         }
         for (flag, path) in [
+            ("--data", &args.config.data),
             ("--database-path", &args.config.database_path),
             ("--storage-path", &args.config.storage_path),
             ("--control-socket", &args.config.control_socket),

@@ -34,6 +34,9 @@ pub struct ConfigArgs {
     #[arg(long)]
     pub config_file: Option<PathBuf>,
 
+    /// Directory containing imapcacheproxy.db and messages; individual path flags override it.
+    #[arg(long, value_name = "DIR")]
+    pub data: Option<PathBuf>,
     /// Path to the metadata database.
     #[arg(long)]
     pub database_path: Option<PathBuf>,
@@ -66,6 +69,9 @@ pub struct PolicyDatabaseArgs {
     /// TOML file defining server settings.
     #[arg(long)]
     pub config_file: Option<PathBuf>,
+    /// Directory containing imapcacheproxy.db and messages; individual path flags override it.
+    #[arg(long, value_name = "DIR")]
+    pub data: Option<PathBuf>,
     /// Path to the metadata database.
     #[arg(long)]
     pub database_path: Option<PathBuf>,
@@ -84,6 +90,7 @@ impl PolicyDatabaseArgs {
     pub fn load(&self) -> Result<Config> {
         ConfigArgs {
             config_file: self.config_file.clone(),
+            data: self.data.clone(),
             database_path: self.database_path.clone(),
             storage_path: self.storage_path.clone(),
             control_socket: self.control_socket.clone(),
@@ -802,8 +809,14 @@ impl ConfigArgs {
         };
         let resolve_paths = |database, storage| {
             resolve_data_paths(
-                self.database_path.clone().or(database),
-                self.storage_path.clone().or(storage),
+                self.database_path
+                    .clone()
+                    .or_else(|| self.data.as_ref().map(|dir| dir.join("imapcacheproxy.db")))
+                    .or(database),
+                self.storage_path
+                    .clone()
+                    .or_else(|| self.data.as_ref().map(|dir| dir.join("messages")))
+                    .or(storage),
                 home.as_deref(),
             )
         };

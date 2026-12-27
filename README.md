@@ -480,9 +480,11 @@ explicit `IMAPCACHEPROXY_LOCAL_USER` overrides `user`.
 Paths are resolved in this order:
 
 1. Explicit `--database-path` and `--storage-path` options.
-2. Values in `--config-file`, or in the per-user file if no file was specified.
-3. The `./data/` database and message store if `./data/imapcacheproxy.db` exists.
-4. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
+2. `--data DIR` supplies `DIR/imapcacheproxy.db` and `DIR/messages` for paths
+   not set by an individual CLI flag.
+3. Values in `--config-file`, or in the per-user file if no file was specified.
+4. The `./data/` database and message store if `./data/imapcacheproxy.db` exists.
+5. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
    `~/.cache/imapcacheproxy/messages`. Without a home directory, use `./data/`.
 
 Use `imapcacheproxy config show` to check which paths a command will use.

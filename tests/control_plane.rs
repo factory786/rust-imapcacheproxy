@@ -493,6 +493,23 @@ fn commands_share_user_configuration_and_explicit_path_overrides() {
     let config: serde_json::Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(config["database_path"], "data/imapcacheproxy.db");
     assert_eq!(config["storage_path"], "custom/messages");
+    for (extra, database, storage) in [
+        (None, "chosen/imapcacheproxy.db", "chosen/messages"),
+        (Some("--database-path"), "override", "chosen/messages"),
+        (
+            Some("--storage-path"),
+            "chosen/imapcacheproxy.db",
+            "override",
+        ),
+    ] {
+        let mut args = vec!["config", "show", "--data", "chosen"];
+        if let Some(flag) = extra {
+            args.extend([flag, "override"]);
+        }
+        let config: serde_json::Value = serde_json::from_str(&run(&args)).unwrap();
+        assert_eq!(config["database_path"], database);
+        assert_eq!(config["storage_path"], storage);
+    }
 
     std::fs::write(
         dir.0.join("other.toml"),

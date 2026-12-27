@@ -400,7 +400,8 @@ The following values are initial proposed defaults. They should be adjustable wi
 
 Commands that use application settings must resolve database and message-store
 paths consistently: explicit `--database-path` and `--storage-path` override
-TOML values. `--config-file` selects a file explicitly; otherwise use
+TOML values. `--data DIR` supplies `DIR/imapcacheproxy.db` and `DIR/messages`
+for paths not specified individually on the CLI, ahead of TOML. `--config-file` selects a file explicitly; otherwise use
 `~/.config/imapcacheproxy/config.toml` when present. If the file does not specify
 paths, use the `./data/imapcacheproxy.db` and `./data/messages` pair when the
 legacy database exists, otherwise the equivalent pair under
