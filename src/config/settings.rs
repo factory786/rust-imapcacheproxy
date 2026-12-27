@@ -486,6 +486,7 @@ pub struct Config {
     /// PEM private key for the local IMAP listener.
     pub local_tls_key: Option<PathBuf>,
     pub accounts: Vec<AccountConfig>,
+    pub local_user: Option<String>,
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
     pub retention: RetentionConfig,
@@ -533,6 +534,7 @@ impl Default for Config {
             local_tls_cert: None,
             local_tls_key: None,
             accounts: Vec::new(),
+            local_user: None,
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
             retention: RetentionConfig::default(),
@@ -653,6 +655,13 @@ impl Config {
             }
         }
 
+        if self
+            .local_user
+            .as_ref()
+            .is_some_and(|user| user.trim().is_empty())
+        {
+            return Err(Error::Config("local user must not be empty".to_string()));
+        }
         if self.database_path.as_os_str().is_empty() {
             return Err(Error::Config("database path must not be empty".to_string()));
         }

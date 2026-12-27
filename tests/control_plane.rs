@@ -457,3 +457,161 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     child.kill().unwrap();
     let _ = child.wait();
 }
+
+#[test]
+fn commands_share_user_configuration_and_explicit_path_overrides() {
+    let dir = TestDir::new("user-config");
+    let config_dir = dir.0.join(".config/imapcacheproxy");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        "database-path = 'custom/metadata.db'\nstorage-path = 'custom/messages'\nuser = 'alice'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(binary())
+            .current_dir(&dir.0)
+            .env("HOME", &dir.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run(&["server", "health"]);
+    assert!(dir.0.join("custom/metadata.db").is_file());
+    assert!(dir.0.join("custom/messages").is_dir());
+    assert_eq!(run(&["account", "list", "--json"]).trim(), "[]");
+    assert_eq!(run(&["sync", "status", "--json"]).trim(), "[]");
+
+    let shown = run(&[
+        "config",
+        "show",
+        "--database-path",
+        "data/imapcacheproxy.db",
+    ]);
+    let config: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(config["database_path"], "data/imapcacheproxy.db");
+    assert_eq!(config["storage_path"], "custom/messages");
+    for (extra, database, storage) in [
+        (None, "chosen/imapcacheproxy.db", "chosen/messages"),
+        (Some("--database-path"), "override", "chosen/messages"),
+        (
+            Some("--storage-path"),
+            "chosen/imapcacheproxy.db",
+            "override",
+        ),
+    ] {
+        let mut args = vec!["config", "show", "--data", "chosen"];
+        if let Some(flag) = extra {
+            args.extend([flag, "override"]);
+        }
+        let config: serde_json::Value = serde_json::from_str(&run(&args)).unwrap();
+        assert_eq!(config["database_path"], database);
+        assert_eq!(config["storage_path"], storage);
+    }
+
+    std::fs::write(
+        dir.0.join("other.toml"),
+        "database_path = 'other.db'\nstorage_path = 'other/messages'\n",
+    )
+    .unwrap();
+    let shown = run(&[
+        "config",
+        "show",
+        "--config-file",
+        "other.toml",
+        "--storage-path",
+        "override/messages",
+    ]);
+    let config: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(config["database_path"], "other.db");
+    assert_eq!(config["storage_path"], "override/messages");
+
+    let socket = dir.0.join("control.sock");
+    let mut child = Command::new(binary())
+        .current_dir(&dir.0)
+        .env("HOME", &dir.0)
+        .env_remove("IMAPCACHEPROXY_LOCAL_USER")
+        .env_remove("IMAPCACHEPROXY_LOCAL_USERNAME")
+        .env("IMAPCACHEPROXY_LOCAL_PASSWORD", "secret")
+        .args([
+            "server",
+            "run",
+            "--local-addr",
+            "127.0.0.1:0",
+            "--control-socket",
+        ])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket, &mut child);
+    let status = Command::new(binary())
+        .current_dir(&dir.0)
+        .env("HOME", &dir.0)
+        .args(["server", "status", "--json", "--control-socket"])
+        .arg(&socket)
+        .output()
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["local_user"], "alice");
+}
+
+#[test]
+fn existing_legacy_database_selects_both_default_paths() {
+    let dir = TestDir::new("legacy-config");
+    let run = || {
+        let output = Command::new(binary())
+            .current_dir(&dir.0)
+            .env("HOME", &dir.0)
+            .args(["config", "show"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    std::fs::create_dir_all(dir.0.join("data/messages")).unwrap();
+    let config = run();
+    assert_eq!(
+        config["database_path"],
+        dir.0
+            .join(".cache/imapcacheproxy/imapcacheproxy.db")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(
+        config["storage_path"],
+        dir.0
+            .join(".cache/imapcacheproxy/messages")
+            .to_str()
+            .unwrap()
+    );
+    std::fs::File::create(dir.0.join("data/imapcacheproxy.db")).unwrap();
+    let config = run();
+    assert_eq!(config["database_path"], "data/imapcacheproxy.db");
+    assert_eq!(config["storage_path"], "data/messages");
+}
+
+#[test]
+fn invalid_user_config_does_not_fall_back_or_print_file_contents() {
+    let dir = TestDir::new("invalid-config");
+    let config_dir = dir.0.join(".config/imapcacheproxy");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("config.toml"), "password = 'test-secret\n").unwrap();
+    let output = Command::new(binary())
+        .current_dir(&dir.0)
+        .env("HOME", &dir.0)
+        .args(["config", "show"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("config.toml"));
+    assert!(!error.contains("test-secret"));
+}

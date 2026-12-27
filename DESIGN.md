@@ -1936,8 +1936,8 @@ It must not duplicate mailbox, policy, Outbox, or storage logic.
 ### Shared CLI configuration resolution
 
 `src/cli.rs` resolves application configuration for server and operator
-commands. It selects a default path pair before reading TOML, then applies
-explicit CLI overrides and validates the resulting configuration. The legacy
+commands. It reads the selected TOML file, applies explicit CLI overrides,
+resolves missing paths, and validates the resulting configuration. The legacy
 pair is selected by the metadata database, not by the presence of a standalone
 message directory. GUI subprocesses use the same resolution and receive the
 same explicit overrides. `user` configures the local listener username;

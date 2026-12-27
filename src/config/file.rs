@@ -34,9 +34,10 @@ struct ConfigFile {
     cached_only_serving: Option<bool>,
     #[serde(default)]
     log_level: Option<String>,
-    #[serde(default)]
+    user: Option<String>,
+    #[serde(alias = "database-path")]
     database_path: Option<PathBuf>,
-    #[serde(default)]
+    #[serde(alias = "storage-path")]
     storage_path: Option<PathBuf>,
     #[serde(default)]
     content_retention_days: Option<u64>,
@@ -58,6 +59,19 @@ struct ConfigFile {
 
 /// Load the complete application configuration from a TOML file.
 pub fn load_config_file(path: &Path) -> Result<Config> {
+    load_config_file_with_paths(path, |database, storage| {
+        let defaults = Config::default();
+        Ok((
+            database.unwrap_or(defaults.database_path),
+            storage.unwrap_or(defaults.storage_path),
+        ))
+    })
+}
+
+pub(crate) fn load_config_file_with_paths(
+    path: &Path,
+    resolve_paths: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<(PathBuf, PathBuf)>,
+) -> Result<Config> {
     let contents = std::fs::read_to_string(path).map_err(|error| {
         Error::Config(format!(
             "read configuration file {}: {error}",
@@ -65,12 +79,17 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         ))
     })?;
     let file: ConfigFile = toml::from_str(&contents).map_err(|error| {
+        let location = error
+            .span()
+            .map(|span| format!(" near byte {}", span.start))
+            .unwrap_or_default();
         Error::Config(format!(
-            "parse configuration file {}: {error}",
+            "invalid TOML in configuration file {}{location}",
             path.display()
         ))
     })?;
     let defaults = Config::default();
+    let (database_path, storage_path) = resolve_paths(file.database_path, file.storage_path)?;
     let accounts = file
         .accounts
         .into_iter()
@@ -84,8 +103,9 @@ pub fn load_config_file(path: &Path) -> Result<Config> {
         local_tls_cert: file.local_tls_cert,
         local_tls_key: file.local_tls_key,
         accounts,
-        database_path: file.database_path.unwrap_or(defaults.database_path),
-        storage_path: file.storage_path.unwrap_or(defaults.storage_path),
+        local_user: file.user,
+        database_path,
+        storage_path,
         retention: RetentionConfig {
             content_retention: file
                 .content_retention_days
