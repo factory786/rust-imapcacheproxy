@@ -615,3 +615,41 @@ fn invalid_user_config_does_not_fall_back_or_print_file_contents() {
     assert!(error.contains("config.toml"));
     assert!(!error.contains("test-secret"));
 }
+
+#[test]
+fn toml_data_and_individual_paths_expand_home() {
+    let dir = TestDir::new("home-config");
+    let file = dir.0.join("config.toml");
+    std::fs::write(
+        &file,
+        "data = '~/.cache/custom-cache/'\nstorage-path = '~/mail/messages'\n",
+    )
+    .unwrap();
+    let show = |extra: &[&str]| {
+        let output = Command::new(binary())
+            .current_dir(&dir.0)
+            .env("HOME", &dir.0)
+            .args(["config", "show", "--config-file"])
+            .arg(&file)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let config = show(&[]);
+    assert_eq!(
+        config["database_path"],
+        dir.0
+            .join(".cache/custom-cache/imapcacheproxy.db")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(
+        config["storage_path"],
+        dir.0.join("mail/messages").to_str().unwrap()
+    );
+    let config = show(&["--data", "elsewhere"]);
+    assert_eq!(config["database_path"], "elsewhere/imapcacheproxy.db");
+    assert_eq!(config["storage_path"], "elsewhere/messages");
+}

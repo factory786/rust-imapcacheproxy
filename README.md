@@ -477,12 +477,16 @@ resolved from the working directory. Do not put passwords in TOML. Supply the
 local IMAP password through `IMAPCACHEPROXY_LOCAL_PASSWORD` as before; an
 explicit `IMAPCACHEPROXY_LOCAL_USER` overrides `user`.
 
+To keep both paths together, use `data = "~/.cache/imapcacheproxy/"` in TOML
+instead. A leading `~/` expands to your home directory in TOML path values.
+
 Paths are resolved in this order:
 
 1. Explicit `--database-path` and `--storage-path` options.
 2. `--data DIR` supplies `DIR/imapcacheproxy.db` and `DIR/messages` for paths
    not set by an individual CLI flag.
 3. Values in `--config-file`, or in the per-user file if no file was specified.
+   Individual TOML paths override the TOML `data` directory.
 4. The `./data/` database and message store if `./data/imapcacheproxy.db` exists.
 5. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
    `~/.cache/imapcacheproxy/messages`. Without a home directory, use `./data/`.
