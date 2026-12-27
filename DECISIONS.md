@@ -310,7 +310,7 @@ plan, and process documents.
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
-| §11.1.5 CLI architecture | D019, D055 |
+| §11.1.5 CLI architecture | D019, D055, D084 |
 | §12 architectural decisions | D001–D084 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |

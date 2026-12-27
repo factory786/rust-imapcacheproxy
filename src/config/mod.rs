@@ -6,6 +6,7 @@ mod settings;
 
 pub use accounts_file::load_accounts_file;
 pub use file::load_config_file;
+pub(crate) use file::load_config_file_with_paths;
 pub use policy::{EffectiveMailboxPolicy, PolicyRegistry, DEFAULT_DOWNLOAD_WINDOW_DAYS};
 pub use policy_edit::{
     set_mailbox_policy, unset_mailbox_policy, validate_policy_file, MailboxPolicyEdit,

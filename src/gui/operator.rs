@@ -104,25 +104,28 @@ impl Operator {
         if let Some(path) = &args.config.config_file {
             base_args.push("--config-file".to_string());
             base_args.push(path.display().to_string());
-        } else {
-            base_args.push("--database-path".to_string());
-            base_args.push(args.config.database_path.display().to_string());
-            base_args.push("--storage-path".to_string());
-            base_args.push(args.config.storage_path.display().to_string());
-            if let Some(path) = &args.config.control_socket {
-                base_args.push("--control-socket".to_string());
+        }
+        for (flag, path) in [
+            ("--database-path", &args.config.database_path),
+            ("--storage-path", &args.config.storage_path),
+            ("--control-socket", &args.config.control_socket),
+        ] {
+            if let Some(path) = path {
+                base_args.push(flag.to_string());
                 base_args.push(path.display().to_string());
             }
-            if let Some(days) = args.config.content_retention_days {
-                base_args.push("--content-retention-days".to_string());
-                base_args.push(days.to_string());
-            }
-            if let Some(bytes) = args.config.storage_limit_bytes {
-                base_args.push("--storage-limit-bytes".to_string());
-                base_args.push(bytes.to_string());
-            }
+        }
+        if let Some(days) = args.config.content_retention_days {
+            base_args.push("--content-retention-days".to_string());
+            base_args.push(days.to_string());
+        }
+        if let Some(bytes) = args.config.storage_limit_bytes {
+            base_args.push("--storage-limit-bytes".to_string());
+            base_args.push(bytes.to_string());
+        }
+        if let Some(level) = &args.config.log_level {
             base_args.push("--log-level".to_string());
-            base_args.push(args.config.log_level.clone());
+            base_args.push(level.clone());
         }
         Ok(Self {
             executable,

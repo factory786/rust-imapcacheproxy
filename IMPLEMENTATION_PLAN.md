@@ -1636,7 +1636,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 34 | Demand fallback when the connection limit is full | G139 | ✅ Complete | D081 |
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
-| 37 | Per-user CLI configuration and path precedence | G142 | ⬜ Not achieved | D084 |
+| 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault

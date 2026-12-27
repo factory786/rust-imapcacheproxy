@@ -1,13 +1,14 @@
 //! Structured command-line interface.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::config::{load_config_file, Config, RetentionConfig, SecurityMode, SyncToken};
+use crate::config::{load_config_file_with_paths, Config, SecurityMode, SyncToken};
+use crate::error::Error;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SecurityModeArg {
@@ -34,12 +35,12 @@ pub struct ConfigArgs {
     pub config_file: Option<PathBuf>,
 
     /// Path to the metadata database.
-    #[arg(long, default_value = "data/imapcacheproxy.db")]
-    pub database_path: PathBuf,
+    #[arg(long)]
+    pub database_path: Option<PathBuf>,
 
     /// Directory for stored message content.
-    #[arg(long, default_value = "data/messages")]
-    pub storage_path: PathBuf,
+    #[arg(long)]
+    pub storage_path: Option<PathBuf>,
 
     /// Unix-domain control socket path. Defaults to the XDG runtime directory,
     /// then to the database directory.
@@ -55,8 +56,8 @@ pub struct ConfigArgs {
     pub storage_limit_bytes: Option<u64>,
 
     /// Default logging filter when RUST_LOG is not set.
-    #[arg(long, default_value = "info")]
-    pub log_level: String,
+    #[arg(long)]
+    pub log_level: Option<String>,
 }
 
 /// Database and server settings used by commands that do not need global retention flags.
@@ -66,17 +67,17 @@ pub struct PolicyDatabaseArgs {
     #[arg(long)]
     pub config_file: Option<PathBuf>,
     /// Path to the metadata database.
-    #[arg(long, default_value = "data/imapcacheproxy.db")]
-    pub database_path: PathBuf,
+    #[arg(long)]
+    pub database_path: Option<PathBuf>,
     /// Directory for stored message content.
-    #[arg(long, default_value = "data/messages")]
-    pub storage_path: PathBuf,
+    #[arg(long)]
+    pub storage_path: Option<PathBuf>,
     /// Unix-domain control socket path.
     #[arg(long)]
     pub control_socket: Option<PathBuf>,
     /// Default logging filter when RUST_LOG is not set.
-    #[arg(long, default_value = "info")]
-    pub log_level: String,
+    #[arg(long)]
+    pub log_level: Option<String>,
 }
 
 impl PolicyDatabaseArgs {
@@ -100,28 +101,28 @@ pub struct ServerArgs {
     pub config: ConfigArgs,
 
     /// Address for the local IMAP listener.
-    #[arg(long, default_value = "127.0.0.1:1143")]
-    pub local_addr: SocketAddr,
+    #[arg(long)]
+    pub local_addr: Option<SocketAddr>,
 
     /// Allow binding the local listener to a non-loopback address.
     #[arg(long)]
     pub allow_external_listener: bool,
 
     /// Largest FETCH section that may be buffered in memory.
-    #[arg(long, default_value_t = crate::config::DEFAULT_MAX_FETCH_BYTES)]
-    pub max_fetch_bytes: u64,
+    #[arg(long)]
+    pub max_fetch_bytes: Option<u64>,
 
     /// Maximum concurrent FETCH commands across client sessions.
-    #[arg(long, default_value_t = crate::config::DEFAULT_MAX_CONCURRENT_FETCHES)]
-    pub max_concurrent_fetches: usize,
+    #[arg(long)]
+    pub max_concurrent_fetches: Option<usize>,
 
     /// Interval between background synchronization polls, in seconds.
-    #[arg(long, default_value_t = 300)]
-    pub polling_interval_seconds: u64,
+    #[arg(long)]
+    pub polling_interval_seconds: Option<u64>,
 
     /// Interval between full reconciliation passes, in seconds.
-    #[arg(long, default_value_t = 86_400)]
-    pub full_reconciliation_interval_seconds: u64,
+    #[arg(long)]
+    pub full_reconciliation_interval_seconds: Option<u64>,
 
     /// Allow retained cached-only accounts to be served read-only.
     #[arg(long)]
@@ -137,8 +138,8 @@ pub struct ServerArgs {
     pub sync_token: Option<String>,
 
     /// Largest literal accepted by the internal synchronization listener.
-    #[arg(long, default_value_t = crate::config::DEFAULT_SYNC_MAX_LITERAL_BYTES)]
-    pub sync_max_literal_bytes: u64,
+    #[arg(long)]
+    pub sync_max_literal_bytes: Option<u64>,
 
     /// Unix-domain socket for the internal RPC adapter. Disabled by default.
     #[arg(long)]
@@ -149,8 +150,8 @@ pub struct ServerArgs {
     pub rpc_token: Option<String>,
 
     /// Largest frame accepted by the internal RPC adapter.
-    #[arg(long, default_value_t = crate::config::DEFAULT_RPC_MAX_FRAME_BYTES)]
-    pub rpc_max_frame_bytes: u64,
+    #[arg(long)]
+    pub rpc_max_frame_bytes: Option<u64>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -478,10 +479,11 @@ pub struct PolicyFileArgs {
 
 impl PolicyFileArgs {
     pub fn source(&self) -> Result<(PathBuf, bool)> {
-        let path = self
-            .config_file
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("policy editing requires --config-file"))?;
+        let path = match &self.config_file {
+            Some(path) => path.clone(),
+            None => default_user_config(std::env::home_dir().as_deref())?
+                .context("no configuration file found; pass --config-file")?,
+        };
         Ok((path, true))
     }
 }
@@ -744,91 +746,156 @@ pub struct Cli {
     pub legacy: ServerArgs,
 }
 
+fn default_user_config(home: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(home) = home else { return Ok(None) };
+    let path = home.join(".config/imapcacheproxy/config.toml");
+    let exists = path
+        .try_exists()
+        .with_context(|| format!("check configuration file {}", path.display()))?;
+    Ok(exists.then_some(path))
+}
+
+fn resolve_data_paths(
+    database: Option<PathBuf>,
+    storage: Option<PathBuf>,
+    home: Option<&Path>,
+) -> crate::error::Result<(PathBuf, PathBuf)> {
+    if let (Some(database), Some(storage)) = (&database, &storage) {
+        return Ok((database.clone(), storage.clone()));
+    }
+
+    let mut defaults = Config::default();
+    if let Some(home) = home {
+        match std::fs::metadata(&defaults.database_path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(Error::Config(format!(
+                    "legacy database path {} is not a file",
+                    defaults.database_path.display()
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let cache = home.join(".cache/imapcacheproxy");
+                defaults.database_path = cache.join("imapcacheproxy.db");
+                defaults.storage_path = cache.join("messages");
+            }
+            Err(error) => {
+                return Err(Error::Config(format!(
+                    "check legacy database {}: {error}",
+                    defaults.database_path.display()
+                )))
+            }
+        }
+    }
+    Ok((
+        database.unwrap_or(defaults.database_path),
+        storage.unwrap_or(defaults.storage_path),
+    ))
+}
+
 impl ConfigArgs {
-    pub fn into_config(&self) -> Result<Config> {
-        Ok(Config {
-            local_addr: "127.0.0.1:1143".parse()?,
-            allow_external_listener: false,
-            local_tls_cert: None,
-            local_tls_key: None,
-            accounts: Vec::new(),
-            database_path: self.database_path.clone(),
-            storage_path: self.storage_path.clone(),
-            control_socket: self.control_socket.clone(),
-            retention: RetentionConfig {
-                content_retention: self
-                    .content_retention_days
-                    .filter(|days| *days > 0)
-                    .map(|days| Duration::from_secs(days.saturating_mul(86_400))),
-                storage_limit_bytes: self.storage_limit_bytes,
-            },
-            max_fetch_bytes: crate::config::DEFAULT_MAX_FETCH_BYTES,
-            max_concurrent_fetches: crate::config::DEFAULT_MAX_CONCURRENT_FETCHES,
-            polling_interval: Duration::from_secs(300),
-            full_reconciliation_interval: Duration::from_secs(86_400),
-            reload_source: None,
-            reload_source_is_config: false,
-            cached_only_serving: false,
-            reload_interval: Duration::from_secs(30),
-            log_level: self.log_level.clone(),
-            sync_listen: None,
-            sync_token: None,
-            sync_max_literal_bytes: crate::config::DEFAULT_SYNC_MAX_LITERAL_BYTES,
-            rpc_socket: None,
-            rpc_token: None,
-            rpc_max_frame_bytes: crate::config::DEFAULT_RPC_MAX_FRAME_BYTES,
-        })
+    fn resolve(&self) -> Result<Config> {
+        let home = std::env::home_dir();
+        let path = match &self.config_file {
+            Some(path) => Some(path.clone()),
+            None => default_user_config(home.as_deref())?,
+        };
+        let resolve_paths = |database, storage| {
+            resolve_data_paths(
+                self.database_path.clone().or(database),
+                self.storage_path.clone().or(storage),
+                home.as_deref(),
+            )
+        };
+        let mut config = match path {
+            Some(path) => load_config_file_with_paths(&path, resolve_paths)
+                .context("invalid configuration")?,
+            None => {
+                let (database_path, storage_path) = resolve_paths(None, None)?;
+                Config {
+                    database_path,
+                    storage_path,
+                    ..Config::default()
+                }
+            }
+        };
+        if let Some(path) = &self.control_socket {
+            config.control_socket = Some(path.clone());
+        }
+        if let Some(days) = self.content_retention_days {
+            config.retention.content_retention =
+                (days > 0).then(|| Duration::from_secs(days.saturating_mul(86_400)));
+        }
+        if let Some(bytes) = self.storage_limit_bytes {
+            config.retention.storage_limit_bytes = Some(bytes);
+        }
+        if let Some(level) = &self.log_level {
+            config.log_level.clone_from(level);
+        }
+        Ok(config)
     }
 
     pub fn load(&self) -> Result<Config> {
-        let config = match &self.config_file {
-            Some(path) => load_config_file(path).context("invalid configuration")?,
-            None => self.into_config().context("invalid configuration")?,
-        };
+        let mut config = self.resolve()?;
+        apply_adapter_tokens(&mut config, None, None)?;
         config.validate().context("invalid configuration")?;
         Ok(config)
     }
 }
 
-impl ServerArgs {
-    pub fn into_config(&self) -> Result<Config> {
-        let mut config = self.config.into_config()?;
-        config.local_addr = self.local_addr;
-        config.allow_external_listener = self.allow_external_listener;
-        config.max_fetch_bytes = self.max_fetch_bytes;
-        config.max_concurrent_fetches = self.max_concurrent_fetches;
-        config.polling_interval = Duration::from_secs(self.polling_interval_seconds);
-        config.full_reconciliation_interval =
-            Duration::from_secs(self.full_reconciliation_interval_seconds);
-        config.cached_only_serving = self.cached_only_serving;
-        if let Some(path) = &self.config.config_file {
-            config.reload_source = Some(path.clone());
-            config.reload_source_is_config = true;
-        }
-        config.sync_listen = self.sync_listen;
-        config.sync_token = self
-            .sync_token
-            .clone()
+fn apply_adapter_tokens(
+    config: &mut Config,
+    sync: Option<String>,
+    rpc: Option<String>,
+) -> Result<()> {
+    if config.sync_listen.is_some() || sync.is_some() {
+        config.sync_token = sync
             .or_else(|| std::env::var("IMAPCACHEPROXY_SYNC_TOKEN").ok())
             .map(SyncToken::new)
             .transpose()?;
-        config.sync_max_literal_bytes = self.sync_max_literal_bytes;
-        config.rpc_socket = self.rpc_socket.clone();
-        config.rpc_token = self
-            .rpc_token
-            .clone()
+    }
+    if config.rpc_socket.is_some() || rpc.is_some() {
+        config.rpc_token = rpc
             .or_else(|| std::env::var("IMAPCACHEPROXY_RPC_TOKEN").ok())
             .map(SyncToken::new)
             .transpose()?;
-        config.rpc_max_frame_bytes = self.rpc_max_frame_bytes;
-        Ok(config)
     }
+    Ok(())
+}
 
+impl ServerArgs {
     pub fn load(&self) -> Result<Config> {
-        let config = match &self.config.config_file {
-            Some(path) => load_config_file(path).context("invalid configuration")?,
-            None => self.into_config().context("invalid configuration")?,
-        };
+        let mut config = self.config.resolve()?;
+        if let Some(addr) = self.local_addr {
+            config.local_addr = addr;
+        }
+        config.allow_external_listener |= self.allow_external_listener;
+        config.cached_only_serving |= self.cached_only_serving;
+        if let Some(bytes) = self.max_fetch_bytes {
+            config.max_fetch_bytes = bytes;
+        }
+        if let Some(count) = self.max_concurrent_fetches {
+            config.max_concurrent_fetches = count;
+        }
+        if let Some(seconds) = self.polling_interval_seconds {
+            config.polling_interval = Duration::from_secs(seconds);
+        }
+        if let Some(seconds) = self.full_reconciliation_interval_seconds {
+            config.full_reconciliation_interval = Duration::from_secs(seconds);
+        }
+        if let Some(listen) = self.sync_listen {
+            config.sync_listen = Some(listen);
+        }
+        if let Some(bytes) = self.sync_max_literal_bytes {
+            config.sync_max_literal_bytes = bytes;
+        }
+        if let Some(socket) = &self.rpc_socket {
+            config.rpc_socket = Some(socket.clone());
+        }
+        if let Some(bytes) = self.rpc_max_frame_bytes {
+            config.rpc_max_frame_bytes = bytes;
+        }
+        apply_adapter_tokens(&mut config, self.sync_token.clone(), self.rpc_token.clone())?;
         config.validate().context("invalid configuration")?;
         Ok(config)
     }
@@ -924,10 +991,13 @@ mod tests {
             Some(Command::Server {
                 command: ServerCommand::Run(args),
             }) => {
-                assert_eq!(args.config.database_path, PathBuf::from("data/test.db"));
+                assert_eq!(
+                    args.config.database_path,
+                    Some(PathBuf::from("data/test.db"))
+                );
                 assert_eq!(
                     args.config.storage_path,
-                    PathBuf::from("data/test-messages")
+                    Some(PathBuf::from("data/test-messages"))
                 );
             }
             _ => panic!("unexpected command"),
