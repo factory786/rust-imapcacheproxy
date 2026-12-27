@@ -927,7 +927,6 @@ mod tests {
         let socket = dir.0.join("control.sock");
         let handle = tokio::spawn(serve(socket.clone(), Arc::clone(&runtime)));
         tokio::time::sleep(Duration::from_millis(20)).await;
-        std::env::set_var("IMAPCACHEPROXY_PASSWORD_WORK_CREDENTIALS", "secret");
 
         let response = request(
             &socket,
@@ -943,6 +942,21 @@ mod tests {
             runtime.auth.authenticate("local", "secret").unwrap().len(),
             1
         );
+        let response = request(
+            &socket,
+            &ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("runtime-secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(response.ok, "{:?}", response.error);
         assert_eq!(
             runtime
                 .scheduler
@@ -986,7 +1000,6 @@ mod tests {
         .unwrap();
         assert!(response.ok);
         assert!(response.status.unwrap().accounts.is_empty());
-        std::env::remove_var("IMAPCACHEPROXY_PASSWORD_WORK_CREDENTIALS");
         handle.abort();
     }
 
@@ -1181,11 +1194,9 @@ mod tests {
             .is_some_and(|error| error.contains("scheduler is not running")));
 
         let runtime = runtime(&dir).await;
-        let response = runtime
-            .handle(ControlRequest::AddAccount {
-                account: spec("work"),
-            })
-            .await;
+        let mut account = spec("work");
+        account.auth_reference = format!("missing-credential-{}", uuid::Uuid::new_v4());
+        let response = runtime.handle(ControlRequest::AddAccount { account }).await;
         assert!(response.ok, "{:?}", response.error);
         let response = runtime
             .handle(ControlRequest::SyncNow {
