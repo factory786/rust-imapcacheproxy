@@ -396,6 +396,18 @@ The following values are initial proposed defaults. They should be adjustable wi
 | Automatic reconnect | Enabled | Resume synchronization |
 | Local search index | Enabled | Index available message content |
 
+### Configuration discovery and path precedence
+
+Commands that use application settings must resolve database and message-store
+paths consistently: explicit `--database-path` and `--storage-path` override
+TOML values. `--config-file` selects a file explicitly; otherwise use
+`~/.config/imapcacheproxy/config.toml` when present. If the file does not specify
+paths, use the `./data/imapcacheproxy.db` and `./data/messages` pair when the
+legacy database exists, otherwise the equivalent pair under
+`~/.cache/imapcacheproxy/`. Without a home directory, retain the `./data` defaults.
+An invalid or unreadable configuration file must not silently select a different
+cache. TOML may set the local IMAP `user`; passwords are not read from TOML.
+
 ### 4.1 Default Synchronization Policy
 
 The default policy must:

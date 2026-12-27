@@ -4902,6 +4902,20 @@ G131 then added reconnect-and-continue for that network failure.
 **Branch:** `feature/G141-demand-freshness-locks`.
 **Commit:** b6afadf.
 
+## G142 — Share per-user configuration across commands ⬜ Not achieved
+
+**Decision links:** D084. **Milestone:** 37.
+
+**Acceptance criteria:**
+- Automatically load `~/.config/imapcacheproxy/config.toml` unless
+  `--config-file` selects another file.
+- Explicit CLI paths override TOML; absent paths use the legacy pair if the
+  working directory contains the legacy database, otherwise the home cache pair.
+- Server, account, health, sync, and GUI commands use consistent configuration.
+- TOML sets the local IMAP `user`, not passwords. Environment login overrides
+  remain supported.
+- Tests cover precedence, both fallback locations, and shared command behavior.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:
