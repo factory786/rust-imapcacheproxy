@@ -4928,6 +4928,7 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 `cargo test --offline` passed (412 passed; one opt-in real-client test ignored).
 
 **Branch:** `feature/G142-user-config`.
+**Implementation commit:** `762203e`.
 
 # 16. Completion criteria
 
