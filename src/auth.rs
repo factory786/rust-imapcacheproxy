@@ -132,6 +132,12 @@ impl StoredCredential {
             oauth: None,
         }
     }
+
+    /// A password supplied for one login attempt is never reused.
+    pub fn is_one_use_password(&self) -> bool {
+        self.kind == CredentialKind::Password
+            && matches!(self.method, AuthMethod::Password | AuthMethod::Auto)
+    }
 }
 
 /// Shared in-memory credential map keyed by authentication reference.
@@ -167,6 +173,23 @@ impl CredentialStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(reference)
             .is_some()
+    }
+
+    /// Remove and return a password credential. Non-password credentials stay
+    /// available for later connections.
+    pub fn take_one_use_password(&self, reference: &str) -> Option<StoredCredential> {
+        let mut credentials = self
+            .credentials
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if credentials
+            .get(reference)
+            .is_some_and(StoredCredential::is_one_use_password)
+        {
+            credentials.remove(reference)
+        } else {
+            None
+        }
     }
 
     pub fn clear(&self) {
@@ -208,6 +231,29 @@ mod tests {
         assert!(store.remove("work"));
         assert!(store.get("work").is_none());
         assert!(!store.remove("work"));
+    }
+
+    #[test]
+    fn one_use_password_is_taken_once_and_other_methods_remain() {
+        let store = CredentialStore::new();
+        store.set("work", password("secret"));
+        assert_eq!(
+            store
+                .take_one_use_password("work")
+                .unwrap()
+                .secret
+                .expose_secret(),
+            "secret"
+        );
+        assert!(store.take_one_use_password("work").is_none());
+        assert!(store.get("work").is_none());
+
+        let mut oauth = password("refresh");
+        oauth.method = AuthMethod::OAuth;
+        oauth.kind = CredentialKind::OAuthRefreshToken;
+        store.set("work", oauth);
+        assert!(store.take_one_use_password("work").is_none());
+        assert!(store.get("work").is_some());
     }
 
     #[test]

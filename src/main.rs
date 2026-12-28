@@ -36,8 +36,8 @@ use imapcacheproxy::sync::{epoch_seconds, run_demand_worker, run_scheduler, Sync
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
     environment_key, sync_configured_accounts_with_pool, sync_demanded_mailbox_with_pool,
-    CredentialProvider, ImapUpstream, PromptCredentialProvider, SessionPool, TlsConnectorFactory,
-    UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
+    AccountEndpointConfig, CredentialProvider, ImapUpstream, PromptCredentialProvider, SessionPool,
+    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
 };
 
 struct LazyContentSource {
@@ -62,6 +62,9 @@ impl UpstreamContentSource for LazyContentSource {
             allow_plaintext: account.tls.allow_plaintext,
             connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
         };
+        let endpoint = AccountEndpointConfig::for_account(account);
+        self.sessions
+            .ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
         let mut lease = self
             .sessions
             .checkout(account.id, account.connection_limit)
@@ -88,6 +91,12 @@ impl UpstreamContentSource for LazyContentSource {
         };
         if result.is_ok() {
             lease.checkin();
+        }
+        if matches!(&result, Err(Error::Authentication(_))) {
+            self.credentials
+                .note_authentication_failure(&account.auth)
+                .await;
+            self.sessions.invalidate(account.id);
         }
         result
     }
@@ -143,7 +152,7 @@ async fn start_sync_scheduler(
             );
             continue;
         }
-        if credentials.is_available(&account.auth).await {
+        if credentials.is_authenticated(&account.auth).await {
             scheduler.register_account_with_backoff(
                 account.id,
                 epoch_seconds(),
@@ -2007,6 +2016,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             oauth_token_endpoint,
             oauth_client_id,
             oauth_scope,
+            save_password: args.save_password,
         },
     )
     .await?
@@ -2016,6 +2026,18 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
         )
     })?;
     ensure_control_ok(&response)?;
+    let status = response.status.as_ref();
+    if let Some(warnings) = status.map(|status| status.warnings.as_slice()) {
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
+    let password_saved = status.and_then(|status| status.saved_password);
+    if args.save_password && password_saved == Some(false) {
+        anyhow::bail!(
+            "upstream authentication succeeded, but the password was not saved in the system keyring"
+        );
+    }
     if args.output.json {
         println!(
             "{}",
@@ -2024,6 +2046,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
                 "method": method.as_str(),
                 "state": "authenticated",
                 "upstream_verification": "succeeded",
+                "password_saved": password_saved,
             })
         );
     } else {
@@ -2031,7 +2054,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             "account {} upstream authentication succeeded ({}){}",
             args.name,
             method.as_str(),
-            if args.save_password {
+            if password_saved == Some(true) {
                 "; password saved in the system keyring"
             } else {
                 ""
@@ -2052,10 +2075,22 @@ async fn auth_revoke(args: &imapcacheproxy::cli::AuthRevokeArgs) -> Result<()> {
     .await?
     .ok_or_else(|| anyhow::anyhow!("no running server control socket was found"))?;
     ensure_control_ok(&response)?;
+    let warnings = response
+        .status
+        .as_ref()
+        .map(|status| status.warnings.clone())
+        .unwrap_or_default();
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
     if args.output.json {
         println!(
             "{}",
-            serde_json::json!({"account": args.name, "state": "pending"})
+            serde_json::json!({
+                "account": args.name,
+                "state": "pending",
+                "warnings": warnings,
+            })
         );
     } else {
         println!("revoked runtime credential for account {}", args.name);
@@ -2308,11 +2343,13 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         password_vault.as_ref(),
     )
     .await;
-    let credentials: Arc<dyn CredentialProvider> = Arc::new(PromptCredentialProvider::with_vault(
-        Arc::clone(&credential_store),
-        Arc::clone(&password_vault) as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
-    ));
     let sessions = Arc::new(SessionPool::new());
+    let credentials: Arc<dyn CredentialProvider> =
+        Arc::new(PromptCredentialProvider::with_vault_and_pool(
+            Arc::clone(&credential_store),
+            Arc::clone(&password_vault) as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
+            Arc::clone(&sessions),
+        ));
     let tls = Arc::new(TlsConnectorFactory::from_system(None).context("initialize upstream TLS")?);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
