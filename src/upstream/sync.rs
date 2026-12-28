@@ -471,6 +471,28 @@ pub async fn sync_account_reusing_session(
     Ok(report)
 }
 
+/// Synchronize through an account-scoped connection pool.
+pub async fn sync_account_with_pool(
+    pool: &super::session_pool::SessionPool,
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+    scheduler: Option<&SyncScheduler>,
+) -> Result<AccountSyncReport> {
+    let mut lease = pool.checkout(account.id, account.connection_limit).await?;
+    let cancellation = lease.cancellation();
+    let result = tokio::select! {
+        biased;
+        _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
+        result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, scheduler) => result,
+    };
+    if result.is_ok() {
+        lease.checkin();
+    }
+    result
+}
+
 /// Wait for IDLE and synchronize when the upstream reports a change.
 ///
 /// A timeout leaves the session reusable for periodic polling. Errors from
@@ -2026,6 +2048,77 @@ mod tests {
                 .unwrap();
         assert_eq!(second.messages, 0);
         assert!(session.is_some());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pooled_sync_reuses_session_after_password_removal() {
+        use crate::auth::{AuthMethod, CredentialStore, StoredCredential};
+        use crate::upstream::{PromptCredentialProvider, SessionPool};
+        use secrecy::SecretString;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            account.auth.as_str(),
+            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = SessionPool::new();
+        let first = sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+            .await
+            .unwrap();
+        assert_eq!(first.messages, 1);
+        assert!(store.remove(account.auth.as_str()));
+        let second = sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+            .await
+            .unwrap();
+        assert_eq!(second.messages, 0);
+        pool.invalidate(account.id);
+        assert!(
+            sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+                .await
+                .is_err()
+        );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pooled_sync_stops_on_invalidation_during_fetch() {
+        let server = spawn_tls(TestServerOptions {
+            fetch_delay_mailboxes: vec![("INBOX".to_string(), 5000)],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = Arc::new(super::super::session_pool::SessionPool::new());
+        let invalidator = Arc::clone(&pool);
+        let account_id = account.id;
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            invalidator.invalidate(account_id);
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::Unavailable(_))));
+        task.await.unwrap();
+        assert!(!pool.has_session(account.id));
         database.close().await.unwrap();
     }
 
