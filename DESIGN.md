@@ -1777,16 +1777,24 @@ checks use a ten-minute window; client-login checks use a one-minute window so
 a user action can prompt again after a missed or dismissed startup prompt. A
 failed authentication also removes the account from the scheduler.
 
-Credential submission reports storage and verification separately. The control
-runtime logs and notifies that a credential was stored, then the first
-successful synchronization for that account logs and notifies upstream
-acceptance. An upstream rejection logs and notifies the failure and removes the
-The legacy pending-verification behavior is superseded for passwords by G143.
-Password and auto-password submission performs a real login before activating
-the account. `auth start` reports `authenticated` with
-`upstream_verification: succeeded` only after acceptance. It never places
-those passwords in the runtime credential store. OAuth, client-certificate,
-Kerberos, and environment behavior remain unchanged.
+Credential submission currently reports storage and verification separately
+only in the sense that the runtime logs and notifies that a credential was
+stored, then the first successful synchronization for that account logs and
+notifies upstream acceptance. An upstream rejection logs and notifies the
+failure and removes the account from the scheduler.
+
+Current behavior (G143 partial): a submitted password is stored in the runtime
+`CredentialStore` and the account is marked authenticated. The CLI currently
+prints `authenticated` with `upstream_verification: succeeded` before an
+upstream login has actually been verified; the first successful synchronization
+is what actually reports upstream acceptance. That premature success report is
+a known G143 gap and must not be read as proof of credential validity.
+
+Target behavior (G143): password and auto-password submission performs a real
+login before activating the account. `auth start` reports `authenticated` only
+after acceptance and never places those passwords in the runtime credential
+store. OAuth, client-certificate, Kerberos, and environment behavior remain
+unchanged.
 
 **Decision references:** D068, D071, D075, D076.
 
@@ -1807,6 +1815,44 @@ must invalidate the relevant session. Credential availability checks must not
 consume a one-use password or prompt the operator. Do not save or replace a
 password before upstream acceptance. A new connection can require another
 prompt if Secret Service cannot provide the password.
+
+**Implementation status (2026-12-28, G143 partial).** Wired today:
+
+- `src/upstream/session_pool.rs` implements the per-account pool, connection
+  accounting, endpoint binding, `retain_if_current`/`retain_accounts`
+  invalidation, `clear`, and authenticated-lease cancellation/check-in.
+- `src/upstream/sync.rs` exposes `sync_account_with_pool`,
+  `sync_configured_accounts_with_pool`, and `sync_demanded_mailbox_with_pool`.
+  QRESYNC auxiliary selection takes a counted pool slot when one is free and
+  falls back to complete UID reconciliation otherwise.
+- `src/main.rs` shares one `Arc<SessionPool>` across scheduled sync, the demand
+  worker, and lazy content fetch, and clears it on shutdown. New connections
+  resolve passwords through `PromptCredentialProvider::with_vault` using
+  `SecretServiceVault`.
+- `src/keyring.rs` defines `PasswordVault`, `SecretServiceVault`, and
+  `NoPasswordVault`; `--save-password` and the GUI keyring-consent checkbox
+  exist in the CLI/UI layers.
+
+Still required before G143 is complete:
+
+- `ControlRuntime::store_credential` must submit a password to one real login,
+  adopt the authenticated connection into the shared pool, and avoid
+  `CredentialStore::set` for password/auto-password material.
+- Thread `save_password` from `ControlRequest::SetCredential` through the CLI
+  and GUI into the control runtime; write Secret Service only after a
+  successful login, and report save failures.
+- Make credential availability checks (`status`, `reload`, `SyncNow`) consider
+  `SessionPool::has_session`, and call `retain_if_current`/
+  `retain_accounts` during reload so removal or reconfiguration invalidates
+  pooled sessions.
+- Make `auth revoke`/`ClearCredential` invalidate pooled sessions and request
+  Secret Service deletion, reporting deletion failures.
+- Replace the premature CLI success report with a post-login result, and add
+  control-plane tests for acceptance, rejection, cancellation, adoption,
+  revocation, and non-password-method isolation.
+- Re-run formatting, check, strict Clippy, and the full test suite after the
+  final wiring; obtain the security review required by `AGENTS.md` §8.2; verify
+  against a real Secret Service when one is available.
 
 ## 10.5 Operator GUI
 
