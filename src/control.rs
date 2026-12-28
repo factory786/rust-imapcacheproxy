@@ -150,8 +150,6 @@ pub enum ControlRequest {
         oauth_token_endpoint: Option<String>,
         oauth_client_id: Option<String>,
         oauth_scope: Option<String>,
-        #[serde(default)]
-        save_password: bool,
     },
     ClearCredential {
         name: String,
@@ -264,6 +262,7 @@ struct CredentialInput {
 }
 
 /// Shared runtime state updated by control requests.
+#[allow(dead_code)]
 pub struct ControlRuntime {
     database: Arc<Database>,
     store: Arc<dyn MessageStore>,
@@ -275,6 +274,9 @@ pub struct ControlRuntime {
     cached_only_serving_allowed: bool,
     credentials: Arc<dyn CredentialProvider>,
     credential_store: Arc<CredentialStore>,
+    sessions: Arc<SessionPool>,
+    tls: Arc<TlsConnectorFactory>,
+    password_vault: Arc<dyn PasswordVault>,
     attention: Option<Arc<AuthAttention>>,
 }
 
@@ -358,7 +360,6 @@ impl ControlRuntime {
                 oauth_token_endpoint,
                 oauth_client_id,
                 oauth_scope,
-                save_password,
             } => {
                 let status_name = name.clone();
                 let result = self
@@ -370,7 +371,6 @@ impl ControlRuntime {
                         oauth_token_endpoint,
                         oauth_client_id,
                         oauth_scope,
-                        save_password,
                     })
                     .await;
                 if let Err(error) = &result {
@@ -878,6 +878,9 @@ mod tests {
                 &credential_store,
             ))),
             credential_store,
+            sessions: Arc::new(SessionPool::new()),
+            tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
+            password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
         }))
     }
@@ -909,6 +912,9 @@ mod tests {
                 &credential_store,
             ))),
             credential_store,
+            sessions: Arc::new(SessionPool::new()),
+            tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
+            password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
         }))
     }

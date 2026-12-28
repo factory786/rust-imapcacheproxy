@@ -39,7 +39,7 @@ pub use limiter::ConnectionLimiter;
 pub use qresync::{select_qresync, QresyncRequest, QresyncSelection};
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
-pub use session_pool::{SessionLease, SessionPool, AccountEndpointConfig};
+pub use session_pool::{AccountEndpointConfig, SessionLease, SessionPool};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts,
     sync_configured_accounts_with_limiter, sync_configured_accounts_with_pool,
