@@ -13,6 +13,7 @@ pub mod limiter;
 pub mod qresync;
 pub mod retry;
 pub mod scheduler;
+pub mod session_pool;
 pub mod sync;
 pub mod tls;
 
@@ -38,6 +39,7 @@ pub use limiter::ConnectionLimiter;
 pub use qresync::{select_qresync, QresyncRequest, QresyncSelection};
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
+pub use session_pool::{SessionLease, SessionPool};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts,
     sync_configured_accounts_with_limiter, sync_configured_accounts_with_scheduler,

@@ -4946,6 +4946,18 @@ revocation wiring remain unimplemented. Targeted reuse and QRESYNC tests passed;
 `cargo fmt --check` and library Clippy passed before the final scoped fallback
 refinement. No full-suite or live Secret Service verification was performed.
 
+**Additional partial implementation:** Branch `feature/G143-no-cache-credentials`
+contains an experimental Secret Service adapter, an owned-credential connection
+entry point, and a reusable session pool with real loopback IMAP tests. The
+production scheduler, control plane, prompt consent, revocation, and lazy
+content path are not wired to these components. The existing server still
+retains submitted passwords in memory. The session pool's dynamic connection
+limit changes now invalidate active leases and fail closed until they finish;
+its integration with invalidation still needs review before use. Secret Service has not been verified against a live keyring. `cargo fmt --check`,
+`cargo check --offline`, strict offline Clippy, and `cargo test --offline` passed
+(419 tests passed, one opt-in test ignored). No production password-lifetime
+guarantee follows from these tests.
+
 **Acceptance criteria:** An upstream password is obtained from Secret Service
 or supplied through the existing authentication prompt. It is never retained
 for future connections. Secret Service writes require operator consent and

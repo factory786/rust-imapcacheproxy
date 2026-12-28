@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::auth::{AuthMethod, CredentialKind, CredentialStore, StoredCredential};
 use crate::error::{Error, Result};
+use crate::keyring::{NoPasswordVault, PasswordVault};
 use crate::mailbox::AuthReference;
 
 /// Credential material resolved for an upstream account.
@@ -121,11 +122,12 @@ impl CredentialProvider for EnvironmentCredentialProvider {
     }
 }
 
-/// Resolve credentials from the process memory, with an environment fallback.
+/// Resolve non-password credentials from memory and passwords from the keyring.
 #[derive(Clone)]
 pub struct PromptCredentialProvider {
     store: Arc<CredentialStore>,
     fallback: EnvironmentCredentialProvider,
+    vault: Arc<dyn PasswordVault>,
     tokens: Arc<Mutex<HashMap<String, CachedAccessToken>>>,
 }
 
@@ -136,9 +138,14 @@ struct CachedAccessToken {
 
 impl PromptCredentialProvider {
     pub fn new(store: Arc<CredentialStore>) -> Self {
+        Self::with_vault(store, Arc::new(NoPasswordVault))
+    }
+
+    pub fn with_vault(store: Arc<CredentialStore>, vault: Arc<dyn PasswordVault>) -> Self {
         Self {
             store,
             fallback: EnvironmentCredentialProvider,
+            vault,
             tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -265,12 +272,23 @@ impl CredentialProvider for PromptCredentialProvider {
         if let Some(credential) = self.store.get(reference.as_str()) {
             return self.resolve_stored(reference, credential).await;
         }
+        match self.vault.load(reference.as_str()).await {
+            Ok(Some(password)) => return Ok(UpstreamCredential::Password(password)),
+            Ok(None) => {}
+            Err(error) => log::debug!("could not read system keyring: {error}"),
+        }
         self.fallback.credential(reference).await.map_err(|_| {
             Error::Authentication(
                 "upstream credential is not available; run `auth start` while the server is running or set its environment variable"
                     .to_string(),
             )
         })
+    }
+
+    async fn is_available(&self, reference: &AuthReference) -> bool {
+        self.store.get(reference.as_str()).is_some()
+            || self.vault.contains(reference.as_str()).await
+            || std::env::var_os(environment_key(reference.as_str())).is_some()
     }
 
     async fn invalidate(&self) {
