@@ -1911,6 +1911,20 @@ implementation.
 
 ### 16.2 Milestone decision log
 
+2026-12-28: Documentation reconciliation for milestone 38/G143 (operator
+request). The registry status stays `🟡 Partial`. Reconciled `REQUIREMENTS.md`
+§11.2, `DESIGN.md` §10.4.1/§10.4.2, `DECISIONS.md` D085/D086, `README.md`, and
+`GOALS.md` G143 to distinguish merged foundations from unfinished work.
+Implemented and merged: the shared authenticated-session pool, pooled
+scheduled/demanded/lazy production wiring, pooled QRESYNC slot accounting, the
+Secret Service read adapter, and the CLI/GUI `save_password` surface. Still
+required: control-plane one-use password login and session adoption, threading
+`save_password` into the control runtime with a post-login keyring write,
+availability via `has_session`, reload/revoke session invalidation and keyring
+deletion, honest CLI verification output, control-plane security tests, full
+validation, and the `AGENTS.md` §8.2 security review. No milestone scope,
+order, or goal assignment changes.
+
 2026-12-28: The operator confirmed Sent Items shows proper messages and
 G128 is complete. With G129–G132 already achieved, milestone 30 is complete.
 
@@ -1928,9 +1942,9 @@ glutin 0.32.3's X11 feature use `x11-dl`. A Guix executable and project Guix
 package definition were not found in this environment. This amendment plans the
 work; it does not assert that the GUI is already package-compatible.
 
-Interactive maintenance for milestone 38: the registry status is corrected to
-`🟡 Partial` to match G143's existing status and merged evidence. This is a
-mechanical consistency correction; milestone scope, order, and goal assignment
+Interactive maintenance for milestone 38 (superseded by the 2026-12-28
+documentation reconciliation entry above): the registry status remains
+`🟡 Partial` to match G143's merged evidence. Scope, order, and goal assignment
 are unchanged. Remaining work is divided into G143 tasks rather than new goals
 because all tasks are interdependent parts of the existing acceptance criteria.
 
@@ -1971,7 +1985,7 @@ library search path.
 
 #### Milestone 38 — remaining implementation sequence (G143)
 
-1. **Connection lifecycle:** Integrate one shared, per-account session pool
+1. **Connection lifecycle (foundations merged; delivery incomplete):** Integrate one shared, per-account session pool
    into scheduled sync, demanded sync, and on-demand content fetch. Count every
    live upstream connection against the limit, including idle and auxiliary
    connections. Preserve newest-demand parallelism or safe preemption and full
@@ -1979,20 +1993,20 @@ library search path.
    Invalidate on revoke, account removal or configuration change, shutdown,
    cancellation, timeout, or uncertain protocol state. Test these real paths,
    including limit changes and repeated jobs after credential disposal.
-2. **One-use authentication:** Transfer a submitted password directly to a
+2. **One-use authentication (not done):** Transfer a submitted password directly to a
    single login attempt; remove password and auto-password entries from the
    reusable runtime credential map. Availability checks must not consume or
    prompt. Preserve OAuth, client certificates, local login and environment
    behavior. Test success, rejection, cancellation, reconnection, and isolation
    from non-password credentials. Do not expose passwords in logs or status.
-3. **Secret Service and consent:** Wire startup and reconnect lookups, distinguish
+3. **Secret Service and consent (read adapter merged; write/consent not done):** Wire startup and reconnect lookups, distinguish
    missing, locked, unavailable and rejected credentials, and retain cached-mail
    access. Offer an unchecked, explicit save choice only after successful GUI
    login; save only after consent, report save failures, and clear transient
    material on rejection, decline, cancellation, or completion. Revocation must
    invalidate sessions and report any failed keyring deletion. Verify using a
    real Secret Service instance when available; document environmental limits.
-4. **End-to-end and delivery:** Exercise local client demand, parallel and
+4. **End-to-end and delivery (not done):** Exercise local client demand, parallel and
    one-slot preemption, cache hits, reconnect after session loss, account
    removal/reconfiguration, shutdown, and authentication-method regressions.
    Update behavior and operational documentation, run formatting, check, strict
