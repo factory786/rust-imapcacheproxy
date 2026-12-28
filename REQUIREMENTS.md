@@ -589,8 +589,20 @@ Requirements:
     or persistent state.
 11. GUI errors must not disclose secret material. Destructive purge requires
     explicit confirmation.
+12. Provide a build-time native GUI library configuration for package builds.
+    A Linux build must resolve every native GUI library that the
+    eframe/winit/glutin stack loads at runtime from the build-time library
+    directories, and must not need a runtime library search path. The
+    configuration must name the libraries it pins and fail the build when one
+    is missing. Setting `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` must select runtime
+    loading instead, so a build without the GUI development packages remains
+    possible. Other platforms, the web GUI, and authentication handling must be
+    unaffected. Cover the native authentication prompt and operator GUI, retain
+    supported graphical backends, and document any
+    backend-specific limitation. Do not claim a backend is supported until
+    verified in a representative environment.
 
-**Decision references:** D065.
+**Decision references:** D065, D087, D088.
 
 ## 5. Online, Offline and Degraded Operation
 
@@ -1043,7 +1055,14 @@ Command rules:
 
 ## 11.2 Runtime Upstream Authentication
 
-The system must authenticate to upstream servers without persisting secrets.
+The proxy must not persist secrets in its own storage.
+
+**Password behavior (G143, D085):** Obtain upstream passwords from
+Secret Service or the existing prompt, use them for the current login, and
+never keep a reusable in-memory password. An unchecked save option must offer
+one explicit choice after a successful GUI login. A rejected password is never
+saved. This requirement takes precedence over the runtime-store behavior below
+for upstream passwords.
 
 Requirements:
 
@@ -1066,13 +1085,13 @@ Requirements:
    needed to supply authentication and continues serving cached data. A local
    IMAP client login must apply the same policy when an accessible account
    still has no runtime credential.
-5. A running server accepts authentication for an account through `auth start`
-   and the GUI. Supplying a credential stores it in memory and activates the
-   account. Storage success alone must not be reported as upstream
-   authentication success: the server must log and notify the credential's
-   storage, the upstream acceptance after the first successful synchronization,
-   and any upstream rejection. `auth revoke` removes the in-memory credential
-   without deleting the account or cached data.
+5. A running server accepts authentication through `auth start` and the GUI.
+   Password and auto-password submissions must be verified immediately by a
+   real upstream login. They activate the account and adopt the authenticated
+   session without entering the runtime credential store. Other credential
+   methods retain their established behavior. `auth revoke` invalidates the
+   session, removes any runtime credential, and requests Secret Service
+   deletion without deleting the account or cached data.
 6. The operator interface supports listing authentication state, starting
    authentication for an account, and revoking runtime credentials. State
    reports never include secret material.

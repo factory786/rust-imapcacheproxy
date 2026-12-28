@@ -13,6 +13,7 @@ pub mod limiter;
 pub mod qresync;
 pub mod retry;
 pub mod scheduler;
+pub mod session_pool;
 pub mod sync;
 pub mod tls;
 
@@ -38,11 +39,14 @@ pub use limiter::ConnectionLimiter;
 pub use qresync::{select_qresync, QresyncRequest, QresyncSelection};
 pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
+pub use session_pool::{AccountEndpointConfig, SessionLease, SessionPool};
 pub use sync::{
     sync_account, sync_account_on_idle, sync_configured_accounts,
-    sync_configured_accounts_with_limiter, sync_configured_accounts_with_scheduler,
-    sync_demanded_mailbox, AccountSyncContext, AccountSyncOutcome, AccountSyncReport, CachePolicy,
-    DEFAULT_BODY_DOWNLOAD_WINDOW, DEFAULT_CONNECTION_TIMEOUT, DEFAULT_METADATA_BATCH_SIZE,
+    sync_configured_accounts_with_limiter, sync_configured_accounts_with_pool,
+    sync_configured_accounts_with_scheduler, sync_demanded_mailbox,
+    sync_demanded_mailbox_with_pool, AccountSyncContext, AccountSyncOutcome, AccountSyncReport,
+    CachePolicy, DEFAULT_BODY_DOWNLOAD_WINDOW, DEFAULT_CONNECTION_TIMEOUT,
+    DEFAULT_METADATA_BATCH_SIZE,
 };
 pub use tls::TlsConnectorFactory;
 

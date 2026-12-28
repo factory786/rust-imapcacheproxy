@@ -242,6 +242,9 @@ pub struct AccountAddArgs {
     /// Protected PEM file containing the client certificate.
     #[arg(long)]
     pub certificate_file: Option<PathBuf>,
+    /// Save a password in the system Secret Service after successful login.
+    #[arg(long)]
+    pub save_password: bool,
     /// OAuth device authorization endpoint.
     #[arg(long)]
     pub oauth_device_endpoint: Option<String>,
@@ -357,6 +360,9 @@ pub struct AuthStartArgs {
     /// Protected PEM file containing the client certificate.
     #[arg(long)]
     pub certificate_file: Option<PathBuf>,
+    /// Save a password in the system Secret Service after successful login.
+    #[arg(long)]
+    pub save_password: bool,
     /// OAuth device authorization endpoint.
     #[arg(long)]
     pub oauth_device_endpoint: Option<String>,

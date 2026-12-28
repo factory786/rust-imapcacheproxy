@@ -74,12 +74,13 @@
             </select>
           </label>
           <label>Upstream secret <input name="secret" type="password" autocomplete="off"></label>
+          <label><input name="save_password" type="checkbox" style="width:auto; min-width:0"> Save password in system keyring after successful verification</label>
           <label>Certificate PEM path <input name="certificate_file" autocomplete="off"></label>
           <label>OAuth token endpoint <input name="oauth_token_endpoint" autocomplete="off"></label>
           <label>OAuth client ID <input name="oauth_client_id" autocomplete="off"></label>
           <label>OAuth scope <input name="oauth_scope" autocomplete="off"></label>
         </div>
-        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database. OAuth device-code enrollment stays in the CLI.</p>
+        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database or runtime credential store. Passwords authenticate a reused IMAP session immediately. Saving is opt-in and uses the system keyring.</p>
         <button type="submit">Authenticate for this server run</button>
       </form>
 

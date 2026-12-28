@@ -142,7 +142,7 @@ Milestones 10–25 are complete. G122 (capability-based auto authentication) and
 G123 (operator web and native GUI) are achieved. G124 removed local multi-user
 support and encrypted credential storage; upstream credentials now behave like a
 runtime authentication and live only in server memory. G121 (vault-unlock
-throttling and audit) is obsolete because the vault was removed. The final
+throttling and audit) was retired because the vault was removed. The final
 required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
@@ -151,7 +151,7 @@ required milestones were governed by these decisions:
 | 24 — Credential vault (removed by G124) | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
 | 25 — Multi-user vault (removed by G124) | G120 | D042 |
-| 26 — Post-release hardening and operator GUI | G121 (G122, G123 ✅) | D030, D041, D057, D065 |
+| 26 — Post-release hardening and operator GUI | G122, G123 ✅ | D039, D065 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
 transparent proxy, embedding an existing IMAP server, plaintext credential
@@ -160,12 +160,26 @@ arguments, and custom cryptography.
 
 ## Building
 
-The project uses stable Rust (edition 2021). No system libraries are required for
-the current dependency set.
+The project uses stable Rust (edition 2021). The server, CLI, and web GUI build
+without system libraries. A Linux build also pins the native GUI's X11, Wayland,
+keyboard, and GL libraries at build time by default (see
+[Packaging the native GUI](#packaging-the-native-gui)), so it needs
+`pkg-config` and the development packages of those libraries:
+
+- `pkg-config`
+- X11: `libx11-dev`, `libxcursor-dev`, `libxi-dev`, `libxcb1-dev`
+- keyboard: `libxkbcommon-dev` (built with X11 support)
+- graphics: `libgl-dev` and `libegl-dev` (Mesa)
+- Wayland: `libwayland-dev`
 
 ```sh
 cargo build
 ```
+
+Set `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` to build without those packages, for
+example when cross-compiling: the GUI libraries are then resolved with `dlopen`
+at runtime, as before, and the native window needs them in the system library
+path.
 
 Run the validation checks required by `WORKFLOW.md`:
 
@@ -175,6 +189,39 @@ cargo check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
+
+### Packaging the native GUI
+
+`account gui --native` and `auth gui --native` need X11 or Wayland plus GL/EGL.
+The windowing stack loads them with `dlopen`, which searches the calling
+executable's runtime path and the system library cache — not the linker's input
+paths. A package store appears in neither, so a Linux build links the libraries
+and embeds the build-time directories:
+
+| Backend | pkg-config modules |
+|---|---|
+| X11 | `x11`, `xcursor`, `xi`, `xcb`, `x11-xcb`, `xkbcommon-x11` |
+| Wayland | `wayland-client`, `wayland-egl`, `wayland-cursor` |
+| Shared | `xkbcommon`, `egl`, `gl` |
+
+`build.rs` resolves those modules, links them with `--no-as-needed`, and emits
+their directories as `RUNPATH`. The resulting binary maps the pinned libraries
+at startup, so the stack's `dlopen` calls resolve to those exact objects and no
+`LD_LIBRARY_PATH` is needed. A missing module fails the build instead of failing
+when the first window opens. Non-Linux targets never pin.
+
+For Guix, add `pkg-config` and the library packages as inputs; no build phase is
+needed because pinning is the default. This outline is not yet verified; adapt
+the package names and inputs to your definition:
+
+```scheme
+(native-inputs (list pkg-config))
+(inputs (list libx11 libxcursor libxi libxcb libxkbcommon mesa wayland))
+```
+
+Both backends stay compiled in, so both library sets are linked. A Wayland-only
+or X11-only session still works; the unused backend's libraries are mapped but
+never opened.
 
 ## Usage
 
@@ -199,7 +246,7 @@ cargo run -- server run
 ```
 
 `server run` does not prompt for upstream credentials. For every active or
-pending account without a runtime credential or environment fallback, it prints
+pending account without a runtime credential, saved system-keyring password, or environment fallback, it prints
 the command needed to authenticate. Supply credentials from another terminal:
 
 ```sh
@@ -217,7 +264,15 @@ Secrets passed with `--secret-file` must come from a file that is not
 group/world writable. `--secret-fd` supplies a secret through an inherited file
 descriptor. The environment variable
 `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` remains a non-interactive
-fallback. Runtime credentials disappear when the server exits.
+fallback. Password and auto-password submissions are verified immediately by a
+real upstream IMAP login. The password is not copied into `CredentialStore`;
+the authenticated session is reused by scheduled sync, client-demanded sync,
+and lazy content fetches. A new connection uses the system Secret Service, the
+environment fallback, or a new prompt when no saved password is available.
+Cached mail remains readable without upstream access. Use `--save-password`
+to opt in to Secret Service persistence after successful login; it is disabled
+by default. `auth revoke` invalidates the session and requests deletion of any
+saved password without deleting cached data.
 
 ### Dynamic authentication attention
 
@@ -226,9 +281,10 @@ listener are ready, missing credentials and later upstream authentication
 rejections trigger the account's prompt policy. A successful local IMAP client
 login for an account that still has no runtime credential applies the same
 policy, so a mail client can open the authentication window when it starts
-using an account. Supplying a credential logs and notifies that it was stored;
-the first successful synchronization then reports upstream acceptance, while an
-upstream rejection is logged and notified. The server prints the `auth start` command and keeps serving
+using an account. Supplying a password performs an immediate upstream login;
+only successful verification activates the account and adopts its authenticated
+session. Rejection and Secret Service save failures are reported without being
+reported as authentication success. The server prints the `auth start` command and keeps serving
 cached data. A successful start also sends a best-effort desktop notification
 with the local listener address. Local message listing uses UID ranges, so
 `UID FETCH 1:*` works for mailboxes with large UIDs, including Sent and archive
@@ -293,6 +349,10 @@ cargo run -- auth prompt work
 ```
 
 The one-shot prompt is a native eframe window and requires a graphical session.
+A package build can pin its X11, Wayland, keyboard, and GL libraries at build
+time so no runtime library search path is needed; see
+[Packaging the native GUI](#packaging-the-native-gui). A Guix package build and
+a Wayland session are not yet verified (G144, milestone 39).
 
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:
@@ -311,6 +371,17 @@ OAuth device-code enrollment is available through
 `auth start --method oauth --oauth-device-endpoint ...`. Existing refresh tokens
 can also be supplied directly. Client-certificate private keys are read from a
 protected PEM file and kept in memory only.
+
+### Secret Service password persistence
+
+Password saving is opt-in with `auth start ACCOUNT --secret-prompt
+--save-password`, or the unchecked **Save password in system keyring after
+verification** GUI choice. The FreeDesktop Secret Service is used outside the
+project database and runtime credential map. A locked, unavailable, or missing
+keyring leaves cached-mail access intact; the next new upstream connection may
+require authentication again. A real desktop Secret Service was not available
+in the validation environment, so its loopback credential-provider and
+consent/failure tests supplement—not replace—desktop verification.
 
 ### Operator GUI
 

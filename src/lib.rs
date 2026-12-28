@@ -14,6 +14,7 @@ pub mod database;
 pub mod error;
 pub mod gui;
 pub mod internal;
+pub mod keyring;
 pub mod mailbox;
 mod message_parse;
 pub mod notifications;

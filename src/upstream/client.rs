@@ -59,8 +59,23 @@ impl ImapUpstream {
                 "upstream username must not be empty".to_string(),
             ));
         }
-
         let credential = credentials.credential(auth_reference).await?;
+        Self::connect_with_credential(config, username, credential, tls).await
+    }
+
+    /// Authenticate using credential material owned by this connection attempt.
+    pub async fn connect_with_credential(
+        config: &UpstreamConnectionConfig,
+        username: &str,
+        credential: UpstreamCredential,
+        tls: &TlsConnectorFactory,
+    ) -> Result<Self> {
+        if username.trim().is_empty() {
+            return Err(Error::Config(
+                "upstream username must not be empty".to_string(),
+            ));
+        }
+
         let client_tls = match credential.client_certificate() {
             Some((certificate, private_key)) => tls.with_client_certificate(
                 certificate.expose_secret().as_bytes(),
@@ -943,6 +958,33 @@ mod tests {
         )
         .await;
         assert!(client.is_ok(), "{client:?}");
+    }
+
+    #[tokio::test]
+    async fn connects_using_owned_one_use_password() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let mut client = ImapUpstream::connect_with_credential(
+            &settings(&server),
+            "user@example.com",
+            UpstreamCredential::Password(SecretString::from("secret")),
+            &trusting(&server),
+        )
+        .await
+        .unwrap();
+        assert!(client.capabilities().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_owned_password() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let result = ImapUpstream::connect_with_credential(
+            &settings(&server),
+            "user@example.com",
+            UpstreamCredential::Password(SecretString::from("wrong")),
+            &trusting(&server),
+        )
+        .await;
+        assert!(result.is_err());
     }
 
     struct AutoCredentialProvider {

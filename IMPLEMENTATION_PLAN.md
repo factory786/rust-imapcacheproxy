@@ -1526,7 +1526,7 @@ namespace.
 
 ## Milestone 26 — Post-Release Hardening and Operator GUI
 
-**Goals:** G121 (obsolete), G122, G123.
+**Goals:** G122, G123. G121 was retired after the vault was removed.
 
 **Exit condition:** Upstream
 authentication can be selected from server capabilities without downgrading
@@ -1539,8 +1539,8 @@ and native desktop GUIs.
 
 **Dependencies:** G118, G119.
 
-**Status:** 🟡 Partial. G122 and G123 are achieved. G121 remains post-release
-backlog; not required for Milestones 1–25.
+**Status:** ✅ Complete. G122 and G123 are achieved. G121 was retired as
+obsolete following operator instruction.
 
 **Implementation evidence (G122):** `AuthMethod::Auto` persists the method;
 `auth start --method auto` stores a password, OAuth refresh token, or client
@@ -1625,11 +1625,11 @@ and revisit conditions are in `DECISIONS.md`.
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete, vault superseded by G124 | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
 | 25 | Multi-user vault access | G120 | ✅ Complete, superseded by G124 | D042 |
-| 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
+| 26 | Post-release hardening and operator GUI | G122, G123 | ✅ Complete | D039, D065 |
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
+| 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | ✅ Complete | D068, D071, D072, D073 |
 | 31 | Bounded synchronization jobs, login-triggered authentication, lifetime notifications, and credential status feedback | G133, G134, G135, G136 | ✅ Complete | D074, D075, D076, D077 |
 | 32 | Fair mailbox scheduling and a single-account native prompt | G137 | ✅ Complete | D078, D079 |
 | 33 | Client-demand mailbox synchronization | G138 | ✅ Complete | D080 |
@@ -1637,12 +1637,20 @@ and revisit conditions are in `DECISIONS.md`.
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
+| 38 | One-use upstream passwords and Secret Service | G143 | 🟡 Partial | D085, D086 |
+| 39 | Guix-compatible native GUI library discovery | G144 | 🟡 Partial | D065, D087, D088 |
 
-Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
-G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
+Milestone 39 exit condition: the native operator GUI and one-shot prompt run
+from a representative Guix package using its declared graphical inputs, with
+no manually configured runtime library search path, and the G144 verification
+and documentation criteria are met. It follows milestone 38; it does not
+change the scope or order of existing milestones.
+
+Milestones 10–37 are complete. The operator confirmed that Sent Items displays
+messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
-26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
+26 is complete: G122 and G123 are achieved, and G121 was retired.
 Milestone 28 adds per-account dynamic authentication attention and the generic
 desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
 the native authentication prompt presentation, per-mailbox synchronization
@@ -1898,6 +1906,96 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-28: The operator confirmed Sent Items shows proper messages and
+G128 is complete. With G129–G132 already achieved, milestone 30 is complete.
+
+2026-12-28: The operator cancelled and retired G121 (vault unlock throttling
+and audit) because G124 removed the vault. The ID is reserved and not reused.
+Remove G121 from milestone 26; its remaining required goals G122 and G123 are
+achieved and its documented exit condition is met, so milestone 26 is complete.
+This does not imply G143 has removed runtime upstream password retention.
+
+Interactive planning amendment: operator requested a Guix-compatible build-time
+GUI library configuration. Append milestone 39 and G144 after milestone 38;
+no existing milestone scope or order changes. The implementation approach is
+open under D087. Verified source evidence: winit 0.30.13's X11 feature and
+glutin 0.32.3's X11 feature use `x11-dl`. A Guix executable and project Guix
+package definition were not found in this environment. This amendment plans the
+work; it does not assert that the GUI is already package-compatible.
+
+Interactive maintenance for milestone 38: the registry status is corrected to
+`🟡 Partial` to match G143's existing status and merged evidence. This is a
+mechanical consistency correction; milestone scope, order, and goal assignment
+are unchanged. Remaining work is divided into G143 tasks rather than new goals
+because all tasks are interdependent parts of the existing acceptance criteria.
+
+2026-12-28: Milestone 39 decision record for G144 (D087 decided, D088 ruled out).
+The operator needs a Guix package definition that declares the graphical
+libraries and gets a working native prompt and operator window without a runtime
+library search path.
+
+- **Verified dependency graph (source, not documentation):** winit 0.30.13
+  `x11/xdisplay.rs` opens `Xlib`, `Xcursor`, `Xlib_xcb`, and `XInput2` through
+  `x11-dl` 2.21.0, which has no linking feature; winit's `x11` feature adds
+  `x11rb` with `dl-libxcb`, which opens `libxcb.so.1`; `xkbcommon-dl` 0.4.2
+  opens `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`; glutin 0.32.3 opens
+  `libGL.so.1` and `libEGL.so.1` with `libloading`, and its `wayland-sys`
+  dependency hardcodes the `dlopen` feature, which opens `libwayland-client`,
+  `libwayland-egl`, and `libwayland-cursor`.
+- **Chosen mechanism:** a default Linux build step that makes `build.rs`
+  resolve those libraries with `pkg-config`, link them with `--no-as-needed`,
+  and emit their build-time directories as `RUNPATH` entries. The loader maps
+  the pinned libraries before `main`, so the later `dlopen` calls resolve to
+  them and no runtime search path is needed. A missing module fails the build.
+  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds that
+  cannot supply the GUI development packages.
+- **Why a build-script flag rather than a Cargo feature:** the project's
+  mandatory validation command runs `cargo clippy --all-targets --all-features`,
+  which would enable the feature and fail on machines without the GUI
+  development packages. The environment variable keeps validation independent
+  of the graphical toolchain when needed.
+- **Ruled out:** removing `dlopen` itself by patching `x11-dl`, `x11rb`,
+  `xkbcommon-dl`, `wayland-sys`, and glutin (D088).
+- **Operator decision (2026-12-28):** pinning is the default, so a Guix package
+  definition needs no build-phase hook. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`
+  restores runtime loading for builds without the development packages.
+- **Unverified:** a real Guix package build and closure inspection, and a
+  Wayland session. These remain required before G144 is marked achieved.
+
+#### Milestone 38 — remaining implementation sequence (G143)
+
+1. **Connection lifecycle:** Integrate one shared, per-account session pool
+   into scheduled sync, demanded sync, and on-demand content fetch. Count every
+   live upstream connection against the limit, including idle and auxiliary
+   connections. Preserve newest-demand parallelism or safe preemption and full
+   UID reconciliation when a separate QRESYNC connection cannot be opened.
+   Invalidate on revoke, account removal or configuration change, shutdown,
+   cancellation, timeout, or uncertain protocol state. Test these real paths,
+   including limit changes and repeated jobs after credential disposal.
+2. **One-use authentication:** Transfer a submitted password directly to a
+   single login attempt; remove password and auto-password entries from the
+   reusable runtime credential map. Availability checks must not consume or
+   prompt. Preserve OAuth, client certificates, local login and environment
+   behavior. Test success, rejection, cancellation, reconnection, and isolation
+   from non-password credentials. Do not expose passwords in logs or status.
+3. **Secret Service and consent:** Wire startup and reconnect lookups, distinguish
+   missing, locked, unavailable and rejected credentials, and retain cached-mail
+   access. Offer an unchecked, explicit save choice only after successful GUI
+   login; save only after consent, report save failures, and clear transient
+   material on rejection, decline, cancellation, or completion. Revocation must
+   invalidate sessions and report any failed keyring deletion. Verify using a
+   real Secret Service instance when available; document environmental limits.
+4. **End-to-end and delivery:** Exercise local client demand, parallel and
+   one-slot preemption, cache hits, reconnect after session loss, account
+   removal/reconfiguration, shutdown, and authentication-method regressions.
+   Update behavior and operational documentation, run formatting, check, strict
+   Clippy and full tests, and obtain security review before merging. Keep G143
+   and milestone 38 partial until every acceptance criterion is verified.
+
+The numbered tasks are implementation checkpoints, not separately complete
+security guarantees. Integrate dependent pieces without exposing a half-wired
+password flow as complete. D085 and D086 remain authoritative.
 
 Interactive amendment: append Milestone 37 for G142 (D084). Exit condition:
 server and operator commands use the same CLI/TOML/path precedence, preserve

@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -3997,7 +3997,8 @@ adapter tests passing. The real-client test remains ignored by design.
 current user can access; use `auth user grant` and `auth user revoke` for
 per-account changes. Changing the currently running server user's passphrase
 requires a subsequent unlock with the new passphrase. Failed-unlock rate
-limiting is tracked as G121; cached-content encryption remains out of scope.
+limiting was formerly tracked as G121, retired after the vault was removed;
+cached-content encryption remains out of scope.
 
 **Commit:** `f41a080`.
 
@@ -4076,22 +4077,11 @@ required for the Milestone 25 exit condition and are not part of the original
 G117–G120 request. They are recorded so the remaining security and
 compatibility work is explicit.
 
-## G121 — Throttle failed vault unlocks and record authentication audit events ⏸️ Deferred
-
-**Decision links:** D030, D041, D057.
-
-**Status note:** Obsolete. The vault was removed by G124, so unlock throttling
-and vault audit events no longer apply. Deferred rather than implemented.
-
-**Acceptance criteria:**
-- Repeated failed vault unlocks are delayed with bounded exponential backoff.
-- Throttling applies to CLI, runtime control-socket unlock, and server startup.
-- Unknown users and wrong passphrases produce indistinguishable responses.
-- Audit events record time, known username (if any), source, and outcome.
-- Audit events never include passphrases, keys, tokens, or secret contents.
-- A successful unlock clears the failure counter for that source.
-- Tests cover throttling, reset after success, concurrent attempts, and
-  non-disclosure.
+**Retired identifier G121:** Vault unlock throttling and vault authentication
+logging were cancelled by the operator on 2026-12-28 because G124 removed the
+vault. G121 was not implemented and its identifier must not be reused. This
+does not change the security requirements for current authentication. See the
+milestone decision log in `IMPLEMENTATION_PLAN.md` §16.2.
 
 ## G122 — Select upstream authentication from server capabilities ✅
 
@@ -4437,13 +4427,15 @@ exposed.
 
 **Commit:** `3313d62`; merge commit `e372eb1`.
 
-## G128 — Fix large-UID mailbox listing and authentication prompt presentation 🟡 Partial
+## G128 — Fix large-UID mailbox listing and authentication prompt presentation ✅ Achieved
 
 **Reopened (2026-12-15):** The large-UID parser and prompt changes are
 implemented, but the operator reported that Sent Items still showed no message
 list. Follow-up G129 found that a mailbox-specific synchronization failure
-aborted the rest of the account pass. G128 remains partial until the operator
-confirms that affected folders now list messages.
+aborted the rest of the account pass.
+
+**Operator confirmation (2026-12-28):** Sent Items now shows the proper
+messages. The operator confirmed G128 is complete.
 
 **Decision links:** D071.
 
@@ -4932,6 +4924,133 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 **Branch:** `feature/G142-user-config`.
 **Implementation commit:** `762203e`.
 
+## G143 — Use upstream passwords without a runtime cache 🟡 Partial
+
+**Decision links:** D085, D086. **Milestone:** 38.
+
+**Remaining tasks:** See the milestone 38 implementation sequence in
+`IMPLEMENTATION_PLAN.md` §16.2. Session lifecycle, one-use submission, keyring
+consent, and end-to-end validation are checkpoints within this goal; none
+individually completes its password-lifetime guarantee.
+
+**Partial implementation:** `src/upstream/sync.rs` has a cancellation-safe
+session-reuse primitive and a real loopback IMAP regression proving a second
+sync can run after its runtime credential is removed. QRESYNC falls back to a
+full UID reconciliation for that primitive when another connection cannot be
+authenticated. This primitive is not connected to the scheduler; production
+still retains runtime passwords. Secret Service, consent, reconnection and
+revocation wiring remain unimplemented. Targeted reuse and QRESYNC tests passed;
+`cargo fmt --check` and library Clippy passed before the final scoped fallback
+refinement. No full-suite or live Secret Service verification was performed.
+
+**Additional partial implementation:** Branch `feature/G143-no-cache-credentials`
+contains an experimental Secret Service adapter, an owned-credential connection
+entry point, and a reusable session pool with real loopback IMAP tests. The
+production scheduler, control plane, prompt consent, revocation, and lazy
+content path are not wired to these components. The existing server still
+retains submitted passwords in memory. The session pool's dynamic connection
+limit changes now invalidate active leases and fail closed until they finish;
+its integration with invalidation still needs review before use. Secret Service has not been verified against a live keyring. `cargo fmt --check`,
+`cargo check --offline`, strict offline Clippy, and `cargo test --offline` passed
+(419 tests passed, one opt-in test ignored). No production password-lifetime
+guarantee follows from these tests.
+
+**Further partial work:** Branch `feature/G143-bgs-session-integration` adds a
+cancellation observer that can run while a leased session is mutably borrowed,
+and a pooled synchronization wrapper. Real TLS tests cover invalidation and
+reuse after removing the runtime credential. The wrapper is not yet integrated
+into production operations. `cargo fmt --check`, `cargo check --offline`, strict
+offline Clippy, and `cargo test --offline` passed (423 passed, one ignored).
+This does not satisfy the goal on its own.
+
+**Acceptance criteria:** An upstream password is obtained from Secret Service
+or supplied through the existing authentication prompt. It is never retained
+for future connections. Secret Service writes require operator consent and
+successful upstream authentication. Without a saved password, cached mail
+remains available when a new connection requires authentication. Local IMAP
+login, OAuth, and client-certificate handling are out of scope.
+
+## G144 — Guix-compatible native GUI library discovery 🟡 Partial
+
+**Decision links:** D065, D087, D088. **Milestone:** 39. **Dependencies:** G123.
+**Requirements/design:** `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5.
+
+**Goal:** Provide build-time support for packaging the native operator GUI and
+one-shot authentication prompt with declared Guix graphical library inputs,
+without requiring users to set a runtime library search path manually.
+
+**Acceptance criteria:**
+- Inspect the actual eframe/winit/glutin dependency versions and features,
+  including X11, Wayland, keyboard and graphics libraries loaded dynamically.
+  Determine which libraries need direct linking, embedded lookup paths, or
+  package integration; do not assume a winit feature disables every `dlopen`.
+- Implement a documented, reproducible build configuration that exposes the
+  necessary runtime libraries through Guix package inputs and preserves existing
+  native GUI and prompt behavior. Keep other platforms and the web GUI working.
+- Build a representative Guix package with its declared inputs; inspect its
+  closure and runtime library resolution. Launch both the native operator GUI
+  and authentication prompt on supported X11 and Wayland sessions without a
+  manually configured library search path. Record unavailable environments and
+  backend-specific limitations rather than claiming unverified support.
+- Run applicable build and regression checks and document package inputs,
+  build options, deployment behavior, and limitations. Preserve credential and
+  authentication handling.
+
+**Status:** `🟡 Partial`. The build configuration is implemented and verified on
+Debian with a simulated package prefix. A real Guix package build and closure
+inspection remain outstanding.
+
+**Implementation:** `build.rs` pins the libraries on every Linux target by
+default. `build/gui_libs.rs` supplies the twelve pkg-config modules covering
+every library the eframe/winit/glutin stack opens with `dlopen`, `pkg_config`
+resolves them, and the script emits `-Wl,--no-as-needed`, the build-time `-L`
+directories, `-Wl,-rpath` for each of those directories, and one `-l` per
+library. The libraries therefore become `DT_NEEDED` entries and are mapped
+before `main`, so the later `dlopen` calls resolve to the build-time objects. A
+missing module aborts the build with a message naming it and pointing at the
+opt-out. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds
+that cannot supply the development packages, such as cross-compilation; other
+targets never pin. The web GUI and authentication handling are unchanged.
+`Cargo.toml` adds `pkg-config` as a Linux build dependency.
+`tests/gui_build_config.rs` shares the module table through
+`#[path = "../build/gui_libs.rs"]`.
+
+**Tests:** `tests/gui_build_config.rs` covers opt-out value parsing, module
+uniqueness, and coverage of every dlopened library (3 tests).
+
+**Verification (Debian 13, Rust 1.101.0):**
+- `cargo fmt --check`, `cargo check`, strict offline Clippy with
+  `--all-targets --all-features`, and `cargo test --offline` passed (427
+  passed, 0 failed, one opt-in real-client test ignored).
+- Default build with no environment variable: `readelf -d` reports `RUNPATH`
+  with the system library directory and `DT_NEEDED` entries for all twelve
+  libraries, and the operator window opened on X11.
+- `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` build with an empty `PKG_CONFIG_LIBDIR`, so
+  no development package was consulted: no GUI `DT_NEEDED` entry and no
+  `RUNPATH`, which is the previous runtime-loading behaviour, and the operator
+  window still opened on X11.
+- Simulated package prefix: the twelve `.pc` files were rewritten to
+  `/tmp/gui-store/lib`, the matching shared objects were copied there, and the
+  binary was built with `PKG_CONFIG_PATH` pointing at that prefix. `readelf -d`
+  reported `RUNPATH /tmp/gui-store/lib` and `DT_NEEDED` entries for all twelve
+  libraries, and `ldd` resolved each of them from the prefix.
+- Native operator GUI and one-shot prompt ran on X11 (`Xvfb :99`) with
+  `LD_LIBRARY_PATH` unset. `xwininfo` reported the `imapcacheproxy operator`
+  window (1120x780) and the `Sign in to work` prompt (440x300), and
+  `LD_DEBUG=libs` showed every pinned library initialized from the prefix.
+- Native GUI and prompt ran on Wayland (`weston --backend=headless-backend.so`)
+  with `DISPLAY` and `LD_LIBRARY_PATH` unset. `WAYLAND_DEBUG=1` showed
+  `xdg_wm_base.get_xdg_surface`, `xdg_toplevel` creation, and 366 committed
+  frames.
+- A build with `PKG_CONFIG_LIBDIR` pointing at an empty directory failed with
+  the module-name error instead of producing a binary.
+
+**Remaining:** A real Guix package build, closure inspection, and Guix
+`validate-runpath` were not possible here because Guix is unavailable. A real
+X11 and Wayland desktop session, the resulting closure size, and a
+Wayland-only or X11-only closure were not verified. The goal stays `🟡` until
+those checks are performed.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:
@@ -4955,8 +5074,8 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 
 The account management, cached-only access, credential vault, and
 authentication goals G115–G120 are achieved in Milestones 22–25. G122 and G123
-are achieved. Milestone 26 remains partial because G121 is not implemented and
-is not required for the initial usable release.
+are achieved. Milestone 26 is complete; G121 was retired when the vault was
+removed and is not required for the initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

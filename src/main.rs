@@ -35,14 +35,15 @@ use imapcacheproxy::storage::{
 use imapcacheproxy::sync::{epoch_seconds, run_demand_worker, run_scheduler, SyncReport};
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
-    environment_key, sync_configured_accounts_with_scheduler, sync_demanded_mailbox,
-    ConnectionLimiter, CredentialProvider, ImapUpstream, PromptCredentialProvider,
-    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
+    environment_key, sync_configured_accounts_with_pool, sync_demanded_mailbox_with_pool,
+    CredentialProvider, ImapUpstream, PromptCredentialProvider, SessionPool, TlsConnectorFactory,
+    UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
 };
 
 struct LazyContentSource {
     tls: TlsConnectorFactory,
     credentials: Arc<dyn CredentialProvider>,
+    sessions: Arc<SessionPool>,
 }
 
 #[async_trait::async_trait]
@@ -61,17 +62,34 @@ impl UpstreamContentSource for LazyContentSource {
             allow_plaintext: account.tls.allow_plaintext,
             connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
         };
-        let mut source = ImapUpstream::connect(
-            &config,
-            &account.username,
-            &account.auth,
-            self.credentials.as_ref(),
-            &self.tls,
-        )
-        .await?;
-        source.select_mailbox(&mailbox.remote_name).await?;
-        let content = source.fetch_content(uid).await?;
-        Ok(content.content)
+        let mut lease = self
+            .sessions
+            .checkout(account.id, account.connection_limit)
+            .await?;
+        let cancellation = lease.cancellation();
+        let result = tokio::select! {
+            biased;
+            _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
+            result = async {
+                if lease.session.is_none() {
+                    lease.session = Some(ImapUpstream::connect(
+                        &config,
+                        &account.username,
+                        &account.auth,
+                        self.credentials.as_ref(),
+                        &self.tls,
+                    ).await?);
+                }
+                let source = lease.session.as_mut().ok_or_else(|| Error::Unavailable("missing upstream session".into()))?;
+                source.select_mailbox(&mailbox.remote_name).await?;
+                let content = source.fetch_content(uid).await?;
+                Ok(content.content)
+            } => result,
+        };
+        if result.is_ok() {
+            lease.checkin();
+        }
+        result
     }
 }
 
@@ -80,10 +98,12 @@ struct SyncSchedulerRuntime {
     demand_handle: tokio::task::JoinHandle<()>,
     shutdown: tokio::sync::watch::Sender<bool>,
     scheduler: Arc<SyncScheduler>,
+    sessions: Arc<SessionPool>,
 }
 
 impl SyncSchedulerRuntime {
     fn request_shutdown(&self) {
+        self.sessions.clear();
         let _ = self.shutdown.send(true);
     }
 }
@@ -98,6 +118,7 @@ impl Drop for SyncSchedulerRuntime {
 
 async fn start_sync_scheduler(
     service: Arc<MailboxService>,
+    sessions: Arc<SessionPool>,
     credentials: Arc<dyn CredentialProvider>,
     polling_interval: Duration,
     full_reconciliation_interval: Duration,
@@ -156,8 +177,8 @@ async fn start_sync_scheduler(
     let failure_scheduler = Arc::clone(&scheduler);
     let runtime_scheduler = Arc::clone(&scheduler);
     let pass_scheduler = Arc::clone(&scheduler);
-    let limiter = Arc::new(ConnectionLimiter::new());
-    let demand_limiter = Arc::clone(&limiter);
+    let pass_sessions = Arc::clone(&sessions);
+    let demand_sessions = Arc::clone(&sessions);
     let demand_service = Arc::clone(&service);
     let demand_credentials = Arc::clone(&credentials);
     let demand_tls = tls.clone();
@@ -169,7 +190,7 @@ async fn start_sync_scheduler(
             let service = Arc::clone(&service);
             let credentials = Arc::clone(&credentials);
             let tls = tls.clone();
-            let limiter = Arc::clone(&limiter);
+            let sessions = Arc::clone(&pass_sessions);
             let failure_scheduler = Arc::clone(&failure_scheduler);
             let pass_scheduler = Arc::clone(&pass_scheduler);
             let attention = Arc::clone(&attention);
@@ -180,12 +201,12 @@ async fn start_sync_scheduler(
                     .into_iter()
                     .find(|account| account.id == job.account)
                     .ok_or_else(|| anyhow::anyhow!("account {} disappeared", job.account))?;
-                let outcomes = sync_configured_accounts_with_scheduler(
+                let outcomes = sync_configured_accounts_with_pool(
                     service.as_ref(),
                     credentials.as_ref(),
                     &tls,
                     std::slice::from_ref(&account),
-                    limiter.as_ref(),
+                    sessions.as_ref(),
                     Some(pass_scheduler.as_ref()),
                 )
                 .await;
@@ -269,7 +290,7 @@ async fn start_sync_scheduler(
             let service = Arc::clone(&demand_service);
             let credentials = Arc::clone(&demand_credentials);
             let tls = demand_tls.clone();
-            let limiter = Arc::clone(&demand_limiter);
+            let sessions = Arc::clone(&demand_sessions);
             let attention = Arc::clone(&demand_attention);
             async move {
                 let account = service
@@ -279,11 +300,11 @@ async fn start_sync_scheduler(
                     .into_iter()
                     .find(|account| account.id == account_id)
                     .ok_or_else(|| format!("account {account_id} disappeared"))?;
-                let ran = sync_demanded_mailbox(
+                let ran = sync_demanded_mailbox_with_pool(
                     service.as_ref(),
                     credentials.as_ref(),
                     &tls,
-                    limiter.as_ref(),
+                    sessions.as_ref(),
                     &account,
                     mailbox_id,
                 )
@@ -303,6 +324,7 @@ async fn start_sync_scheduler(
         demand_handle,
         shutdown,
         scheduler: runtime_scheduler,
+        sessions,
     }))
 }
 
@@ -922,6 +944,7 @@ async fn start_account_auth_from_add(args: &imapcacheproxy::cli::AccountAddArgs)
         oauth_token_endpoint: args.oauth_token_endpoint.clone(),
         oauth_client_id: args.oauth_client_id.clone(),
         oauth_scope: args.oauth_scope.clone(),
+        save_password: false,
         output: args.output.clone(),
     })
     .await
@@ -1989,7 +2012,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
     .await?
     .ok_or_else(|| {
         anyhow::anyhow!(
-            "no running server control socket was found; start `server run` first so the credential can be held in memory"
+            "no running server control socket was found; start `server run` first so the upstream login can be verified"
         )
     })?;
     ensure_control_ok(&response)?;
@@ -1999,15 +2022,20 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             serde_json::json!({
                 "account": args.name,
                 "method": method.as_str(),
-                "state": "stored",
-                "upstream_verification": "pending",
+                "state": "authenticated",
+                "upstream_verification": "succeeded",
             })
         );
     } else {
         println!(
-            "account {} credential stored for this server run ({}); upstream verification is pending",
+            "account {} upstream authentication succeeded ({}){}",
             args.name,
-            method.as_str()
+            method.as_str(),
+            if args.save_password {
+                "; password saved in the system keyring"
+            } else {
+                ""
+            }
         );
     }
     Ok(())
@@ -2055,6 +2083,7 @@ async fn activate_environment_credentials(
     database: &Database,
     accounts: &[AccountConfig],
     store: &CredentialStore,
+    vault: &dyn imapcacheproxy::keyring::PasswordVault,
 ) {
     for account in accounts {
         if !matches!(
@@ -2077,6 +2106,7 @@ async fn activate_environment_credentials(
             continue;
         };
         if store.get(reference.as_str()).is_some()
+            || vault.contains(reference.as_str()).await
             || std::env::var(environment_key(reference.as_str())).is_ok()
         {
             activate_authenticated_account(database, &account.name, method).await;
@@ -2088,6 +2118,7 @@ async fn report_missing_credentials(
     database: &Database,
     accounts: &[AccountConfig],
     store: &CredentialStore,
+    vault: &dyn imapcacheproxy::keyring::PasswordVault,
 ) -> Vec<String> {
     let mut pending = Vec::new();
     for account in accounts {
@@ -2111,6 +2142,7 @@ async fn report_missing_credentials(
             continue;
         };
         if store.get(reference.as_str()).is_some()
+            || vault.contains(reference.as_str()).await
             || std::env::var(environment_key(reference.as_str())).is_ok()
         {
             continue;
@@ -2263,13 +2295,25 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     let database = Arc::new(database);
     let credential_store = Arc::new(CredentialStore::new());
     database.reset_transient_auth_states().await?;
-    activate_environment_credentials(&database, &account_configs, &credential_store).await;
+
     account_configs = database
         .account_configs()
         .await
         .context("failed to reload account definitions after authentication")?;
-    let credentials: Arc<dyn CredentialProvider> =
-        Arc::new(PromptCredentialProvider::new(Arc::clone(&credential_store)));
+    let password_vault = Arc::new(imapcacheproxy::keyring::SecretServiceVault::default());
+    activate_environment_credentials(
+        &database,
+        &account_configs,
+        &credential_store,
+        password_vault.as_ref(),
+    )
+    .await;
+    let credentials: Arc<dyn CredentialProvider> = Arc::new(PromptCredentialProvider::with_vault(
+        Arc::clone(&credential_store),
+        Arc::clone(&password_vault) as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
+    ));
+    let sessions = Arc::new(SessionPool::new());
+    let tls = Arc::new(TlsConnectorFactory::from_system(None).context("initialize upstream TLS")?);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))
         .with_shared_policies(Arc::clone(&policies))
@@ -2279,6 +2323,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
             service = service.with_content_source(Arc::new(LazyContentSource {
                 tls,
                 credentials: Arc::clone(&credentials),
+                sessions: Arc::clone(&sessions),
             }));
         }
         Err(error) => log::warn!("lazy content retrieval disabled: {error}"),
@@ -2460,6 +2505,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     ));
     let sync_scheduler = start_sync_scheduler(
         Arc::clone(&service),
+        Arc::clone(&sessions),
         Arc::clone(&credentials),
         config.polling_interval,
         config.full_reconciliation_interval,
@@ -2508,6 +2554,10 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 cached_only_serving_allowed: config.cached_only_serving,
                 credentials: Arc::clone(&credentials),
                 credential_store: Arc::clone(&credential_store),
+                sessions: Arc::clone(&sessions),
+                tls: Arc::clone(&tls),
+                password_vault: Arc::clone(&password_vault)
+                    as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
                 attention: Some(Arc::clone(&attention)),
             },
         ));
@@ -2552,8 +2602,13 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         server.local_addr, local_user
     );
     log::info!("local IMAP listener: {}", server.local_addr);
-    let missing_credentials =
-        report_missing_credentials(&database, &account_configs, &credential_store).await;
+    let missing_credentials = report_missing_credentials(
+        &database,
+        &account_configs,
+        &credential_store,
+        password_vault.as_ref(),
+    )
+    .await;
     if mode == RunMode::Full {
         attention.startup_notice(&server.local_addr.to_string());
         for account in missing_credentials {

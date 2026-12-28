@@ -13,6 +13,7 @@ use super::discovery::discover_and_persist_mailboxes;
 use super::limiter::ConnectionLimiter;
 use super::qresync::select_qresync;
 use super::scheduler::SyncScheduler;
+use super::session_pool::SessionPool;
 use super::tls::TlsConnectorFactory;
 use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 
@@ -185,6 +186,11 @@ pub struct QresyncAccess<'a> {
     pub auth_reference: &'a crate::mailbox::AuthReference,
     pub credentials: &'a dyn CredentialProvider,
     pub tls: &'a TlsConnectorFactory,
+    pub require_available_for_qresync: bool,
+    pub allow_qresync: bool,
+    pub pool: Option<&'a SessionPool>,
+    pub account_id: Option<AccountId>,
+    pub connection_limit: u16,
 }
 
 /// Connect and synchronize every configured account concurrently.
@@ -286,6 +292,11 @@ pub async fn sync_demanded_mailbox(
         auth_reference: &account.auth,
         credentials,
         tls,
+        require_available_for_qresync: false,
+        allow_qresync: true,
+        pool: None,
+        account_id: None,
+        connection_limit: account.connection_limit,
     };
     let mailboxes = service.list_account_mailboxes(account.id).await?;
     let Some(mailbox) = mailboxes.iter().find(|mailbox| {
@@ -365,6 +376,11 @@ async fn connect_and_sync_with_scheduler(
         auth_reference: &account.auth,
         credentials,
         tls,
+        require_available_for_qresync: false,
+        allow_qresync: true,
+        pool: None,
+        account_id: None,
+        connection_limit: account.connection_limit,
     };
     let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
     let _ = source.logout().await;
@@ -427,6 +443,161 @@ fn connection_config(account: &Account) -> UpstreamConnectionConfig {
         allow_plaintext: account.tls.allow_plaintext,
         connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
     }
+}
+
+/// Synchronize with a reusable authenticated session. A canceled or failed job
+/// drops its checked-out session rather than returning an uncertain protocol stream.
+pub async fn sync_account_reusing_session(
+    session: &mut Option<ImapUpstream>,
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+    scheduler: Option<&SyncScheduler>,
+) -> Result<AccountSyncReport> {
+    let config = connection_config(account);
+    let mut source = match session.take() {
+        Some(source) => source,
+        None => {
+            ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls)
+                .await?
+        }
+    };
+    let mut context = AccountSyncContext::new(service);
+    if let Some(scheduler) = scheduler {
+        context = context.with_scheduler(scheduler);
+    }
+    let access = QresyncAccess {
+        config: &config,
+        username: &account.username,
+        auth_reference: &account.auth,
+        credentials,
+        tls,
+        require_available_for_qresync: true,
+        allow_qresync: false,
+        pool: None,
+        account_id: Some(account.id),
+        connection_limit: account.connection_limit,
+    };
+    // The pooled path uses full UID reconciliation when no secondary slot is
+    // available; reconnects use Secret Service or another explicit credential.
+    let report = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await?;
+    *session = Some(source);
+    Ok(report)
+}
+
+/// Synchronize configured accounts through a shared authenticated-session pool.
+pub async fn sync_configured_accounts_with_pool(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    accounts: &[Account],
+    pool: &SessionPool,
+    scheduler: Option<&SyncScheduler>,
+) -> Vec<AccountSyncOutcome> {
+    join_all(accounts.iter().map(|account| async move {
+        let mut result =
+            sync_account_with_pool(pool, service, credentials, tls, account, scheduler).await;
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(is_transient_network_error)
+        {
+            result =
+                sync_account_with_pool(pool, service, credentials, tls, account, scheduler).await;
+        }
+        AccountSyncOutcome {
+            account: account.id,
+            result,
+        }
+    }))
+    .await
+}
+
+/// Synchronize through an account-scoped connection pool.
+pub async fn sync_account_with_pool(
+    pool: &super::session_pool::SessionPool,
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+    scheduler: Option<&SyncScheduler>,
+) -> Result<AccountSyncReport> {
+    let mut lease = pool.checkout(account.id, account.connection_limit).await?;
+    let cancellation = lease.cancellation();
+    let result = tokio::select! {
+        biased;
+        _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
+        result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, scheduler) => result,
+    };
+    if result.is_ok() {
+        lease.checkin();
+    }
+    result
+}
+
+/// Run a demanded mailbox using a free connection or an idle pooled session.
+pub async fn sync_demanded_mailbox_with_pool(
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    pool: &SessionPool,
+    account: &Account,
+    mailbox_id: crate::mailbox::MailboxId,
+) -> Result<bool> {
+    let Some(mut lease) = pool.try_checkout(account.id, account.connection_limit)? else {
+        return Ok(false);
+    };
+    let cancellation = lease.cancellation();
+    let result = tokio::select! {
+        biased;
+        _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
+        result = async {
+            if lease.session.is_none() {
+                let config = connection_config(account);
+                lease.session = Some(ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?);
+            }
+            let context = AccountSyncContext::new(service)
+                .with_mailbox_timeout(Some(DEMAND_MAILBOX_TIMEOUT))
+                .with_newest_first(true);
+            let access = QresyncAccess {
+                config: &connection_config(account),
+                username: &account.username,
+                auth_reference: &account.auth,
+                credentials,
+                tls,
+                require_available_for_qresync: true,
+                allow_qresync: false,
+                pool: Some(pool),
+                account_id: Some(account.id),
+                connection_limit: account.connection_limit,
+                    };
+            let mailboxes = service.list_account_mailboxes(account.id).await?;
+            let Some(mailbox) = mailboxes.iter().find(|mailbox| {
+                mailbox.id == mailbox_id && !mailbox.local_only && !mailbox.attributes.no_select
+            }) else {
+                return Ok(true);
+            };
+            let source = lease.session.as_mut().ok_or_else(|| Error::Unavailable("missing upstream session".into()))?;
+            let capabilities = source.capabilities().await?;
+            let result = sync_mailbox_bounded_inner(source, &context, account.id, mailbox, capabilities, Some(&access), None, None).await;
+            match result {
+                MailboxBounded::Completed(result) => {
+                    service.mark_mailbox_sync_completed(mailbox.id, result.status.uidnext, result.status.highest_modseq).await?;
+                    Ok(true)
+                }
+                MailboxBounded::Failed(error) => {
+                    service.mark_mailbox_sync_failed(mailbox.id, &error.to_string()).await?;
+                    Err(error)
+                }
+                MailboxBounded::Preempted => Ok(true),
+            }
+        } => result,
+    };
+    if result.is_ok() {
+        lease.checkin();
+    }
+    result
 }
 
 /// Wait for IDLE and synchronize when the upstream reports a change.
@@ -984,20 +1155,41 @@ async fn sync_mailbox(
     }
 
     let vanished = match (capabilities.qresync, cursor.highest_modseq, qresync) {
-        (true, Some(modseq), Some(access)) => Some(
-            select_qresync(&super::QresyncRequest {
-                config: access.config,
-                username: access.username,
-                auth_reference: access.auth_reference,
-                credentials: access.credentials,
-                tls: access.tls,
-                mailbox: &mailbox.remote_name,
-                uidvalidity,
-                modseq,
-            })
-            .await?
-            .vanished,
-        ),
+        (true, Some(modseq), Some(access)) => {
+            if access.allow_qresync
+                && (!access.require_available_for_qresync
+                    || access.credentials.is_available(access.auth_reference).await)
+            {
+                let request = super::QresyncRequest {
+                    config: access.config,
+                    username: access.username,
+                    auth_reference: access.auth_reference,
+                    credentials: access.credentials,
+                    tls: access.tls,
+                    mailbox: &mailbox.remote_name,
+                    uidvalidity,
+                    modseq,
+                };
+                if let Some(pool) = access.pool {
+                    if let Some(lease) = pool.try_checkout(
+                        access.account_id.unwrap_or(account),
+                        access.connection_limit,
+                    )? {
+                        // An auxiliary QRESYNC login consumes its own counted
+                        // connection. A checked-out lease cannot share this
+                        // primary command stream.
+                        drop(lease);
+                        Some(select_qresync(&request).await?.vanished)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(select_qresync(&request).await?.vanished)
+                }
+            } else {
+                None
+            }
+        }
         _ => None,
     };
 
@@ -1944,6 +2136,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reused_session_synchronizes_again_without_password() {
+        use crate::auth::{AuthMethod, CredentialStore, StoredCredential};
+        use crate::upstream::PromptCredentialProvider;
+        use secrecy::SecretString;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            account.auth.as_str(),
+            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let mut session = None;
+        let first =
+            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
+                .await
+                .unwrap();
+        assert_eq!(first.messages, 1);
+        assert!(store.remove(account.auth.as_str()));
+        let second =
+            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
+                .await
+                .unwrap();
+        assert_eq!(second.messages, 0);
+        assert!(session.is_some());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pooled_sync_reuses_session_after_password_removal() {
+        use crate::auth::{AuthMethod, CredentialStore, StoredCredential};
+        use crate::upstream::{PromptCredentialProvider, SessionPool};
+        use secrecy::SecretString;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            account.auth.as_str(),
+            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = SessionPool::new();
+        let first = sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+            .await
+            .unwrap();
+        assert_eq!(first.messages, 1);
+        assert!(store.remove(account.auth.as_str()));
+        let second = sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+            .await
+            .unwrap();
+        assert_eq!(second.messages, 0);
+        pool.invalidate(account.id);
+        assert!(
+            sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
+                .await
+                .is_err()
+        );
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pooled_demand_reuses_session_and_respects_connection_limit() {
+        let server = spawn_tls(TestServerOptions {
+            mailboxes: vec![
+                TestMailbox::new("INBOX", "\\HasNoChildren", 1, 10, Some(1)),
+                TestMailbox::new("Sent Items", "\\HasNoChildren", 2, 20, Some(2)),
+            ],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (mut account, _) = accounts(&database, server.addr.port(), 993).await;
+        account.connection_limit = 2;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = SessionPool::new();
+        sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None)
+            .await
+            .unwrap();
+        let mailbox = database
+            .list_mailboxes(account.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "Sent Items")
+            .unwrap();
+        assert!(sync_demanded_mailbox_with_pool(
+            &service,
+            &credentials,
+            &tls,
+            &pool,
+            &account,
+            mailbox.id,
+        )
+        .await
+        .unwrap());
+        let _first = pool.checkout(account.id, 2).await.unwrap();
+        let _second = pool.checkout(account.id, 2).await.unwrap();
+        assert!(!sync_demanded_mailbox_with_pool(
+            &service,
+            &credentials,
+            &tls,
+            &pool,
+            &account,
+            mailbox.id,
+        )
+        .await
+        .unwrap());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pooled_sync_stops_on_invalidation_during_fetch() {
+        let server = spawn_tls(TestServerOptions {
+            fetch_delay_mailboxes: vec![("INBOX".to_string(), 5000)],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = Arc::new(super::super::session_pool::SessionPool::new());
+        let invalidator = Arc::clone(&pool);
+        let account_id = account.id;
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            invalidator.invalidate(account_id);
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::Unavailable(_))));
+        task.await.unwrap();
+        assert!(!pool.has_session(account.id));
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn repeated_sync_does_not_duplicate_messages() {
         let server = spawn_tls(TestServerOptions {
             uids: vec![101, 102],
@@ -2033,6 +2385,11 @@ mod tests {
             auth_reference: &account.auth,
             credentials: &credentials,
             tls: &tls,
+            require_available_for_qresync: false,
+            allow_qresync: true,
+            pool: None,
+            account_id: Some(account.id),
+            connection_limit: account.connection_limit,
         };
         let report = sync_account_with_qresync(&mut source, &context, &account, Some(&access))
             .await

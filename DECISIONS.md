@@ -62,12 +62,11 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
-| 26 — Post-Release Hardening and Operator GUI | G121 | 🟡 Partial | D030, D041, D057 |
 | 26 — Post-Release Hardening and Operator GUI | G122, G123 | ✅ Achieved | D039, D065 |
 
 All required milestones 1–25 are complete according to `GOALS.md` and
-`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release work: G122 and G123
-are achieved, and G121 remains backlog.
+`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is complete: G122 and G123
+are achieved; G121 was retired after the vault was removed.
 
 ## 5. Decided
 
@@ -110,6 +109,7 @@ are achieved, and G121 remains backlog.
 | D070 | Proactive startup authentication attention, a startup D-Bus notice, RFC 2342 `NAMESPACE`, and one transient upstream retry are enabled. Startup still prints `auth start` directions and never prompts on the terminal. | The operator explicitly reported that `ask` policy must open a GUI prompt when the server starts, that startup must produce a visible notification, that `Broken pipe` synchronization failures must be handled, and that Claws Mail must discover the account namespace. `NAMESPACE` gives clients the account prefix directly; a single retry handles a transient upstream close without retrying authentication or TLS failures. | G127; `REQUIREMENTS.md` §11.2, §12; `DESIGN.md` §2.5, §3.2, §9.1, §10.4.1 |
 | D071 | Sequence sets and UID ranges are represented as ranges rather than expanded value sets. The native authentication prompt is borderless, centered, fixed at a medium size, and dismissible with Close or Escape. | Claws Mail requests `UID FETCH 1:*`; expanding that range hit an implementation limit for mailboxes with large UIDs, leaving folders such as Sent Items with an empty message list. Range parsing keeps the operation bounded. A borderless prompt centered on the monitor avoids StumpWM window management while remaining dismissible. | G128; `REQUIREMENTS.md` §6, §11.2; `DESIGN.md` §5.1, §10.4.1 |
 | D072 | Mailbox discovery and synchronization failures are isolated per mailbox. A mailbox that cannot be examined or synchronized is marked failed, its error is logged, and the pass continues with later mailboxes. A mailbox that loses the upstream connection is retried once on a fresh connection; if it still fails, the pass continues with later mailboxes on another fresh connection. Authentication and TLS failures still stop the account pass. The account result is an aggregated protocol error when any mailbox failed. | Claws Mail showed only folders listed before a broken mailbox. Operator `sync status --json` output showed `INBOX/data` failing with `Broken pipe` while every later mailbox stayed `NeverSynced`; the account retry restarted from the first mailbox and failed at the same point. Reconnecting lets later folders such as Sent Items synchronize without hiding the broken folder. | G129, G131; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.5 |
+| D087 | A Linux build pins the native GUI runtime libraries at build time. `build.rs` resolves the X11, Wayland, keyboard, and GL libraries with `pkg-config`, links them with `--no-as-needed`, and records their build-time directories as `RUNPATH` entries. The executable therefore starts with those exact libraries mapped and the later eframe/winit/glutin `dlopen` calls resolve to them, with no runtime search path. Pinning is the default, so a package definition only declares its inputs; `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds without the development packages. Other targets, the web GUI, and authentication handling are unchanged. | Verified dependency evidence: winit 0.30.13 calls `Xlib::open`, `Xcursor::open`, `Xlib_xcb::open`, and `XInput2::open`; x11rb 0.13.2 loads `libxcb.so.1`; xkbcommon-dl 0.4.2 loads `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`; glutin 0.32.3 loads `libGL.so.1` and `libEGL.so.1`; wayland-sys 0.31.8 loads `libwayland-client.so.0`, `libwayland-egl.so.1`, and `libwayland-cursor.so.0`. None of these crates offers a build-time linking switch, so a package store path is unreachable for `dlopen` without a pinned lookup path. Pinning keeps the change in the build, leaves other platforms untouched, and can be verified without Guix; it is the default so a package definition needs no build-phase hook, with the environment variable as the escape hatch for cross-compilation. | G144, milestone 39; `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5; `build.rs`, `build/gui_libs.rs` |
 
 ## 6. Partially decided
 
@@ -235,6 +235,7 @@ in locked mode and does not start upstream synchronization.
 | D061 | Legacy top-level account flags and `--accounts-file` as the account source of truth. | The database is authoritative; duplicate configuration sources caused ambiguity. | Never; import is the migration path. | G115 |
 | D062 | Requiring a server restart for account lifecycle changes. | The control plane exists specifically to apply changes at runtime. | Never for supported account operations. | G116 |
 | D063 | Automatic movement of submitted Outbox mail into Sent. | The current product contract leaves Sent placement to the client or a future explicit policy. | A Sent-mail policy is specified and tested. | G93 |
+| D088 | Patching `x11-dl`, `x11rb`, `xkbcommon-dl`, `wayland-sys`, and glutin to link their GUI libraries at build time instead of calling `dlopen`. | `x11-dl` 2.21.0 declares no linking feature at all, and the other crates hardcode their loaders, so removing `dlopen` requires vendoring five patched crates and tracking each upstream. A package definition would then have to consume patched sources instead of published crates, and the GUI would diverge from the maintained stack for no behavioral gain once the libraries are pinned. | An upstream release adds a build-time linking option, or the maintained stack changes its loading model. | G144, D087 |
 
 ## 10. Open questions for the operator
 
@@ -271,7 +272,7 @@ plan, and process documents.
 | §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
 | §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
 | §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
-| §4.6 operator GUI | D065 |
+| §4.6 operator GUI | D065, D087, D088 |
 | §5 online, offline, and degraded operation | D028, D060 |
 | §6 IMAP protocol requirements | D003, D028, D059, D071 |
 | §7 synchronization consistency | D015, D028, D072 |
@@ -304,14 +305,14 @@ plan, and process documents.
 | §10.2 local TLS review | D012, D048 |
 | §10.3 control socket security | D008, D021, D022 |
 | §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068, D071 |
-| §10.5 operator GUI | D065 |
+| §10.5 operator GUI | D065, D087, D088 |
 | §11.1 SMTP and Outbox | D020, D034, D063 |
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019 |
 | §11.1.5 CLI architecture | D019, D055, D084 |
-| §12 architectural decisions | D001–D084 |
+| §12 architectural decisions | D001–D086 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
@@ -325,6 +326,8 @@ plan, and process documents.
 | D082 | `SELECT`/`EXAMINE` waits up to ten seconds for a never-synchronized, locally empty mailbox. If synchronization still has not completed, it returns `NO [UNAVAILABLE]` with the last error. A completed empty synchronization returns `0 EXISTS`; `STATUS` never waits. | Discovery examines every mailbox and stores UIDVALIDITY before any message synchronization. A client opening such a mailbox therefore received a valid-looking `0 EXISTS`, and Claws Mail showed an empty folder even though the mailbox had never been synchronized. Deleting the client profile could not change the cached server response. | G140; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 | D083 | Demanded mailboxes use a ten-minute slice and fetch newest UIDs first. The pass skips a mailbox already claimed by the demand worker. SQLite keeps WAL and raises the busy timeout from five to sixty seconds. | A sixty-second demand slice stopped in the middle of an old backlog, so Claws Mail showed some Sent Items messages but not the latest. Concurrent pass and demand writes also produced `database is locked` and aborted the account pass. | G141; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 | D084 | CLI database and storage paths override TOML; use the explicit file or the per-user file, then the legacy pair if its database exists, otherwise the home cache pair. TOML may set the local username but never a password. | Server and operator commands must find the same database without repeating arguments. Existing database and message-store defaults stay paired. | G142; Milestone 37; `REQUIREMENTS.md` §4; `DESIGN.md` §11.1.5 |
+| D085 | For G143, Secret Service or the existing prompt supplies upstream passwords on demand. No upstream password cache or automatic keyring write. | An authenticated session does not need the password again; operator-approved Secret Service storage is the only persistent password source. This supersedes D023/D066 for upstream passwords when implemented. | **Decided**; G143, milestone 38 |
+| D086 | Reuse an authenticated upstream session across synchronization jobs; obtain a credential again only when opening a new connection. | The operator chose reuse to avoid prompting at every periodic job without caching the password. Sessions must obey connection limits, be discarded after protocol uncertainty, and be closed on revocation or shutdown. | **Decided**; G143, milestone 38 |
 
 ### 11.3 GOALS.md
 
@@ -371,6 +374,8 @@ plan, and process documents.
 | G140 SELECT distinguishes unsynchronized from empty | D082 |
 | G141 recent messages and write contention on demand | D083 |
 | G142 shared per-user CLI configuration | D084 |
+| G143 one-use upstream passwords | D085, D086 |
+| G144 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -400,6 +405,8 @@ plan, and process documents.
 | Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
 | Milestone 36 demand freshness and SQLite write contention | D083 |
 | Milestone 37 per-user CLI configuration | D084 |
+| Milestone 38 one-use upstream passwords | D085, D086 |
+| Milestone 39 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.5 Process and overview documents
 

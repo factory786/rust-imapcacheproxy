@@ -1781,14 +1781,32 @@ Credential submission reports storage and verification separately. The control
 runtime logs and notifies that a credential was stored, then the first
 successful synchronization for that account logs and notifies upstream
 acceptance. An upstream rejection logs and notifies the failure and removes the
-pending-verification state. `auth start` prints `stored` with
-`upstream_verification: pending`; it never claims upstream acceptance before a
-synchronization attempt. A later `auth start`, `auth revoke`, or other
-control operation that reloads credentials re-registers the account when a
-credential is available. Network and TLS failures do not trigger authentication
-prompts.
+The legacy pending-verification behavior is superseded for passwords by G143.
+Password and auto-password submission performs a real login before activating
+the account. `auth start` reports `authenticated` with
+`upstream_verification: succeeded` only after acceptance. It never places
+those passwords in the runtime credential store. OAuth, client-certificate,
+Kerberos, and environment behavior remain unchanged.
 
 **Decision references:** D068, D071, D075, D076.
+
+### 10.4.2 One-use upstream passwords and Secret Service (G143)
+
+Passwords must not be cached in the runtime credential store. An upstream
+password may exist transiently while supplied to a connection attempt and, on
+success, while the operator resolves the existing GUI's one-time save offer.
+Secret Service owns any explicitly saved password; the proxy does not copy
+it into SQLite or TOML. A connection that is already authenticated never
+requires the password again. For new connections, the password path uses
+Secret Service or the existing prompt, subject to the account's prompt policy.
+
+The implementation must reuse an authenticated session across synchronization
+jobs while respecting the per-account connection limit (D086). Revoke,
+account removal, configuration changes, shutdown, and uncertain protocol state
+must invalidate the relevant session. Credential availability checks must not
+consume a one-use password or prompt the operator. Do not save or replace a
+password before upstream acceptance. A new connection can require another
+prompt if Secret Service cannot provide the password.
 
 ## 10.5 Operator GUI
 
@@ -1831,7 +1849,31 @@ OAuth device-code enrollment remains a CLI operation because it requires an
 interactive provider flow. The GUI can store an existing refresh token or a
 client certificate. Purge requires explicit confirmation in both GUI modes.
 
-**Decision references:** D065.
+**Packaging boundary (G144):** The native prompt and operator window share the
+eframe/winit/glutin graphics stack, which loads its X11, Wayland, keyboard, and
+GL libraries with `dlopen` instead of through the linker: winit opens `Xlib`,
+`Xcursor`, `Xlib_xcb`, and `XInput2`; x11rb opens `libxcb`; xkbcommon-dl opens
+`libxkbcommon` and `libxkbcommon-x11`; glutin opens `libGL` and `libEGL`; and
+wayland-sys opens `libwayland-client`, `libwayland-egl`, and `libwayland-cursor`.
+`dlopen` searches the calling object's runtime path and the system cache, never
+the linker's input paths, so a package store path is unreachable unless it is
+recorded in the executable.
+
+`build.rs` therefore implements the packaging configuration: on a Linux target
+it resolves the full set of pkg-config modules above, links them with
+`--no-as-needed` so each one becomes a `DT_NEEDED` entry, and emits the
+build-time library directories as `RUNPATH` entries. The loader maps those exact
+libraries before `main`, and the later `dlopen` calls resolve to the
+already-mapped objects, so no runtime search path is required. A missing module
+fails the build instead of deferring the failure to the first window. This is
+the default, so a package definition only declares the inputs. Setting
+`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds that
+cannot supply the development packages, such as cross-compilation, and has no
+effect on other targets. Removing `dlopen` itself is ruled out in D088 because
+the upstream crates expose no build-time linking option. The web GUI and
+authentication security boundaries are unchanged.
+
+**Decision references:** D065, D087, D088.
 
 # 11. Future Extensions
 
