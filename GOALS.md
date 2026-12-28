@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4427,13 +4427,15 @@ exposed.
 
 **Commit:** `3313d62`; merge commit `e372eb1`.
 
-## G128 — Fix large-UID mailbox listing and authentication prompt presentation 🟡 Partial
+## G128 — Fix large-UID mailbox listing and authentication prompt presentation ✅ Achieved
 
 **Reopened (2026-12-15):** The large-UID parser and prompt changes are
 implemented, but the operator reported that Sent Items still showed no message
 list. Follow-up G129 found that a mailbox-specific synchronization failure
-aborted the rest of the account pass. G128 remains partial until the operator
-confirms that affected folders now list messages.
+aborted the rest of the account pass.
+
+**Operator confirmation (2026-12-28):** Sent Items now shows the proper
+messages. The operator confirmed G128 is complete.
 
 **Decision links:** D071.
 

@@ -1629,7 +1629,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
-| 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | 🟡 Partial (G129–G132 complete) | D068, D071, D072, D073 |
+| 30 | Mailbox visibility, prompt presentation, failure isolation, reconnection, and runtime diagnostics | G128, G129, G130, G131, G132 | ✅ Complete | D068, D071, D072, D073 |
 | 31 | Bounded synchronization jobs, login-triggered authentication, lifetime notifications, and credential status feedback | G133, G134, G135, G136 | ✅ Complete | D074, D075, D076, D077 |
 | 32 | Fair mailbox scheduling and a single-account native prompt | G137 | ✅ Complete | D078, D079 |
 | 33 | Client-demand mailbox synchronization | G138 | ✅ Complete | D080 |
@@ -1646,8 +1646,8 @@ no manually configured runtime library search path, and the G144 verification
 and documentation criteria are met. It follows milestone 38; it does not
 change the scope or order of existing milestones.
 
-Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
-G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
+Milestones 10–37 are complete. The operator confirmed that Sent Items displays
+messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
 26 is complete: G122 and G123 are achieved, and G121 was retired.
@@ -1906,6 +1906,9 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-28: The operator confirmed Sent Items shows proper messages and
+G128 is complete. With G129–G132 already achieved, milestone 30 is complete.
 
 2026-12-28: The operator cancelled and retired G121 (vault unlock throttling
 and audit) because G124 removed the vault. The ID is reserved and not reused.
