@@ -1637,7 +1637,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
-| 38 | One-use upstream passwords and Secret Service | G143 | ⬜ Not achieved | D085, D086 |
+| 38 | One-use upstream passwords and Secret Service | G143 | 🟡 Partial | D085, D086 |
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1899,6 +1899,46 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+Interactive maintenance for milestone 38: the registry status is corrected to
+`🟡 Partial` to match G143's existing status and merged evidence. This is a
+mechanical consistency correction; milestone scope, order, and goal assignment
+are unchanged. Remaining work is divided into G143 tasks rather than new goals
+because all tasks are interdependent parts of the existing acceptance criteria.
+
+#### Milestone 38 — remaining implementation sequence (G143)
+
+1. **Connection lifecycle:** Integrate one shared, per-account session pool
+   into scheduled sync, demanded sync, and on-demand content fetch. Count every
+   live upstream connection against the limit, including idle and auxiliary
+   connections. Preserve newest-demand parallelism or safe preemption and full
+   UID reconciliation when a separate QRESYNC connection cannot be opened.
+   Invalidate on revoke, account removal or configuration change, shutdown,
+   cancellation, timeout, or uncertain protocol state. Test these real paths,
+   including limit changes and repeated jobs after credential disposal.
+2. **One-use authentication:** Transfer a submitted password directly to a
+   single login attempt; remove password and auto-password entries from the
+   reusable runtime credential map. Availability checks must not consume or
+   prompt. Preserve OAuth, client certificates, local login and environment
+   behavior. Test success, rejection, cancellation, reconnection, and isolation
+   from non-password credentials. Do not expose passwords in logs or status.
+3. **Secret Service and consent:** Wire startup and reconnect lookups, distinguish
+   missing, locked, unavailable and rejected credentials, and retain cached-mail
+   access. Offer an unchecked, explicit save choice only after successful GUI
+   login; save only after consent, report save failures, and clear transient
+   material on rejection, decline, cancellation, or completion. Revocation must
+   invalidate sessions and report any failed keyring deletion. Verify using a
+   real Secret Service instance when available; document environmental limits.
+4. **End-to-end and delivery:** Exercise local client demand, parallel and
+   one-slot preemption, cache hits, reconnect after session loss, account
+   removal/reconfiguration, shutdown, and authentication-method regressions.
+   Update behavior and operational documentation, run formatting, check, strict
+   Clippy and full tests, and obtain security review before merging. Keep G143
+   and milestone 38 partial until every acceptance criterion is verified.
+
+The numbered tasks are implementation checkpoints, not separately complete
+security guarantees. Integrate dependent pieces without exposing a half-wired
+password flow as complete. D085 and D086 remain authoritative.
 
 Interactive amendment: append Milestone 37 for G142 (D084). Exit condition:
 server and operator commands use the same CLI/TOML/path precedence, preserve

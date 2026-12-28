@@ -4936,6 +4936,11 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 
 **Decision links:** D085, D086. **Milestone:** 38.
 
+**Remaining tasks:** See the milestone 38 implementation sequence in
+`IMPLEMENTATION_PLAN.md` §16.2. Session lifecycle, one-use submission, keyring
+consent, and end-to-end validation are checkpoints within this goal; none
+individually completes its password-lifetime guarantee.
+
 **Partial implementation:** `src/upstream/sync.rs` has a cancellation-safe
 session-reuse primitive and a real loopback IMAP regression proving a second
 sync can run after its runtime credential is removed. QRESYNC falls back to a
