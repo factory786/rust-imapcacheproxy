@@ -1943,18 +1943,23 @@ library search path.
   `libGL.so.1` and `libEGL.so.1` with `libloading`, and its `wayland-sys`
   dependency hardcodes the `dlopen` feature, which opens `libwayland-client`,
   `libwayland-egl`, and `libwayland-cursor`.
-- **Chosen mechanism:** an opt-in build flag,
-  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`, that makes `build.rs` resolve those
-  libraries with `pkg-config`, link them with `--no-as-needed`, and emit their
-  build-time directories as `RUNPATH` entries. The loader maps the pinned
-  libraries before `main`, so the later `dlopen` calls resolve to them and no
-  runtime search path is needed. A missing module fails the build.
-- **Why a build flag rather than a Cargo feature:** the project's mandatory
-  validation command runs `cargo clippy --all-targets --all-features`, which
-  would enable the feature and fail on machines without the GUI development
-  packages. The flag keeps validation independent of the graphical toolchain.
+- **Chosen mechanism:** a default Linux build step that makes `build.rs`
+  resolve those libraries with `pkg-config`, link them with `--no-as-needed`,
+  and emit their build-time directories as `RUNPATH` entries. The loader maps
+  the pinned libraries before `main`, so the later `dlopen` calls resolve to
+  them and no runtime search path is needed. A missing module fails the build.
+  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds that
+  cannot supply the GUI development packages.
+- **Why a build-script flag rather than a Cargo feature:** the project's
+  mandatory validation command runs `cargo clippy --all-targets --all-features`,
+  which would enable the feature and fail on machines without the GUI
+  development packages. The environment variable keeps validation independent
+  of the graphical toolchain when needed.
 - **Ruled out:** removing `dlopen` itself by patching `x11-dl`, `x11rb`,
   `xkbcommon-dl`, `wayland-sys`, and glutin (D088).
+- **Operator decision (2026-12-28):** pinning is the default, so a Guix package
+  definition needs no build-phase hook. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`
+  restores runtime loading for builds without the development packages.
 - **Unverified:** a real Guix package build and closure inspection, and a
   Wayland session. These remain required before G144 is marked achieved.
 

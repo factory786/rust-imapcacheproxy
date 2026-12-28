@@ -590,14 +590,15 @@ Requirements:
 11. GUI errors must not disclose secret material. Destructive purge requires
     explicit confirmation.
 12. Provide a build-time native GUI library configuration for package builds.
-    When `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` is set for a Linux build, the
-    produced binary must resolve every native GUI library that the
+    A Linux build must resolve every native GUI library that the
     eframe/winit/glutin stack loads at runtime from the build-time library
     directories, and must not need a runtime library search path. The
-    configuration must name the libraries it pins, fail the build when one is
-    missing, and leave the default build, other platforms, the web GUI, and
-    authentication handling unchanged. Cover the native authentication prompt
-    and operator GUI, retain supported graphical backends, and document any
+    configuration must name the libraries it pins and fail the build when one
+    is missing. Setting `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` must select runtime
+    loading instead, so a build without the GUI development packages remains
+    possible. Other platforms, the web GUI, and authentication handling must be
+    unaffected. Cover the native authentication prompt and operator GUI, retain
+    supported graphical backends, and document any
     backend-specific limitation. Do not claim a backend is supported until
     verified in a representative environment.
 

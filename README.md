@@ -161,14 +161,25 @@ arguments, and custom cryptography.
 ## Building
 
 The project uses stable Rust (edition 2021). The server, CLI, and web GUI build
-without system libraries. The native GUI links no system library at build time
-either: eframe/winit/glutin open their graphical libraries with `dlopen` when a
-window is created. A package build can pin those libraries at build time; see
-[Packaging the native GUI](#packaging-the-native-gui).
+without system libraries. A Linux build also pins the native GUI's X11, Wayland,
+keyboard, and GL libraries at build time by default (see
+[Packaging the native GUI](#packaging-the-native-gui)), so it needs
+`pkg-config` and the development packages of those libraries:
+
+- `pkg-config`
+- X11: `libx11-dev`, `libxcursor-dev`, `libxi-dev`, `libxcb1-dev`
+- keyboard: `libxkbcommon-dev` (built with X11 support)
+- graphics: `libgl-dev` and `libegl-dev` (Mesa)
+- Wayland: `libwayland-dev`
 
 ```sh
 cargo build
 ```
+
+Set `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` to build without those packages, for
+example when cross-compiling: the GUI libraries are then resolved with `dlopen`
+at runtime, as before, and the native window needs them in the system library
+path.
 
 Run the validation checks required by `WORKFLOW.md`:
 
@@ -184,18 +195,8 @@ cargo test
 `account gui --native` and `auth gui --native` need X11 or Wayland plus GL/EGL.
 The windowing stack loads them with `dlopen`, which searches the calling
 executable's runtime path and the system library cache — not the linker's input
-paths. A package store appears in neither, so the build has to record it.
-
-Set `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` for a Linux build to link every library
-the GUI stack loads and to embed the build-time library directories as runtime
-path entries:
-
-```sh
-IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1 cargo build --release
-```
-
-`build.rs` resolves these pkg-config modules, links them with
-`--no-as-needed`, and emits their directories as `RUNPATH`:
+paths. A package store appears in neither, so a Linux build links the libraries
+and embeds the build-time directories:
 
 | Backend | pkg-config modules |
 |---|---|
@@ -203,22 +204,17 @@ IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1 cargo build --release
 | Wayland | `wayland-client`, `wayland-egl`, `wayland-cursor` |
 | Shared | `xkbcommon`, `egl`, `gl` |
 
-A missing module fails the build instead of failing when the first window
-opens. The resulting binary maps the pinned libraries at startup, so the stack's
-`dlopen` calls resolve to those exact objects and no `LD_LIBRARY_PATH` is
-needed. The flag is off by default and ignored on non-Linux targets.
+`build.rs` resolves those modules, links them with `--no-as-needed`, and emits
+their directories as `RUNPATH`. The resulting binary maps the pinned libraries
+at startup, so the stack's `dlopen` calls resolve to those exact objects and no
+`LD_LIBRARY_PATH` is needed. A missing module fails the build instead of failing
+when the first window opens. Non-Linux targets never pin.
 
-A Guix package definition has to provide `pkg-config` and the development
-outputs of the libraries above. This outline is not yet verified; adapt the
-package names and inputs to your definition:
+For Guix, add `pkg-config` and the library packages as inputs; no build phase is
+needed because pinning is the default. This outline is not yet verified; adapt
+the package names and inputs to your definition:
 
 ```scheme
-(arguments
- '(#:phases
-   (modify-phases %standard-phases
-     (add-before 'build 'pin-gui-libraries
-       (lambda _
-         (setenv "IMAPCACHEPROXY_GUI_SYSTEM_LIBS" "1"))))))
 (native-inputs (list pkg-config))
 (inputs (list libx11 libxcursor libxi libxcb libxkbcommon mesa wayland))
 ```
