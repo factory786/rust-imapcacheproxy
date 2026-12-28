@@ -117,6 +117,7 @@ struct AuthForm {
     account: String,
     method: String,
     secret: String,
+    save_password: bool,
     certificate_file: String,
     oauth_token_endpoint: String,
     oauth_client_id: String,
@@ -129,6 +130,7 @@ impl Default for AuthForm {
             account: String::new(),
             method: "password".to_string(),
             secret: String::new(),
+            save_password: false,
             certificate_file: String::new(),
             oauth_token_endpoint: String::new(),
             oauth_client_id: String::new(),
@@ -363,6 +365,7 @@ impl NativeApp {
             account: self.auth_form.account.clone(),
             method: self.auth_form.method.clone(),
             secret: optional(&self.auth_form.secret),
+            save_password: self.auth_form.save_password,
             certificate_file: optional(&self.auth_form.certificate_file),
             oauth_token_endpoint: optional(&self.auth_form.oauth_token_endpoint),
             oauth_client_id: optional(&self.auth_form.oauth_client_id),
@@ -673,7 +676,8 @@ impl NativeApp {
                     text_field(ui, "OAuth client ID", &mut self.auth_form.oauth_client_id);
                     text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
                 });
-            ui.label("Secrets are held in server memory and are not written to disk.");
+            ui.label("Passwords are used only to verify and adopt the authenticated session; the in-memory credential store is not populated.");
+            ui.checkbox(&mut self.auth_form.save_password, "Save password in system keyring after verification");
             if ui.button("Authenticate for this server run").clicked() {
                 submit = true;
             }

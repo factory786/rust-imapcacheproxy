@@ -1052,12 +1052,12 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Planned password behavior (G143, D085):** Obtain upstream passwords from
+**Password behavior (G143, D085):** Obtain upstream passwords from
 Secret Service or the existing prompt, use them for the current login, and
 never keep a reusable in-memory password. An unchecked save option must offer
 one explicit choice after a successful GUI login. A rejected password is never
 saved. This requirement takes precedence over the runtime-store behavior below
-for upstream passwords once G143 is implemented.
+for upstream passwords.
 
 Requirements:
 
@@ -1080,13 +1080,13 @@ Requirements:
    needed to supply authentication and continues serving cached data. A local
    IMAP client login must apply the same policy when an accessible account
    still has no runtime credential.
-5. A running server accepts authentication for an account through `auth start`
-   and the GUI. Supplying a credential stores it in memory and activates the
-   account. Storage success alone must not be reported as upstream
-   authentication success: the server must log and notify the credential's
-   storage, the upstream acceptance after the first successful synchronization,
-   and any upstream rejection. `auth revoke` removes the in-memory credential
-   without deleting the account or cached data.
+5. A running server accepts authentication through `auth start` and the GUI.
+   Password and auto-password submissions must be verified immediately by a
+   real upstream login. They activate the account and adopt the authenticated
+   session without entering the runtime credential store. Other credential
+   methods retain their established behavior. `auth revoke` invalidates the
+   session, removes any runtime credential, and requests Secret Service
+   deletion without deleting the account or cached data.
 6. The operator interface supports listing authentication state, starting
    authentication for an account, and revoking runtime credentials. State
    reports never include secret material.

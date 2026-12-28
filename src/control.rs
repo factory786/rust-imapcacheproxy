@@ -18,12 +18,13 @@ use crate::config::{
 };
 use crate::database::Database;
 use crate::error::{Error, Result};
+use crate::keyring::PasswordVault;
 use crate::mailbox::{AccountId, AuthReference};
 use crate::server::EnvPasswordAuthenticator;
 use crate::storage::{recover_storage, MessageStore};
 use crate::sync::epoch_seconds;
 use crate::upstream::scheduler::{SyncJobKind, SyncScheduler};
-use crate::upstream::CredentialProvider;
+use crate::upstream::{CredentialProvider, SessionPool, TlsConnectorFactory};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -149,6 +150,8 @@ pub enum ControlRequest {
         oauth_token_endpoint: Option<String>,
         oauth_client_id: Option<String>,
         oauth_scope: Option<String>,
+        #[serde(default)]
+        save_password: bool,
     },
     ClearCredential {
         name: String,
@@ -287,6 +290,9 @@ pub struct ControlRuntimeConfig {
     pub cached_only_serving_allowed: bool,
     pub credentials: Arc<dyn CredentialProvider>,
     pub credential_store: Arc<CredentialStore>,
+    pub sessions: Arc<SessionPool>,
+    pub tls: Arc<TlsConnectorFactory>,
+    pub password_vault: Arc<dyn PasswordVault>,
     pub attention: Option<Arc<AuthAttention>>,
 }
 
@@ -303,6 +309,9 @@ impl ControlRuntime {
             cached_only_serving_allowed: config.cached_only_serving_allowed,
             credentials: config.credentials,
             credential_store: config.credential_store,
+            sessions: config.sessions,
+            tls: config.tls,
+            password_vault: config.password_vault,
             attention: config.attention,
         }
     }
@@ -349,6 +358,7 @@ impl ControlRuntime {
                 oauth_token_endpoint,
                 oauth_client_id,
                 oauth_scope,
+                save_password,
             } => {
                 let status_name = name.clone();
                 let result = self
@@ -360,6 +370,7 @@ impl ControlRuntime {
                         oauth_token_endpoint,
                         oauth_client_id,
                         oauth_scope,
+                        save_password,
                     })
                     .await;
                 if let Err(error) = &result {

@@ -1781,16 +1781,16 @@ Credential submission reports storage and verification separately. The control
 runtime logs and notifies that a credential was stored, then the first
 successful synchronization for that account logs and notifies upstream
 acceptance. An upstream rejection logs and notifies the failure and removes the
-pending-verification state. `auth start` prints `stored` with
-`upstream_verification: pending`; it never claims upstream acceptance before a
-synchronization attempt. A later `auth start`, `auth revoke`, or other
-control operation that reloads credentials re-registers the account when a
-credential is available. Network and TLS failures do not trigger authentication
-prompts.
+The legacy pending-verification behavior is superseded for passwords by G143.
+Password and auto-password submission performs a real login before activating
+the account. `auth start` reports `authenticated` with
+`upstream_verification: succeeded` only after acceptance. It never places
+those passwords in the runtime credential store. OAuth, client-certificate,
+Kerberos, and environment behavior remain unchanged.
 
 **Decision references:** D068, D071, D075, D076.
 
-### 10.4.2 One-use upstream passwords and Secret Service (planned, G143)
+### 10.4.2 One-use upstream passwords and Secret Service (G143)
 
 Passwords must not be cached in the runtime credential store. An upstream
 password may exist transiently while supplied to a connection attempt and, on
