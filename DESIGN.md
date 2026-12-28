@@ -1800,11 +1800,13 @@ it into SQLite or TOML. A connection that is already authenticated never
 requires the password again. For new connections, the password path uses
 Secret Service or the existing prompt, subject to the account's prompt policy.
 
-Periodic passes, demand workers, and QRESYNC currently open short-lived
-sessions. Whether to reuse authenticated sessions across jobs is an open
-implementation decision (D086). Credential availability checks must not
+The implementation must reuse an authenticated session across synchronization
+jobs while respecting the per-account connection limit (D086). Revoke,
+account removal, configuration changes, shutdown, and uncertain protocol state
+must invalidate the relevant session. Credential availability checks must not
 consume a one-use password or prompt the operator. Do not save or replace a
-password before upstream acceptance.
+password before upstream acceptance. A new connection can require another
+prompt if Secret Service cannot provide the password.
 
 ## 10.5 Operator GUI
 
