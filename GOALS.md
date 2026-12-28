@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–25 and 27–28 are complete. Milestone 26 delivered G122 and G123; G121 is deferred as obsolete because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 remains partial pending operator confirmation that non-INBOX folders now list messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -3997,7 +3997,8 @@ adapter tests passing. The real-client test remains ignored by design.
 current user can access; use `auth user grant` and `auth user revoke` for
 per-account changes. Changing the currently running server user's passphrase
 requires a subsequent unlock with the new passphrase. Failed-unlock rate
-limiting is tracked as G121; cached-content encryption remains out of scope.
+limiting was formerly tracked as G121, retired after the vault was removed;
+cached-content encryption remains out of scope.
 
 **Commit:** `f41a080`.
 
@@ -4076,22 +4077,11 @@ required for the Milestone 25 exit condition and are not part of the original
 G117–G120 request. They are recorded so the remaining security and
 compatibility work is explicit.
 
-## G121 — Throttle failed vault unlocks and record authentication audit events ⏸️ Deferred
-
-**Decision links:** D030, D041, D057.
-
-**Status note:** Obsolete. The vault was removed by G124, so unlock throttling
-and vault audit events no longer apply. Deferred rather than implemented.
-
-**Acceptance criteria:**
-- Repeated failed vault unlocks are delayed with bounded exponential backoff.
-- Throttling applies to CLI, runtime control-socket unlock, and server startup.
-- Unknown users and wrong passphrases produce indistinguishable responses.
-- Audit events record time, known username (if any), source, and outcome.
-- Audit events never include passphrases, keys, tokens, or secret contents.
-- A successful unlock clears the failure counter for that source.
-- Tests cover throttling, reset after success, concurrent attempts, and
-  non-disclosure.
+**Retired identifier G121:** Vault unlock throttling and vault authentication
+logging were cancelled by the operator on 2026-12-28 because G124 removed the
+vault. G121 was not implemented and its identifier must not be reused. This
+does not change the security requirements for current authentication. See the
+milestone decision log in `IMPLEMENTATION_PLAN.md` §16.2.
 
 ## G122 — Select upstream authentication from server capabilities ✅
 
@@ -5023,8 +5013,8 @@ Offline modifications (G70–G74), SMTP/Outbox (G93), and QRESYNC/VANISHED
 
 The account management, cached-only access, credential vault, and
 authentication goals G115–G120 are achieved in Milestones 22–25. G122 and G123
-are achieved. Milestone 26 remains partial because G121 is not implemented and
-is not required for the initial usable release.
+are achieved. Milestone 26 is complete; G121 was retired when the vault was
+removed and is not required for the initial usable release.
 
 G97 (multiple upstream accounts) is required for the initial usable release.
 

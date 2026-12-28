@@ -1526,7 +1526,7 @@ namespace.
 
 ## Milestone 26 — Post-Release Hardening and Operator GUI
 
-**Goals:** G121 (obsolete), G122, G123.
+**Goals:** G122, G123. G121 was retired after the vault was removed.
 
 **Exit condition:** Upstream
 authentication can be selected from server capabilities without downgrading
@@ -1539,8 +1539,8 @@ and native desktop GUIs.
 
 **Dependencies:** G118, G119.
 
-**Status:** 🟡 Partial. G122 and G123 are achieved. G121 remains post-release
-backlog; not required for Milestones 1–25.
+**Status:** ✅ Complete. G122 and G123 are achieved. G121 was retired as
+obsolete following operator instruction.
 
 **Implementation evidence (G122):** `AuthMethod::Auto` persists the method;
 `auth start --method auto` stores a password, OAuth refresh token, or client
@@ -1625,7 +1625,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 23 | Cached-only account access | G117 | ✅ Complete | D029, D036, D037, D038, D043, D044, D060 |
 | 24 | Credential vault and dynamic authentication | G118, G119 | ✅ Complete, vault superseded by G124 | D030, D031, D032, D039, D040, D041, D045, D046, D047, D052, D057 |
 | 25 | Multi-user vault access | G120 | ✅ Complete, superseded by G124 | D042 |
-| 26 | Post-release hardening and operator GUI | G121 (obsolete), G122, G123 | 🟡 Partial (G122, G123 achieved) | D030, D039, D041, D057, D065 |
+| 26 | Post-release hardening and operator GUI | G122, G123 | ✅ Complete | D039, D065 |
 | 27 | Single-user prompt authentication | G124 | ✅ Complete | D066, D067 |
 | 28 | Dynamic authentication attention and notifications | G125 | ✅ Complete | D068 |
 | 29 | Runtime authentication and client compatibility fixes | G127 | ✅ Complete | D007, D024, D068, D070 |
@@ -1650,7 +1650,7 @@ Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
-26 is post-release work: G122 and G123 are complete, and G121 is obsolete.
+26 is complete: G122 and G123 are achieved, and G121 was retired.
 Milestone 28 adds per-account dynamic authentication attention and the generic
 desktop notification layer. Milestone 30 fixes large-UID mailbox listing,
 the native authentication prompt presentation, per-mailbox synchronization
@@ -1906,6 +1906,12 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-28: The operator cancelled and retired G121 (vault unlock throttling
+and audit) because G124 removed the vault. The ID is reserved and not reused.
+Remove G121 from milestone 26; its remaining required goals G122 and G123 are
+achieved and its documented exit condition is met, so milestone 26 is complete.
+This does not imply G143 has removed runtime upstream password retention.
 
 Interactive planning amendment: operator requested a Guix-compatible build-time
 GUI library configuration. Append milestone 39 and G144 after milestone 38;

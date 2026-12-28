@@ -62,12 +62,11 @@ goal status is `GOALS.md`.
 | 24 — Credential Vault and Dynamic Authentication | G118 | ✅ Achieved | D030, D031, D041, D047 |
 | 24 — Credential Vault and Dynamic Authentication | G119 | ✅ Achieved | D032, D039, D040, D045, D046 |
 | 25 — Multi-User Vault Access | G120 | ✅ Achieved | D042 |
-| 26 — Post-Release Hardening and Operator GUI | G121 | 🟡 Partial | D030, D041, D057 |
 | 26 — Post-Release Hardening and Operator GUI | G122, G123 | ✅ Achieved | D039, D065 |
 
 All required milestones 1–25 are complete according to `GOALS.md` and
-`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is post-release work: G122 and G123
-are achieved, and G121 remains backlog.
+`IMPLEMENTATION_PLAN.md` §16. Milestone 26 is complete: G122 and G123
+are achieved; G121 was retired after the vault was removed.
 
 ## 5. Decided
 

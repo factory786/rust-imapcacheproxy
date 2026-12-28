@@ -142,7 +142,7 @@ Milestones 10–25 are complete. G122 (capability-based auto authentication) and
 G123 (operator web and native GUI) are achieved. G124 removed local multi-user
 support and encrypted credential storage; upstream credentials now behave like a
 runtime authentication and live only in server memory. G121 (vault-unlock
-throttling and audit) is obsolete because the vault was removed. The final
+throttling and audit) was retired because the vault was removed. The final
 required milestones were governed by these decisions:
 
 | Milestone | Goal | Decision IDs |
@@ -151,7 +151,7 @@ required milestones were governed by these decisions:
 | 24 — Credential vault (removed by G124) | G118 | D030, D031, D041, D047 |
 | 24 — Dynamic authentication | G119 | D032, D039, D040, D045, D046 |
 | 25 — Multi-user vault (removed by G124) | G120 | D042 |
-| 26 — Post-release hardening and operator GUI | G121 (G122, G123 ✅) | D030, D041, D057, D065 |
+| 26 — Post-release hardening and operator GUI | G122, G123 ✅ | D039, D065 |
 
 Ruled-out options (D050, D051, D052, D053, D054, D056, D057) include the
 transparent proxy, embedding an existing IMAP server, plaintext credential
