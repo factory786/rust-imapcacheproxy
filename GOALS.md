@@ -4955,6 +4955,14 @@ its integration with invalidation still needs review before use. Secret Service 
 (419 tests passed, one opt-in test ignored). No production password-lifetime
 guarantee follows from these tests.
 
+**Further partial work:** Branch `feature/G143-bgs-session-integration` adds a
+cancellation observer that can run while a leased session is mutably borrowed,
+and a pooled synchronization wrapper. Real TLS tests cover invalidation and
+reuse after removing the runtime credential. The wrapper is not yet integrated
+into production operations. `cargo fmt --check`, `cargo check --offline`, strict
+offline Clippy, and `cargo test --offline` passed (423 passed, one ignored).
+This does not satisfy the goal on its own.
+
 **Acceptance criteria:** An upstream password is obtained from Secret Service
 or supplied through the existing authentication prompt. It is never retained
 for future connections. Secret Service writes require operator consent and

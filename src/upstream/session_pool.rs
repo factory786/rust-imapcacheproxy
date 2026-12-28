@@ -183,6 +183,18 @@ impl SessionLease {
         let _ = self.invalidated.changed().await;
     }
 
+    /// Observe invalidation while the leased session is mutably borrowed.
+    pub fn cancellation(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut receiver = self.invalidated.clone();
+        let generation = self.generation;
+        async move {
+            if *receiver.borrow() != generation {
+                return;
+            }
+            let _ = receiver.changed().await;
+        }
+    }
+
     /// Return only a known-good protocol stream to the pool.
     pub fn checkin(mut self) {
         let Some(session) = self.session.take() else {
@@ -278,6 +290,65 @@ mod tests {
             .unwrap()
             .session
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidation_interrupts_an_active_borrowed_session() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let config = UpstreamConnectionConfig {
+            host: "localhost".into(),
+            port: server.addr.port(),
+            security: TlsMode::Implicit,
+            tls_server_name: Some("localhost".into()),
+            allow_plaintext: false,
+            connection_timeout: Duration::from_secs(5),
+        };
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = crate::mailbox::AuthReference::new("pool-cancel").unwrap();
+        let pool = Arc::new(SessionPool::new());
+        let account = AccountId::new(1);
+        let mut lease = pool.checkout(account, 1).await.unwrap();
+        lease.session = Some(
+            ImapUpstream::connect(&config, "user@example.com", &reference, &credentials, &tls)
+                .await
+                .unwrap(),
+        );
+        let cancellation = lease.cancellation();
+        let invalidator = Arc::clone(&pool);
+        let operation = async {
+            let source = lease.session.as_mut().unwrap();
+            source.capabilities().await.unwrap();
+            std::future::pending::<()>().await;
+        };
+        let invalidation = async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            invalidator.invalidate(account);
+        };
+        tokio::spawn(invalidation);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                _ = cancellation => {},
+                _ = operation => panic!("operation unexpectedly finished"),
+            }
+        })
+        .await
+        .unwrap();
+        lease.checkin();
+        assert!(!pool.has_session(account));
+    }
+
+    #[tokio::test]
+    async fn cancellation_detects_invalidation_before_polling() {
+        let pool = SessionPool::new();
+        let account = AccountId::new(1);
+        let lease = pool.checkout(account, 1).await.unwrap();
+        let cancellation = lease.cancellation();
+        pool.invalidate(account);
+        tokio::time::timeout(Duration::from_secs(1), cancellation)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
