@@ -4970,6 +4970,36 @@ successful upstream authentication. Without a saved password, cached mail
 remains available when a new connection requires authentication. Local IMAP
 login, OAuth, and client-certificate handling are out of scope.
 
+## G144 — Guix-compatible native GUI library discovery ⬜ Not achieved
+
+**Decision links:** D065, D087. **Milestone:** 39. **Dependencies:** G123.
+**Requirements/design:** `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5.
+
+**Goal:** Provide build-time support for packaging the native operator GUI and
+one-shot authentication prompt with declared Guix graphical library inputs,
+without requiring users to set a runtime library search path manually.
+
+**Acceptance criteria:**
+- Inspect the actual eframe/winit/glutin dependency versions and features,
+  including X11, Wayland, keyboard and graphics libraries loaded dynamically.
+  Determine which libraries need direct linking, embedded lookup paths, or
+  package integration; do not assume a winit feature disables every `dlopen`.
+- Implement a documented, reproducible build configuration that exposes the
+  necessary runtime libraries through Guix package inputs and preserves existing
+  native GUI and prompt behavior. Keep other platforms and the web GUI working.
+- Build a representative Guix package with its declared inputs; inspect its
+  closure and runtime library resolution. Launch both the native operator GUI
+  and authentication prompt on supported X11 and Wayland sessions without a
+  manually configured library search path. Record unavailable environments and
+  backend-specific limitations rather than claiming unverified support.
+- Run applicable build and regression checks and document package inputs,
+  build options, deployment behavior, and limitations. Preserve credential and
+  authentication handling.
+
+**Status:** Planned only. The checked dependency graph uses `x11-dl` for winit
+and glutin's X11 backend. Guix and a project Guix package definition were not
+found in the current environment; the final mechanism remains undecided (D087).
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

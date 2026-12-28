@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Planned
+
+- G144 / milestone 39 tracks Guix-compatible build-time discovery of native
+  GUI libraries; the implementation approach remains undecided (D087).
+
 ### Fixed
 
 - An unsynchronized mailbox no longer appears as a completed empty mailbox.

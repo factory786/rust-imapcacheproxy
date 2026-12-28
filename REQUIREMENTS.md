@@ -589,8 +589,15 @@ Requirements:
     or persistent state.
 11. GUI errors must not disclose secret material. Destructive purge requires
     explicit confirmation.
+12. **Planned (G144):** Provide a build-time native GUI library configuration
+    suitable for Guix. A package built with the declared graphical inputs must
+    be able to find the required libraries in its runtime closure without a
+    manually configured library search path. Cover the native authentication
+    prompt and operator GUI, retain supported graphical backends and document
+    any backend-specific limitations. Do not claim a backend is supported until
+    verified in a representative environment.
 
-**Decision references:** D065.
+**Decision references:** D065, D087.
 
 ## 5. Online, Offline and Degraded Operation
 

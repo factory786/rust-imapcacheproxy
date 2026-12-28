@@ -1638,6 +1638,13 @@ and revisit conditions are in `DECISIONS.md`.
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 | 38 | One-use upstream passwords and Secret Service | G143 | 🟡 Partial | D085, D086 |
+| 39 | Guix-compatible native GUI library discovery | G144 | ⬜ Not achieved | D065, D087 |
+
+Milestone 39 exit condition: the native operator GUI and one-shot prompt run
+from a representative Guix package using its declared graphical inputs, with
+no manually configured runtime library search path, and the G144 verification
+and documentation criteria are met. It follows milestone 38; it does not
+change the scope or order of existing milestones.
 
 Milestones 10–25, 27, and 28 are complete. Milestone 30 is implemented, but
 G128 remains partial pending operator confirmation. Milestone 24's encrypted vault
@@ -1899,6 +1906,14 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+Interactive planning amendment: operator requested a Guix-compatible build-time
+GUI library configuration. Append milestone 39 and G144 after milestone 38;
+no existing milestone scope or order changes. The implementation approach is
+open under D087. Verified source evidence: winit 0.30.13's X11 feature and
+glutin 0.32.3's X11 feature use `x11-dl`. A Guix executable and project Guix
+package definition were not found in this environment. This amendment plans the
+work; it does not assert that the GUI is already package-compatible.
 
 Interactive maintenance for milestone 38: the registry status is corrected to
 `🟡 Partial` to match G143's existing status and merged evidence. This is a

@@ -292,7 +292,7 @@ native prompt can be opened at any time:
 cargo run -- auth prompt work
 ```
 
-The one-shot prompt is a native eframe window and requires a graphical session.
+The one-shot prompt is a native eframe window and requires a graphical session. Guix-compatible discovery of native GUI libraries from declared package inputs is planned as G144 (milestone 39); it is not yet implemented or verified.
 
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:

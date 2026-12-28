@@ -127,6 +127,7 @@ are achieved, and G121 remains backlog.
 
 | ID | Decision needed | Options | Recommendation | Links |
 |---|---|---|---|---|
+| D087 | Select how a Guix build resolves native GUI libraries supplied as package inputs. | Verified direct linking where supported; build-time embedded search paths; package-level runtime integration; a combination. | Inspect the actual dependency graph, verify all relevant dynamically loaded libraries, and choose the smallest portable solution that meets G144 without manual runtime search-path setup. | **Undecided**; G144, milestone 39; `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5. Resolve after dependency and representative Guix/X11/Wayland testing; revisit when versions or supported backends change. |
 | D036 | Cached-only serving permission model. | Global flag plus per-account opt-in; per-account only; automatic serving. | Require both global and per-account opt-in; default off. | G117, Milestone 23 |
 | D037 | Cached-only command allowlist. | Session-level filter; backend-level guard; both. | Enforce at the session boundary and keep a backend defense-in-depth check. | G117, Milestone 23 |
 | D038 | Cached-only cache-miss response. | `NO [UNAVAILABLE]`; `NO [NOTCACHED]`; another extension response. | Keep the existing `NO [UNAVAILABLE]` behavior and document it. | G117, Milestone 23 |
@@ -271,7 +272,7 @@ plan, and process documents.
 | §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
 | §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
 | §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
-| §4.6 operator GUI | D065 |
+| §4.6 operator GUI | D065, D087 |
 | §5 online, offline, and degraded operation | D028, D060 |
 | §6 IMAP protocol requirements | D003, D028, D059, D071 |
 | §7 synchronization consistency | D015, D028, D072 |
@@ -304,7 +305,7 @@ plan, and process documents.
 | §10.2 local TLS review | D012, D048 |
 | §10.3 control socket security | D008, D021, D022 |
 | §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068, D071 |
-| §10.5 operator GUI | D065 |
+| §10.5 operator GUI | D065, D087 |
 | §11.1 SMTP and Outbox | D020, D034, D063 |
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
@@ -373,6 +374,8 @@ plan, and process documents.
 | G140 SELECT distinguishes unsynchronized from empty | D082 |
 | G141 recent messages and write contention on demand | D083 |
 | G142 shared per-user CLI configuration | D084 |
+| G143 one-use upstream passwords | D085, D086 |
+| G144 Guix native GUI library discovery | D065, D087 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -402,6 +405,8 @@ plan, and process documents.
 | Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
 | Milestone 36 demand freshness and SQLite write contention | D083 |
 | Milestone 37 per-user CLI configuration | D084 |
+| Milestone 38 one-use upstream passwords | D085, D086 |
+| Milestone 39 Guix native GUI library discovery | D065, D087 |
 
 ### 11.5 Process and overview documents
 

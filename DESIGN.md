@@ -1849,7 +1849,16 @@ OAuth device-code enrollment remains a CLI operation because it requires an
 interactive provider flow. The GUI can store an existing refresh token or a
 client certificate. Purge requires explicit confirmation in both GUI modes.
 
-**Decision references:** D065.
+**Planned packaging boundary (G144):** The native prompt and operator window
+share the eframe/winit graphics stack. A Guix-oriented build configuration must
+make its required runtime libraries discoverable from declared package inputs
+without manual search-path setup. The precise linking or package-integration
+mechanism is not selected. It must be verified across the actual winit, glutin,
+X11, Wayland, keyboard, and rendering dependency graph before implementation;
+adding a linker dependency alone does not necessarily change `dlopen` lookup.
+The web GUI and authentication security boundaries must remain unchanged.
+
+**Decision references:** D065, D087.
 
 # 11. Future Extensions
 
