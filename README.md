@@ -211,8 +211,8 @@ at startup, so the stack's `dlopen` calls resolve to those exact objects and no
 when the first window opens. Non-Linux targets never pin.
 
 For Guix, add `pkg-config` and the library packages as inputs; no build phase is
-needed because pinning is the default. This outline is not yet verified; adapt
-the package names and inputs to your definition:
+needed because pinning is the default. This outline was confirmed with a real
+package build; adapt the package names to your definition:
 
 ```scheme
 (native-inputs (list pkg-config))
@@ -349,10 +349,10 @@ cargo run -- auth prompt work
 ```
 
 The one-shot prompt is a native eframe window and requires a graphical session.
-A package build can pin its X11, Wayland, keyboard, and GL libraries at build
-time so no runtime library search path is needed; see
-[Packaging the native GUI](#packaging-the-native-gui). A Guix package build and
-a Wayland session are not yet verified (G144, milestone 39).
+A Linux build pins its X11, Wayland, keyboard, and GL libraries at build time,
+so no runtime library search path is needed; see
+[Packaging the native GUI](#packaging-the-native-gui). A Guix package build was
+confirmed; a Wayland desktop session was not independently verified.
 
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:
