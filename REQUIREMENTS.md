@@ -1057,22 +1057,24 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, D085; partial implementation):** Obtain
+**Password behavior target (G143, D085; implemented):** Obtain
 upstream passwords from Secret Service or the existing prompt, use them for the
 current login, and never keep a reusable in-memory password. An unchecked save
 option must offer one explicit choice after a successful GUI login. A rejected
 password is never saved. This target takes precedence over the runtime-store
 behavior below for upstream passwords.
 
-**Implementation status (2026-12-28):** Partial. The shared authenticated-session
-pool is wired into scheduled sync, client-demanded sync, and lazy content fetch,
-and new connections read saved passwords from the system Secret Service.
-Password submissions through `auth start`/the GUI are still retained in the
-runtime `CredentialStore`, are not verified by an immediate login, and are not
-adopted as pooled sessions. `--save-password`/GUI consent does not yet perform a
-Secret Service write, and `auth revoke` does not yet invalidate pooled sessions
-or request keyring deletion. Requirement 5 and the target paragraph above are
-the completion criteria.
+**Implementation status (2026-12-28):** Achieved. Password and auto-password
+submissions through `auth start`/the GUI perform one real upstream login and
+adopt the authenticated session; they are not retained in the runtime
+`CredentialStore`. Availability checks neither consume a one-use password nor
+prompt. Scheduled sync, client-demanded sync, and lazy content fetches reuse the
+session. `--save-password`/GUI consent performs a Secret Service write only
+after successful login, and `auth revoke` invalidates copied sessions and
+requests keyring deletion. Status reports credential availability, saved-
+password state, and warnings without secret material. Requirement 5 and the
+target paragraph above are met. A live desktop Secret Service instance was not
+available in the validation environment.
 
 Requirements:
 

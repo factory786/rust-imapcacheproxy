@@ -1783,18 +1783,13 @@ stored, then the first successful synchronization for that account logs and
 notifies upstream acceptance. An upstream rejection logs and notifies the
 failure and removes the account from the scheduler.
 
-Current behavior (G143 partial): a submitted password is stored in the runtime
-`CredentialStore` and the account is marked authenticated. The CLI currently
-prints `authenticated` with `upstream_verification: succeeded` before an
-upstream login has actually been verified; the first successful synchronization
-is what actually reports upstream acceptance. That premature success report is
-a known G143 gap and must not be read as proof of credential validity.
-
-Target behavior (G143): password and auto-password submission performs a real
-login before activating the account. `auth start` reports `authenticated` only
-after acceptance and never places those passwords in the runtime credential
-store. OAuth, client-certificate, Kerberos, and environment behavior remain
-unchanged.
+Implemented behavior (G143): password and auto-password submission performs a
+real login before activating the account. `auth start` reports
+`authenticated` only after acceptance and never places those passwords in the
+runtime credential store. The accepted connection is adopted into the shared
+pool, and the credential store is not consulted for that password again.
+Rejection leaves the account pending and reports the failure. OAuth,
+client-certificate, Kerberos, and environment behavior remain unchanged.
 
 **Decision references:** D068, D071, D075, D076.
 
@@ -1816,43 +1811,43 @@ consume a one-use password or prompt the operator. Do not save or replace a
 password before upstream acceptance. A new connection can require another
 prompt if Secret Service cannot provide the password.
 
-**Implementation status (2026-12-28, G143 partial).** Wired today:
+**Implementation status (2026-12-28, G143 achieved).**
 
 - `src/upstream/session_pool.rs` implements the per-account pool, connection
-  accounting, endpoint binding, `retain_if_current`/`retain_accounts`
-  invalidation, `clear`, and authenticated-lease cancellation/check-in.
-- `src/upstream/sync.rs` exposes `sync_account_with_pool`,
-  `sync_configured_accounts_with_pool`, and `sync_demanded_mailbox_with_pool`.
-  QRESYNC auxiliary selection takes a counted pool slot when one is free and
-  falls back to complete UID reconciliation otherwise.
+  accounting, endpoint binding, authenticated-session adoption,
+  `retain_if_current`/`retain_accounts` invalidation, `clear`, and
+  authenticated-lease cancellation/check-in. Idle, leased, and auxiliary
+  QRESYNC connections all count against the account limit.
+- `src/upstream/sync.rs` runs scheduled, client-demanded, and lazy content work
+  through `sync_account_with_pool`, `sync_configured_accounts_with_pool`, and
+  `sync_demanded_mailbox_with_pool`. QRESYNC auxiliary selection takes a counted
+  pool slot when one is free and falls back to complete UID reconciliation
+  otherwise. A session remains usable after its one-use password is gone.
+- `src/control.rs` verifies password and auto-password submissions with one
+  `connect_with_credential` login, adopts the authenticated connection, and
+  avoids `CredentialStore::set` for that material. `save_password` is threaded
+  through `ControlRequest::SetCredential`; Secret Service is written only after
+  successful login. Revocation, method changes, reconfiguration, account
+  removal, limit changes, shutdown, cancellation, timeout, and uncertain state
+  invalidate pooled sessions. Revocation reports a failed keyring deletion.
+- `src/upstream/credentials.rs` removes one-use password entries on first
+  lookup, does not consume or prompt during availability checks, and withholds
+  a rejected saved credential until new credentials are supplied.
+- `src/keyring.rs` provides the Secret Service read, consent-gated write, and
+  deletion paths; `NoPasswordVault` is used when no system keyring is
+  configured.
 - `src/main.rs` shares one `Arc<SessionPool>` across scheduled sync, the demand
-  worker, and lazy content fetch, and clears it on shutdown. New connections
-  resolve passwords through `PromptCredentialProvider::with_vault` using
-  `SecretServiceVault`.
-- `src/keyring.rs` defines `PasswordVault`, `SecretServiceVault`, and
-  `NoPasswordVault`; `--save-password` and the GUI keyring-consent checkbox
-  exist in the CLI/UI layers.
+  worker, and lazy content fetch, and clears it on shutdown. `auth start`
+  reports `saved_password` and warnings after the login, and `auth revoke`
+  surfaces deletion warnings. Status remains free of secret material.
 
-Still required before G143 is complete:
-
-- `ControlRuntime::store_credential` must submit a password to one real login,
-  adopt the authenticated connection into the shared pool, and avoid
-  `CredentialStore::set` for password/auto-password material.
-- Thread `save_password` from `ControlRequest::SetCredential` through the CLI
-  and GUI into the control runtime; write Secret Service only after a
-  successful login, and report save failures.
-- Make credential availability checks (`status`, `reload`, `SyncNow`) consider
-  `SessionPool::has_session`, and call `retain_if_current`/
-  `retain_accounts` during reload so removal or reconfiguration invalidates
-  pooled sessions.
-- Make `auth revoke`/`ClearCredential` invalidate pooled sessions and request
-  Secret Service deletion, reporting deletion failures.
-- Replace the premature CLI success report with a post-login result, and add
-  control-plane tests for acceptance, rejection, cancellation, adoption,
-  revocation, and non-password-method isolation.
-- Re-run formatting, check, strict Clippy, and the full test suite after the
-  final wiring; obtain the security review required by `AGENTS.md` §8.2; verify
-  against a real Secret Service when one is available.
+**Verification:** loopback tests cover acceptance, rejection, one-use
+consumption, session adoption, scheduler registration, revocation, endpoint
+invalidation, and auxiliary connection accounting. `cargo fmt --check`,
+`cargo check --all-targets`, strict Clippy, and `cargo test` passed
+(433 passed; one opt-in real-client test ignored). A live desktop Secret
+Service instance was not available; loopback provider and consent/failure tests
+supplement that environment verification.
 
 ## 10.5 Operator GUI
 

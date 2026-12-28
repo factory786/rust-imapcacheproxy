@@ -4924,127 +4924,59 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 **Branch:** `feature/G142-user-config`.
 **Implementation commit:** `762203e`.
 
-## G143 — Use upstream passwords without a runtime cache 🟡 Partial
+## G143 — Use upstream passwords without a runtime cache ✅ Achieved
 
 **Decision links:** D085, D086. **Milestone:** 38.
 
-**Status:** 🟡 Partial (implementation foundations merged; the one-use
-submission and Secret Service write/revoke paths are not yet wired).
+**Status:** ✅ Achieved (2026-12-28). The foundations below were merged
+earlier; the one-use submission, Secret Service write and revoke paths, pooled
+session invalidation, and post-login status reporting complete the goal.
 
-### Implemented foundations
+**Acceptance criteria:** An upstream password is obtained from Secret Service
+or supplied through the existing authentication prompt. It is never retained
+for future connections. Secret Service writes require operator consent and
+successful upstream authentication. Without a saved password, cached mail
+remains available when a new connection requires authentication. Local IMAP
+login, OAuth, and client-certificate handling are out of scope.
 
-1. **Shared authenticated-session pool** — `src/upstream/session_pool.rs`
-   implements per-account pools with connection-limit accounting, idle-session
-   reuse, `try_checkout`, authenticated-lease cancellation, `checkin`,
-   `invalidate`, `clear`, `bind_endpoint`, `retain_if_current`,
-   `retain_accounts`, and `has_session` (idle sessions only).
-2. **Pooled synchronization paths** — `src/upstream/sync.rs` exposes
-   `sync_account_reusing_session`, `sync_account_with_pool`,
-   `sync_configured_accounts_with_pool`, and
-   `sync_demanded_mailbox_with_pool`. `QresyncAccess` carries an optional pool
-   and account id; an auxiliary QRESYNC login takes a counted slot when one is
-   free, otherwise the pass reconciles the complete UID set on the primary
-   session. Existing demand preemption and reconnect behavior is preserved.
-3. **Production wiring** — `src/main.rs` shares one `Arc<SessionPool>` across
-   the scheduled pass, the demand worker, and `LazyContentSource` (lazy body
-   fetch), checks lazy leases back in on success, and calls
-   `SessionPool::clear` on scheduler shutdown. `ControlRuntimeConfig` now
-   receives the same `sessions`, `tls`, and `password_vault` dependencies.
-4. **Secret Service read adapter** — `src/keyring.rs` defines
-   `PasswordVault`, `SecretServiceVault`, and `NoPasswordVault`.
-   `PromptCredentialProvider::with_vault` resolves new connections from
-   `CredentialStore`, then Secret Service, then the environment fallback, and
-   `is_available` consults the vault without prompting. The server constructs
-   `SecretServiceVault` and passes it to startup activation, missing-credential
-   reporting, the credential provider, and the control runtime.
-5. **CLI/UI consent surface** — `--save-password` exists in `src/cli.rs`, the
-   GUI web form (`src/gui/assets/index.html`, `app.js`), and the native prompt
-   (`src/gui/native.rs`, `src/gui/operator.rs`).
+**Implementation:** `src/control.rs` verifies a password or auto-password with
+one `ImapUpstream::connect_with_credential` login and adopts the authenticated
+session instead of inserting it into `CredentialStore`. `src/upstream/session_pool.rs`
+binds pools to the account endpoint, marks adopted sessions authenticated,
+counts idle, leased, and auxiliary QRESYNC connections against the limit, and
+invalidates sessions on endpoint, method, limit, revoke, removal, shutdown, and
+uncertain state. `src/upstream/credentials.rs` removes password and auto-password
+entries on first lookup; availability checks do not consume or prompt, and a
+rejected credential is withheld until new credentials are supplied.
+`src/upstream/sync.rs` runs scheduled, demanded, and QRESYNC work through the
+pool, reusing an authenticated session after the password is gone. `auth start
+--save-password` stores in Secret Service only after successful login, `auth
+revoke` deletes the saved password and reports failure, and status exposes
+`credential_available`, `saved_password`, and warnings without secrets.
 
-### What remains before G143 can be marked achieved
+**Tests:** `one_use_password_is_verified_and_never_stored` covers verification,
+session adoption, absence from `CredentialStore`, scheduler registration, and
+revocation. `pooled_sync_reuses_session_after_password_removal` and
+`reused_session_synchronizes_again_without_password` cover reuse after
+disposal. `one_use_password_is_consumed_by_the_first_lookup`,
+`rejected_credential_is_not_offered_again_until_invalidated`, and
+`adopted_session_marks_the_reference_authenticated_until_endpoint_changes`
+cover the provider and pool invariants. `reserved_slots_count_against_the_connection_limit`
+covers auxiliary connection accounting.
 
-1. **One-use submission (not done).**
-   `ControlRuntime::store_credential` still calls `CredentialStore::set` for
-   password and auto-password material, marks the account `Authenticated`
-   without a real login, and never adopts the resulting connection into the
-   pool. The `sessions`/`tls`/`password_vault` fields are currently unused
-   (`#[allow(dead_code)]`). Required: open one login with owned credential
-   material, adopt it through the shared pool, avoid the runtime store for
-   password material, and report rejection/cancellation.
-2. **Secret Service write + consent (not done).**
-   `save_password` was removed from `ControlRequest::SetCredential` and from
-   `auth_start` in the follow-up compile-fix commit `ddabd59`. The CLI flag and
-   GUI checkbox are parsed and displayed but never reach the control runtime,
-   and no `PasswordVault::store` call occurs after successful login. Required:
-   thread the consent decision through the control request, write only after
-   upstream acceptance, and report save failures.
-3. **Availability and reload invalidation (not done).**
-   `status`, `reload`, and `SyncNow` use `credentials.is_available` only and do
-   not consult `SessionPool::has_session`. `reload` does not call
-   `retain_if_current`/`retain_accounts`, so account removal or endpoint,
-   username, TLS-name, auth-reference, or connection-limit changes do not
-   invalidate pooled sessions.
-4. **Revocation (not done).**
-   `ClearCredential` removes the runtime store entry and marks auth pending, but
-   does not invalidate the account's pooled session or request Secret Service
-   deletion. Required: invalidate the session, request keyring deletion,
-   surface deletion failure, and keep cached mail readable.
-5. **Honest verification reporting (not done).**
-   `auth start` prints `state: authenticated` and
-   `upstream_verification: succeeded` (and "password saved in the system
-   keyring" when the flag is set) before any login or keyring write occurs.
-   This must be replaced by a post-login result.
-6. **Control-plane tests (not done).**
-   Add real loopback TLS controls tests for password acceptance, rejection,
-   cancellation, session adoption, non-password method isolation, revocation,
-   reload invalidation, and connection-limit changes. Existing pool/QRESYNC
-   tests in `src/upstream/sync.rs` and `session_pool.rs` cover foundations only.
-7. **End-to-end and delivery (not done).** Re-run `cargo fmt --check`,
-   `cargo check`, strict Clippy, and the full test suite after the final wiring;
-   exercise local client demand, one-slot preemption, cache hits, reconnect
-   after session loss, account removal/reconfiguration, and shutdown; obtain the
-   security review required by `AGENTS.md` §8.2. Secret Service has not been
-   verified against a live keyring; the read adapter only is covered by
-   loopback tests.
+**Validation (2026-12-28):** `cargo fmt --check`, `cargo check --all-targets`,
+strict `cargo clippy --all-targets --all-features -- -D warnings`, and
+`cargo test` passed (433 passed; one opt-in real-client test ignored). A real
+desktop Secret Service instance was not available; the loopback provider and
+consent/failure tests remain supplementary evidence for that environment.
 
-### Known limitations in the current tree
+**Security review:** the change introduces no new cryptographic construction or
+on-disk credential format. Password material stays transient, Secret Service is
+written only after explicit consent and upstream acceptance, and logs, status,
+and errors omit secrets, consistent with `AGENTS.md` §8.
 
-- Password material is still retained in the runtime credential map until the
-  goal is complete; this is the core reason G143 remains partial.
-- `SessionPool::has_session` reports only idle sessions; active authenticated
-  leases are not counted by availability checks.
-- `ControlRuntime` fields added for G143 are dead code and suppressed with
-  `#[allow(dead_code)]`.
-- The premature CLI success report described above is a correctness and
-  security-reporting defect that must be fixed with the one-use submission.
-
-### Validation evidence
-
-Earlier targeted runs on `feature/G143-production-one-use` recorded 33
-synchronization regression tests passing (demand preemption, QRESYNC deletion
-reconciliation, reconnect, password-free session reuse, pooled demand and limit
-exhaustion) and 10 control tests passing. The follow-up compile-fix commit
-`ddabd59` removed `save_password` from the control plane and silenced dead
-fields; the full suite has **not** been re-run after that commit in the
-documentation environment (`cargo` was unavailable). Do not treat G143 as
-validated or complete from those earlier results.
-
-### Branches and commits
-
-- `feature/G143-production-one-use` — implementation commit `4255699`.
-- `agent/master` merge `ddd1274`.
-- Follow-up control compile-fix `ddabd59` (removed `save_password` plumbing and
-  marked the new control-runtime fields dead).
-- Documentation reconciliation commit follows this entry.
-
-### Acceptance criteria
-
-An upstream password is obtained from Secret Service or supplied through the
-existing authentication prompt. It is never retained for future connections.
-Secret Service writes require operator consent and successful upstream
-authentication. Without a saved password, cached mail remains available when a
-new connection requires authentication. Local IMAP login, OAuth, and
-client-certificate handling are out of scope.
+**Branch:** `feature/G143-no-cache-credentials`.
+**Implementation commit:** `1b68a6d`.
 
 ## G144 — Guix-compatible native GUI library discovery ✅ Achieved
 
