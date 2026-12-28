@@ -1930,6 +1930,34 @@ mechanical consistency correction; milestone scope, order, and goal assignment
 are unchanged. Remaining work is divided into G143 tasks rather than new goals
 because all tasks are interdependent parts of the existing acceptance criteria.
 
+2026-12-28: Milestone 39 decision record for G144 (D087 decided, D088 ruled out).
+The operator needs a Guix package definition that declares the graphical
+libraries and gets a working native prompt and operator window without a runtime
+library search path.
+
+- **Verified dependency graph (source, not documentation):** winit 0.30.13
+  `x11/xdisplay.rs` opens `Xlib`, `Xcursor`, `Xlib_xcb`, and `XInput2` through
+  `x11-dl` 2.21.0, which has no linking feature; winit's `x11` feature adds
+  `x11rb` with `dl-libxcb`, which opens `libxcb.so.1`; `xkbcommon-dl` 0.4.2
+  opens `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`; glutin 0.32.3 opens
+  `libGL.so.1` and `libEGL.so.1` with `libloading`, and its `wayland-sys`
+  dependency hardcodes the `dlopen` feature, which opens `libwayland-client`,
+  `libwayland-egl`, and `libwayland-cursor`.
+- **Chosen mechanism:** an opt-in build flag,
+  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`, that makes `build.rs` resolve those
+  libraries with `pkg-config`, link them with `--no-as-needed`, and emit their
+  build-time directories as `RUNPATH` entries. The loader maps the pinned
+  libraries before `main`, so the later `dlopen` calls resolve to them and no
+  runtime search path is needed. A missing module fails the build.
+- **Why a build flag rather than a Cargo feature:** the project's mandatory
+  validation command runs `cargo clippy --all-targets --all-features`, which
+  would enable the feature and fail on machines without the GUI development
+  packages. The flag keeps validation independent of the graphical toolchain.
+- **Ruled out:** removing `dlopen` itself by patching `x11-dl`, `x11rb`,
+  `xkbcommon-dl`, `wayland-sys`, and glutin (D088).
+- **Unverified:** a real Guix package build and closure inspection, and a
+  Wayland session. These remain required before G144 is marked achieved.
+
 #### Milestone 38 — remaining implementation sequence (G143)
 
 1. **Connection lifecycle:** Integrate one shared, per-account session pool

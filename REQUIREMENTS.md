@@ -589,15 +589,19 @@ Requirements:
     or persistent state.
 11. GUI errors must not disclose secret material. Destructive purge requires
     explicit confirmation.
-12. **Planned (G144):** Provide a build-time native GUI library configuration
-    suitable for Guix. A package built with the declared graphical inputs must
-    be able to find the required libraries in its runtime closure without a
-    manually configured library search path. Cover the native authentication
-    prompt and operator GUI, retain supported graphical backends and document
-    any backend-specific limitations. Do not claim a backend is supported until
+12. Provide a build-time native GUI library configuration for package builds.
+    When `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` is set for a Linux build, the
+    produced binary must resolve every native GUI library that the
+    eframe/winit/glutin stack loads at runtime from the build-time library
+    directories, and must not need a runtime library search path. The
+    configuration must name the libraries it pins, fail the build when one is
+    missing, and leave the default build, other platforms, the web GUI, and
+    authentication handling unchanged. Cover the native authentication prompt
+    and operator GUI, retain supported graphical backends, and document any
+    backend-specific limitation. Do not claim a backend is supported until
     verified in a representative environment.
 
-**Decision references:** D065, D087.
+**Decision references:** D065, D087, D088.
 
 ## 5. Online, Offline and Degraded Operation
 

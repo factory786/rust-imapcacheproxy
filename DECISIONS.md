@@ -109,6 +109,7 @@ are achieved; G121 was retired after the vault was removed.
 | D070 | Proactive startup authentication attention, a startup D-Bus notice, RFC 2342 `NAMESPACE`, and one transient upstream retry are enabled. Startup still prints `auth start` directions and never prompts on the terminal. | The operator explicitly reported that `ask` policy must open a GUI prompt when the server starts, that startup must produce a visible notification, that `Broken pipe` synchronization failures must be handled, and that Claws Mail must discover the account namespace. `NAMESPACE` gives clients the account prefix directly; a single retry handles a transient upstream close without retrying authentication or TLS failures. | G127; `REQUIREMENTS.md` §11.2, §12; `DESIGN.md` §2.5, §3.2, §9.1, §10.4.1 |
 | D071 | Sequence sets and UID ranges are represented as ranges rather than expanded value sets. The native authentication prompt is borderless, centered, fixed at a medium size, and dismissible with Close or Escape. | Claws Mail requests `UID FETCH 1:*`; expanding that range hit an implementation limit for mailboxes with large UIDs, leaving folders such as Sent Items with an empty message list. Range parsing keeps the operation bounded. A borderless prompt centered on the monitor avoids StumpWM window management while remaining dismissible. | G128; `REQUIREMENTS.md` §6, §11.2; `DESIGN.md` §5.1, §10.4.1 |
 | D072 | Mailbox discovery and synchronization failures are isolated per mailbox. A mailbox that cannot be examined or synchronized is marked failed, its error is logged, and the pass continues with later mailboxes. A mailbox that loses the upstream connection is retried once on a fresh connection; if it still fails, the pass continues with later mailboxes on another fresh connection. Authentication and TLS failures still stop the account pass. The account result is an aggregated protocol error when any mailbox failed. | Claws Mail showed only folders listed before a broken mailbox. Operator `sync status --json` output showed `INBOX/data` failing with `Broken pipe` while every later mailbox stayed `NeverSynced`; the account retry restarted from the first mailbox and failed at the same point. Reconnecting lets later folders such as Sent Items synchronize without hiding the broken folder. | G129, G131; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.5 |
+| D087 | A package build pins the native GUI runtime libraries at build time. Setting `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` for a Linux build makes `build.rs` resolve the X11, Wayland, keyboard, and GL libraries with `pkg-config`, link them with `--no-as-needed`, and record their build-time directories as `RUNPATH` entries. The executable therefore starts with those exact libraries mapped and the later eframe/winit/glutin `dlopen` calls resolve to them, with no runtime search path. The flag is opt-in, Linux-only, and does not change the web GUI or authentication handling. | Verified dependency evidence: winit 0.30.13 calls `Xlib::open`, `Xcursor::open`, `Xlib_xcb::open`, and `XInput2::open`; x11rb 0.13.2 loads `libxcb.so.1`; xkbcommon-dl 0.4.2 loads `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`; glutin 0.32.3 loads `libGL.so.1` and `libEGL.so.1`; wayland-sys 0.31.8 loads `libwayland-client.so.0`, `libwayland-egl.so.1`, and `libwayland-cursor.so.0`. None of these crates offers a build-time linking switch, so a package store path is unreachable for `dlopen` without a pinned lookup path. Pinning keeps the change in the build, leaves default builds and other platforms untouched, and can be verified without Guix. | G144, milestone 39; `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5; `build.rs`, `build/gui_libs.rs` |
 
 ## 6. Partially decided
 
@@ -126,7 +127,6 @@ are achieved; G121 was retired after the vault was removed.
 
 | ID | Decision needed | Options | Recommendation | Links |
 |---|---|---|---|---|
-| D087 | Select how a Guix build resolves native GUI libraries supplied as package inputs. | Verified direct linking where supported; build-time embedded search paths; package-level runtime integration; a combination. | Inspect the actual dependency graph, verify all relevant dynamically loaded libraries, and choose the smallest portable solution that meets G144 without manual runtime search-path setup. | **Undecided**; G144, milestone 39; `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5. Resolve after dependency and representative Guix/X11/Wayland testing; revisit when versions or supported backends change. |
 | D036 | Cached-only serving permission model. | Global flag plus per-account opt-in; per-account only; automatic serving. | Require both global and per-account opt-in; default off. | G117, Milestone 23 |
 | D037 | Cached-only command allowlist. | Session-level filter; backend-level guard; both. | Enforce at the session boundary and keep a backend defense-in-depth check. | G117, Milestone 23 |
 | D038 | Cached-only cache-miss response. | `NO [UNAVAILABLE]`; `NO [NOTCACHED]`; another extension response. | Keep the existing `NO [UNAVAILABLE]` behavior and document it. | G117, Milestone 23 |
@@ -235,6 +235,7 @@ in locked mode and does not start upstream synchronization.
 | D061 | Legacy top-level account flags and `--accounts-file` as the account source of truth. | The database is authoritative; duplicate configuration sources caused ambiguity. | Never; import is the migration path. | G115 |
 | D062 | Requiring a server restart for account lifecycle changes. | The control plane exists specifically to apply changes at runtime. | Never for supported account operations. | G116 |
 | D063 | Automatic movement of submitted Outbox mail into Sent. | The current product contract leaves Sent placement to the client or a future explicit policy. | A Sent-mail policy is specified and tested. | G93 |
+| D088 | Patching `x11-dl`, `x11rb`, `xkbcommon-dl`, `wayland-sys`, and glutin to link their GUI libraries at build time instead of calling `dlopen`. | `x11-dl` 2.21.0 declares no linking feature at all, and the other crates hardcode their loaders, so removing `dlopen` requires vendoring five patched crates and tracking each upstream. A package definition would then have to consume patched sources instead of published crates, and the GUI would diverge from the maintained stack for no behavioral gain once the libraries are pinned. | An upstream release adds a build-time linking option, or the maintained stack changes its loading model. | G144, D087 |
 
 ## 10. Open questions for the operator
 
@@ -271,7 +272,7 @@ plan, and process documents.
 | §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
 | §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
 | §4.5 cached-only access | D029, D036, D037, D038, D043, D044, D060 |
-| §4.6 operator GUI | D065, D087 |
+| §4.6 operator GUI | D065, D087, D088 |
 | §5 online, offline, and degraded operation | D028, D060 |
 | §6 IMAP protocol requirements | D003, D028, D059, D071 |
 | §7 synchronization consistency | D015, D028, D072 |
@@ -304,7 +305,7 @@ plan, and process documents.
 | §10.2 local TLS review | D012, D048 |
 | §10.3 control socket security | D008, D021, D022 |
 | §10.4 credential vault and dynamic attention | D023, D030, D031, D041, D047, D068, D071 |
-| §10.5 operator GUI | D065, D087 |
+| §10.5 operator GUI | D065, D087, D088 |
 | §11.1 SMTP and Outbox | D020, D034, D063 |
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
@@ -374,7 +375,7 @@ plan, and process documents.
 | G141 recent messages and write contention on demand | D083 |
 | G142 shared per-user CLI configuration | D084 |
 | G143 one-use upstream passwords | D085, D086 |
-| G144 Guix native GUI library discovery | D065, D087 |
+| G144 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -405,7 +406,7 @@ plan, and process documents.
 | Milestone 36 demand freshness and SQLite write contention | D083 |
 | Milestone 37 per-user CLI configuration | D084 |
 | Milestone 38 one-use upstream passwords | D085, D086 |
-| Milestone 39 Guix native GUI library discovery | D065, D087 |
+| Milestone 39 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.5 Process and overview documents
 

@@ -1849,16 +1849,29 @@ OAuth device-code enrollment remains a CLI operation because it requires an
 interactive provider flow. The GUI can store an existing refresh token or a
 client certificate. Purge requires explicit confirmation in both GUI modes.
 
-**Planned packaging boundary (G144):** The native prompt and operator window
-share the eframe/winit graphics stack. A Guix-oriented build configuration must
-make its required runtime libraries discoverable from declared package inputs
-without manual search-path setup. The precise linking or package-integration
-mechanism is not selected. It must be verified across the actual winit, glutin,
-X11, Wayland, keyboard, and rendering dependency graph before implementation;
-adding a linker dependency alone does not necessarily change `dlopen` lookup.
-The web GUI and authentication security boundaries must remain unchanged.
+**Packaging boundary (G144):** The native prompt and operator window share the
+eframe/winit/glutin graphics stack, which loads its X11, Wayland, keyboard, and
+GL libraries with `dlopen` instead of through the linker: winit opens `Xlib`,
+`Xcursor`, `Xlib_xcb`, and `XInput2`; x11rb opens `libxcb`; xkbcommon-dl opens
+`libxkbcommon` and `libxkbcommon-x11`; glutin opens `libGL` and `libEGL`; and
+wayland-sys opens `libwayland-client`, `libwayland-egl`, and `libwayland-cursor`.
+`dlopen` searches the calling object's runtime path and the system cache, never
+the linker's input paths, so a package store path is unreachable unless it is
+recorded in the executable.
 
-**Decision references:** D065, D087.
+`build.rs` therefore implements the packaging configuration: with
+`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` on a Linux target it resolves the full set of
+pkg-config modules above, links them with `--no-as-needed` so each one becomes a
+`DT_NEEDED` entry, and emits the build-time library directories as `RUNPATH`
+entries. The loader maps those exact libraries before `main`, and the later
+`dlopen` calls resolve to the already-mapped objects, so no runtime search path
+is required. A missing module fails the build instead of deferring the failure
+to the first window. The flag is off by default and has no effect on other
+targets. Removing `dlopen` itself is ruled out in D088 because the upstream
+crates expose no build-time linking option. The web GUI and authentication
+security boundaries are unchanged.
+
+**Decision references:** D065, D087, D088.
 
 # 11. Future Extensions
 
