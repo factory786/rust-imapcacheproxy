@@ -185,6 +185,7 @@ pub struct QresyncAccess<'a> {
     pub auth_reference: &'a crate::mailbox::AuthReference,
     pub credentials: &'a dyn CredentialProvider,
     pub tls: &'a TlsConnectorFactory,
+    pub require_available_for_qresync: bool,
 }
 
 /// Connect and synchronize every configured account concurrently.
@@ -286,6 +287,7 @@ pub async fn sync_demanded_mailbox(
         auth_reference: &account.auth,
         credentials,
         tls,
+        require_available_for_qresync: false,
     };
     let mailboxes = service.list_account_mailboxes(account.id).await?;
     let Some(mailbox) = mailboxes.iter().find(|mailbox| {
@@ -365,6 +367,7 @@ async fn connect_and_sync_with_scheduler(
         auth_reference: &account.auth,
         credentials,
         tls,
+        require_available_for_qresync: false,
     };
     let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
     let _ = source.logout().await;
@@ -427,6 +430,41 @@ fn connection_config(account: &Account) -> UpstreamConnectionConfig {
         allow_plaintext: account.tls.allow_plaintext,
         connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
     }
+}
+
+/// Synchronize with a reusable authenticated session. A canceled or failed job
+/// drops its checked-out session rather than returning an uncertain protocol stream.
+pub async fn sync_account_reusing_session(
+    session: &mut Option<ImapUpstream>,
+    service: &MailboxService,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    account: &Account,
+    scheduler: Option<&SyncScheduler>,
+) -> Result<AccountSyncReport> {
+    let config = connection_config(account);
+    let mut source = match session.take() {
+        Some(source) => source,
+        None => {
+            ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls)
+                .await?
+        }
+    };
+    let mut context = AccountSyncContext::new(service);
+    if let Some(scheduler) = scheduler {
+        context = context.with_scheduler(scheduler);
+    }
+    let access = QresyncAccess {
+        config: &config,
+        username: &account.username,
+        auth_reference: &account.auth,
+        credentials,
+        tls,
+        require_available_for_qresync: true,
+    };
+    let report = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await?;
+    *session = Some(source);
+    Ok(report)
 }
 
 /// Wait for IDLE and synchronize when the upstream reports a change.
@@ -984,20 +1022,28 @@ async fn sync_mailbox(
     }
 
     let vanished = match (capabilities.qresync, cursor.highest_modseq, qresync) {
-        (true, Some(modseq), Some(access)) => Some(
-            select_qresync(&super::QresyncRequest {
-                config: access.config,
-                username: access.username,
-                auth_reference: access.auth_reference,
-                credentials: access.credentials,
-                tls: access.tls,
-                mailbox: &mailbox.remote_name,
-                uidvalidity,
-                modseq,
-            })
-            .await?
-            .vanished,
-        ),
+        (true, Some(modseq), Some(access)) => {
+            if !access.require_available_for_qresync
+                || access.credentials.is_available(access.auth_reference).await
+            {
+                Some(
+                    select_qresync(&super::QresyncRequest {
+                        config: access.config,
+                        username: access.username,
+                        auth_reference: access.auth_reference,
+                        credentials: access.credentials,
+                        tls: access.tls,
+                        mailbox: &mailbox.remote_name,
+                        uidvalidity,
+                        modseq,
+                    })
+                    .await?
+                    .vanished,
+                )
+            } else {
+                None
+            }
+        }
         _ => None,
     };
 
@@ -1944,6 +1990,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reused_session_synchronizes_again_without_password() {
+        use crate::auth::{AuthMethod, CredentialStore, StoredCredential};
+        use crate::upstream::PromptCredentialProvider;
+        use secrecy::SecretString;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (account, _) = accounts(&database, server.addr.port(), 993).await;
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            account.auth.as_str(),
+            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let mut session = None;
+        let first =
+            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
+                .await
+                .unwrap();
+        assert_eq!(first.messages, 1);
+        assert!(store.remove(account.auth.as_str()));
+        let second =
+            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
+                .await
+                .unwrap();
+        assert_eq!(second.messages, 0);
+        assert!(session.is_some());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn repeated_sync_does_not_duplicate_messages() {
         let server = spawn_tls(TestServerOptions {
             uids: vec![101, 102],
@@ -2033,6 +2114,7 @@ mod tests {
             auth_reference: &account.auth,
             credentials: &credentials,
             tls: &tls,
+            require_available_for_qresync: false,
         };
         let report = sync_account_with_qresync(&mut source, &context, &account, Some(&access))
             .await

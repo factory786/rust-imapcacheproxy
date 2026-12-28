@@ -4932,9 +4932,19 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 **Branch:** `feature/G142-user-config`.
 **Implementation commit:** `762203e`.
 
-## G143 — Use upstream passwords without a runtime cache ⬜ Not achieved
+## G143 — Use upstream passwords without a runtime cache 🟡 Partial
 
 **Decision links:** D085, D086. **Milestone:** 38.
+
+**Partial implementation:** `src/upstream/sync.rs` has a cancellation-safe
+session-reuse primitive and a real loopback IMAP regression proving a second
+sync can run after its runtime credential is removed. QRESYNC falls back to a
+full UID reconciliation for that primitive when another connection cannot be
+authenticated. This primitive is not connected to the scheduler; production
+still retains runtime passwords. Secret Service, consent, reconnection and
+revocation wiring remain unimplemented. Targeted reuse and QRESYNC tests passed;
+`cargo fmt --check` and library Clippy passed before the final scoped fallback
+refinement. No full-suite or live Secret Service verification was performed.
 
 **Acceptance criteria:** An upstream password is obtained from Secret Service
 or supplied through the existing authentication prompt. It is never retained
