@@ -186,6 +186,7 @@ pub struct QresyncAccess<'a> {
     pub credentials: &'a dyn CredentialProvider,
     pub tls: &'a TlsConnectorFactory,
     pub require_available_for_qresync: bool,
+    pub allow_qresync: bool,
 }
 
 /// Connect and synchronize every configured account concurrently.
@@ -288,6 +289,7 @@ pub async fn sync_demanded_mailbox(
         credentials,
         tls,
         require_available_for_qresync: false,
+        allow_qresync: true,
     };
     let mailboxes = service.list_account_mailboxes(account.id).await?;
     let Some(mailbox) = mailboxes.iter().find(|mailbox| {
@@ -368,6 +370,7 @@ async fn connect_and_sync_with_scheduler(
         credentials,
         tls,
         require_available_for_qresync: false,
+        allow_qresync: true,
     };
     let result = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await;
     let _ = source.logout().await;
@@ -461,6 +464,7 @@ pub async fn sync_account_reusing_session(
         credentials,
         tls,
         require_available_for_qresync: true,
+        allow_qresync: false,
     };
     let report = sync_account_with_qresync(&mut source, &context, account, Some(&access)).await?;
     *session = Some(source);
@@ -1023,8 +1027,9 @@ async fn sync_mailbox(
 
     let vanished = match (capabilities.qresync, cursor.highest_modseq, qresync) {
         (true, Some(modseq), Some(access)) => {
-            if !access.require_available_for_qresync
-                || access.credentials.is_available(access.auth_reference).await
+            if access.allow_qresync
+                && (!access.require_available_for_qresync
+                    || access.credentials.is_available(access.auth_reference).await)
             {
                 Some(
                     select_qresync(&super::QresyncRequest {
@@ -2115,6 +2120,7 @@ mod tests {
             credentials: &credentials,
             tls: &tls,
             require_available_for_qresync: false,
+            allow_qresync: true,
         };
         let report = sync_account_with_qresync(&mut source, &context, &account, Some(&access))
             .await

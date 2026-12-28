@@ -25,6 +25,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 rustls-pemfile = "2.2"
 secrecy = "0.10"
+secret-service = { version = "6.0.0", default-features = false, features = ["crypto-rust", "rt-tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sea-orm = { version = "=2.0.4", features = ["runtime-tokio-rustls", "sqlx-sqlite", "with-json", "macros"] }
