@@ -15,9 +15,20 @@ struct PoolState {
     accounts: HashMap<AccountId, Arc<AccountPool>>,
 }
 
+/// Authentication endpoint identity used to detect account reconfiguration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEndpointConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub reference: String,
+    pub tls_server_name: Option<String>,
+}
+
 struct AccountPool {
     semaphore: Arc<Semaphore>,
     capacity: usize,
+    endpoint: Mutex<Option<AccountEndpointConfig>>,
     idle: Mutex<Vec<IdleSession>>,
     changed: Notify,
     invalidated: watch::Sender<u64>,
@@ -80,6 +91,7 @@ impl SessionPool {
                 Arc::new(AccountPool {
                     semaphore: Arc::new(Semaphore::new(usize::from(limit))),
                     capacity: usize::from(limit),
+                    endpoint: Mutex::new(None),
                     idle: Mutex::new(Vec::new()),
                     changed: Notify::new(),
                     invalidated,
@@ -109,6 +121,123 @@ impl SessionPool {
                 _ = &mut notified => {}
             }
         }
+    }
+
+    /// Bind a newly created account pool to its authenticated endpoint.
+    pub fn bind_endpoint(
+        &self,
+        account: AccountId,
+        config: &AccountEndpointConfig,
+    ) -> Result<()> {
+        let endpoint = config.clone();
+        let pool = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accounts
+            .get(&account)
+            .cloned()
+            .ok_or_else(|| Error::Unavailable("upstream session pool is not active".into()))?;
+        let mut current = pool
+            .endpoint
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if current.as_ref().is_some_and(|current| current != &endpoint) {
+            return Err(Error::Unavailable(
+                "upstream account configuration changed during login".into(),
+            ));
+        }
+        *current = Some(endpoint);
+        Ok(())
+    }
+
+    /// Invalidate sessions when account identity or connection limits change.
+    pub fn retain_if_current(
+        &self,
+        account: AccountId,
+        limit: u16,
+        config: &AccountEndpointConfig,
+    ) {
+        let endpoint = config.clone();
+        let pool = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accounts
+            .get(&account)
+            .cloned();
+        let Some(pool) = pool else {
+            return;
+        };
+        if pool.capacity == usize::from(limit) {
+            if pool
+                .endpoint
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .is_some_and(|current| current != &endpoint)
+            {
+                self.invalidate(account);
+            }
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.accounts.remove(&account);
+        drop(state);
+        self.invalidate_pool(&pool);
+    }
+
+    /// Drop pools for accounts that are no longer present in configuration.
+    pub fn retain_accounts(&self, accounts: &std::collections::HashSet<AccountId>) {
+        let removed = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let ids = state
+                .accounts
+                .keys()
+                .filter(|id| !accounts.contains(*id))
+                .copied()
+                .collect::<Vec<_>>();
+            ids.into_iter()
+                .filter_map(|id| state.accounts.remove(&id))
+                .collect::<Vec<_>>()
+        };
+        for pool in removed {
+            self.invalidate_pool(&pool);
+        }
+    }
+
+    fn invalidate_pool(&self, pool: &Arc<AccountPool>) {
+        let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+        pool.invalidated
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        pool.semaphore.close();
+        idle.clear();
+        pool.changed.notify_waiters();
+    }
+
+    /// Close every session, including active leases through invalidation.
+    pub fn clear(&self) {
+        let accounts = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accounts
+            .values()
+            .map(Arc::clone)
+            .collect::<Vec<_>>();
+        for pool in accounts {
+            let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+            pool.invalidated
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            pool.semaphore.close();
+            idle.clear();
+            pool.changed.notify_waiters();
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accounts
+            .clear();
     }
 
     /// Take an idle session or an immediately available connection slot.
@@ -166,11 +295,20 @@ impl SessionPool {
     }
 
     pub fn has_session(&self, account: AccountId) -> bool {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state
+        let pool = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .accounts
             .get(&account)
-            .is_some_and(|pool| pool.semaphore.available_permits() < pool.capacity)
+            .cloned();
+        pool.is_some_and(|pool| {
+            !pool
+                .idle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_empty()
+        })
     }
 }
 

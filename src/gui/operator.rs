@@ -65,6 +65,8 @@ pub struct StartAuthRequest {
     pub account: String,
     pub method: String,
     pub secret: Option<String>,
+    #[serde(default)]
+    pub save_password: bool,
     pub certificate_file: Option<String>,
     pub oauth_token_endpoint: Option<String>,
     pub oauth_client_id: Option<String>,
@@ -218,6 +220,9 @@ impl Operator {
             "--method".to_string(),
             request.method.clone(),
         ];
+        if request.save_password {
+            command.push("--save-password".to_string());
+        }
         if let Some(path) = &request.certificate_file {
             command.push("--certificate-file".to_string());
             command.push(path.clone());

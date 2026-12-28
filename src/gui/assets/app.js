@@ -285,6 +285,7 @@ $("#start-auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const values = formValues(form);
+  values.save_password = values.save_password === "on";
   values.secret = optional(values.secret);
   values.certificate_file = optional(values.certificate_file);
   values.oauth_token_endpoint = optional(values.oauth_token_endpoint);

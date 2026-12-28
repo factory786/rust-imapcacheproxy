@@ -199,7 +199,7 @@ cargo run -- server run
 ```
 
 `server run` does not prompt for upstream credentials. For every active or
-pending account without a runtime credential or environment fallback, it prints
+pending account without a runtime credential, saved system-keyring password, or environment fallback, it prints
 the command needed to authenticate. Supply credentials from another terminal:
 
 ```sh
@@ -217,7 +217,15 @@ Secrets passed with `--secret-file` must come from a file that is not
 group/world writable. `--secret-fd` supplies a secret through an inherited file
 descriptor. The environment variable
 `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` remains a non-interactive
-fallback. Runtime credentials disappear when the server exits.
+fallback. Password and auto-password submissions are verified immediately by a
+real upstream IMAP login. The password is not copied into `CredentialStore`;
+the authenticated session is reused by scheduled sync, client-demanded sync,
+and lazy content fetches. A new connection uses the system Secret Service, the
+environment fallback, or a new prompt when no saved password is available.
+Cached mail remains readable without upstream access. Use `--save-password`
+to opt in to Secret Service persistence after successful login; it is disabled
+by default. `auth revoke` invalidates the session and requests deletion of any
+saved password without deleting cached data.
 
 ### Dynamic authentication attention
 
@@ -226,9 +234,10 @@ listener are ready, missing credentials and later upstream authentication
 rejections trigger the account's prompt policy. A successful local IMAP client
 login for an account that still has no runtime credential applies the same
 policy, so a mail client can open the authentication window when it starts
-using an account. Supplying a credential logs and notifies that it was stored;
-the first successful synchronization then reports upstream acceptance, while an
-upstream rejection is logged and notified. The server prints the `auth start` command and keeps serving
+using an account. Supplying a password performs an immediate upstream login;
+only successful verification activates the account and adopts its authenticated
+session. Rejection and Secret Service save failures are reported without being
+reported as authentication success. The server prints the `auth start` command and keeps serving
 cached data. A successful start also sends a best-effort desktop notification
 with the local listener address. Local message listing uses UID ranges, so
 `UID FETCH 1:*` works for mailboxes with large UIDs, including Sent and archive
@@ -311,6 +320,17 @@ OAuth device-code enrollment is available through
 `auth start --method oauth --oauth-device-endpoint ...`. Existing refresh tokens
 can also be supplied directly. Client-certificate private keys are read from a
 protected PEM file and kept in memory only.
+
+### Secret Service password persistence
+
+Password saving is opt-in with `auth start ACCOUNT --secret-prompt
+--save-password`, or the unchecked **Save password in system keyring after
+verification** GUI choice. The FreeDesktop Secret Service is used outside the
+project database and runtime credential map. A locked, unavailable, or missing
+keyring leaves cached-mail access intact; the next new upstream connection may
+require authentication again. A real desktop Secret Service was not available
+in the validation environment, so its loopback credential-provider and
+consent/failure tests supplement—not replace—desktop verification.
 
 ### Operator GUI
 
