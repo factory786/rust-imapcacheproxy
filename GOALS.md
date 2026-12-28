@@ -4932,6 +4932,17 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 **Branch:** `feature/G142-user-config`.
 **Implementation commit:** `762203e`.
 
+## G143 — Use upstream passwords without a runtime cache ⬜ Not achieved
+
+**Decision links:** D085, D086. **Milestone:** 38.
+
+**Acceptance criteria:** An upstream password is obtained from Secret Service
+or supplied through the existing authentication prompt. It is never retained
+for future connections. Secret Service writes require operator consent and
+successful upstream authentication. Without a saved password, cached mail
+remains available when a new connection requires authentication. Local IMAP
+login, OAuth, and client-certificate handling are out of scope.
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

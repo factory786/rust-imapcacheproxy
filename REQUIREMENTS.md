@@ -1043,7 +1043,14 @@ Command rules:
 
 ## 11.2 Runtime Upstream Authentication
 
-The system must authenticate to upstream servers without persisting secrets.
+The proxy must not persist secrets in its own storage.
+
+**Planned password behavior (G143, D085):** Obtain upstream passwords from
+Secret Service or the existing prompt, use them for the current login, and
+never keep a reusable in-memory password. An unchecked save option must offer
+one explicit choice after a successful GUI login. A rejected password is never
+saved. This requirement takes precedence over the runtime-store behavior below
+for upstream passwords once G143 is implemented.
 
 Requirements:
 

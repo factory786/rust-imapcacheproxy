@@ -1790,6 +1790,22 @@ prompts.
 
 **Decision references:** D068, D071, D075, D076.
 
+### 10.4.2 One-use upstream passwords and Secret Service (planned, G143)
+
+Passwords must not be cached in the runtime credential store. An upstream
+password may exist transiently while supplied to a connection attempt and, on
+success, while the operator resolves the existing GUI's one-time save offer.
+Secret Service owns any explicitly saved password; the proxy does not copy
+it into SQLite or TOML. A connection that is already authenticated never
+requires the password again. For new connections, the password path uses
+Secret Service or the existing prompt, subject to the account's prompt policy.
+
+Periodic passes, demand workers, and QRESYNC currently open short-lived
+sessions. Whether to reuse authenticated sessions across jobs is an open
+implementation decision (D086). Credential availability checks must not
+consume a one-use password or prompt the operator. Do not save or replace a
+password before upstream acceptance.
+
 ## 10.5 Operator GUI
 
 The operator GUI is a second presentation layer over the existing CLI command
