@@ -38,6 +38,9 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 notify-rust = "4.19.1"
 
+[target.'cfg(target_os = "linux")'.build-dependencies]
+pkg-config = "0.3"
+
 [dev-dependencies]
 # Selected in Milestone 1 (G7). Kept as a dev-dependency until the
 # front-facing IMAP server is implemented, so it is verified but not yet

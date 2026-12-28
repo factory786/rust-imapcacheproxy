@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned
+### Added
 
-- G144 / milestone 39 tracks Guix-compatible build-time discovery of native
-  GUI libraries; the implementation approach remains undecided (D087).
+- Native GUI libraries can be pinned at build time for package builds. With
+  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`, a Linux build links every X11, Wayland,
+  keyboard, and GL library that eframe/winit/glutin load with `dlopen` and
+  embeds the build-time library directories as `RUNPATH` entries, so no runtime
+  library search path is needed. A missing library fails the build instead of
+  the first window (G144; D087, D088).
 
 ### Fixed
 

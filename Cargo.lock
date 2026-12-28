@@ -2414,6 +2414,7 @@ dependencies = [
  "log",
  "mailparse",
  "notify-rust",
+ "pkg-config",
  "rand 0.8.8",
  "rcgen",
  "reqwest",

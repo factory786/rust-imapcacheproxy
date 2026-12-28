@@ -4970,9 +4970,9 @@ successful upstream authentication. Without a saved password, cached mail
 remains available when a new connection requires authentication. Local IMAP
 login, OAuth, and client-certificate handling are out of scope.
 
-## G144 — Guix-compatible native GUI library discovery ⬜ Not achieved
+## G144 — Guix-compatible native GUI library discovery 🟡 Partial
 
-**Decision links:** D065, D087. **Milestone:** 39. **Dependencies:** G123.
+**Decision links:** D065, D087, D088. **Milestone:** 39. **Dependencies:** G123.
 **Requirements/design:** `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5.
 
 **Goal:** Provide build-time support for packaging the native operator GUI and
@@ -4996,9 +4996,54 @@ without requiring users to set a runtime library search path manually.
   build options, deployment behavior, and limitations. Preserve credential and
   authentication handling.
 
-**Status:** Planned only. The checked dependency graph uses `x11-dl` for winit
-and glutin's X11 backend. Guix and a project Guix package definition were not
-found in the current environment; the final mechanism remains undecided (D087).
+**Status:** `🟡 Partial`. The build configuration is implemented and verified on
+Debian with a simulated package prefix. A real Guix package build and closure
+inspection remain outstanding.
+
+**Implementation:** `build.rs` reads `IMAPCACHEPROXY_GUI_SYSTEM_LIBS`. When it is
+set for a Linux target, `build/gui_libs.rs` supplies the twelve pkg-config
+modules covering every library the eframe/winit/glutin stack opens with
+`dlopen`, `pkg_config` resolves them, and the script emits
+`-Wl,--no-as-needed`, the build-time `-L` directories, `-Wl,-rpath` for each of
+those directories, and one `-l` per library. The libraries therefore become
+`DT_NEEDED` entries and are mapped before `main`, so the later `dlopen` calls
+resolve to the build-time objects. A missing module aborts the build with a
+message naming it. The flag is off by default and ignored on non-Linux targets,
+so the default build, the web GUI, and authentication handling are unchanged.
+`Cargo.toml` adds `pkg-config` as a Linux build dependency.
+`tests/gui_build_config.rs` shares the module table through
+`#[path = "../build/gui_libs.rs"]`.
+
+**Tests:** `tests/gui_build_config.rs` covers opt-in value parsing, module
+uniqueness, and coverage of every dlopened library (3 tests).
+
+**Verification (Debian 13, Rust 1.101.0):**
+- `cargo fmt --check`, `cargo check`, strict offline Clippy with
+  `--all-targets --all-features`, and `cargo test --offline` passed (427
+  passed, 0 failed, one opt-in real-client test ignored).
+- Simulated package prefix: the twelve `.pc` files were rewritten to
+  `/tmp/gui-store/lib`, the matching shared objects were copied there, and the
+  binary was built with `PKG_CONFIG_PATH` pointing at that prefix. `readelf -d`
+  reported `RUNPATH /tmp/gui-store/lib` and `DT_NEEDED` entries for all twelve
+  libraries, and `ldd` resolved each of them from the prefix.
+- Native operator GUI and one-shot prompt ran on X11 (`Xvfb :99`) with
+  `LD_LIBRARY_PATH` unset. `xwininfo` reported the `imapcacheproxy operator`
+  window (1120x780) and the `Sign in to work` prompt (440x300), and
+  `LD_DEBUG=libs` showed every pinned library initialized from the prefix.
+- Native GUI and prompt ran on Wayland (`weston --backend=headless-backend.so`)
+  with `DISPLAY` and `LD_LIBRARY_PATH` unset. `WAYLAND_DEBUG=1` showed
+  `xdg_wm_base.get_xdg_surface`, `xdg_toplevel` creation, and 366 committed
+  frames.
+- The default build without the flag has no `DT_NEEDED` entry for any GUI
+  library; that is the state whose `dlopen` fails on a package store path.
+- A build with `PKG_CONFIG_LIBDIR` pointing at an empty directory failed with
+  the module-name error instead of producing a binary.
+
+**Remaining:** A real Guix package build, closure inspection, and Guix
+`validate-runpath` were not possible here because Guix is unavailable. A real
+X11 and Wayland desktop session, the resulting closure size, and a
+Wayland-only or X11-only closure were not verified. The goal stays `🟡` until
+those checks are performed.
 
 # 16. Completion criteria
 

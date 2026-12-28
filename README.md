@@ -160,8 +160,11 @@ arguments, and custom cryptography.
 
 ## Building
 
-The project uses stable Rust (edition 2021). No system libraries are required for
-the current dependency set.
+The project uses stable Rust (edition 2021). The server, CLI, and web GUI build
+without system libraries. The native GUI links no system library at build time
+either: eframe/winit/glutin open their graphical libraries with `dlopen` when a
+window is created. A package build can pin those libraries at build time; see
+[Packaging the native GUI](#packaging-the-native-gui).
 
 ```sh
 cargo build
@@ -175,6 +178,54 @@ cargo check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
+
+### Packaging the native GUI
+
+`account gui --native` and `auth gui --native` need X11 or Wayland plus GL/EGL.
+The windowing stack loads them with `dlopen`, which searches the calling
+executable's runtime path and the system library cache — not the linker's input
+paths. A package store appears in neither, so the build has to record it.
+
+Set `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` for a Linux build to link every library
+the GUI stack loads and to embed the build-time library directories as runtime
+path entries:
+
+```sh
+IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1 cargo build --release
+```
+
+`build.rs` resolves these pkg-config modules, links them with
+`--no-as-needed`, and emits their directories as `RUNPATH`:
+
+| Backend | pkg-config modules |
+|---|---|
+| X11 | `x11`, `xcursor`, `xi`, `xcb`, `x11-xcb`, `xkbcommon-x11` |
+| Wayland | `wayland-client`, `wayland-egl`, `wayland-cursor` |
+| Shared | `xkbcommon`, `egl`, `gl` |
+
+A missing module fails the build instead of failing when the first window
+opens. The resulting binary maps the pinned libraries at startup, so the stack's
+`dlopen` calls resolve to those exact objects and no `LD_LIBRARY_PATH` is
+needed. The flag is off by default and ignored on non-Linux targets.
+
+A Guix package definition has to provide `pkg-config` and the development
+outputs of the libraries above. This outline is not yet verified; adapt the
+package names and inputs to your definition:
+
+```scheme
+(arguments
+ '(#:phases
+   (modify-phases %standard-phases
+     (add-before 'build 'pin-gui-libraries
+       (lambda _
+         (setenv "IMAPCACHEPROXY_GUI_SYSTEM_LIBS" "1"))))))
+(native-inputs (list pkg-config))
+(inputs (list libx11 libxcursor libxi libxcb libxkbcommon mesa wayland))
+```
+
+Both backends stay compiled in, so both library sets are linked. A Wayland-only
+or X11-only session still works; the unused backend's libraries are mapped but
+never opened.
 
 ## Usage
 
@@ -301,7 +352,11 @@ native prompt can be opened at any time:
 cargo run -- auth prompt work
 ```
 
-The one-shot prompt is a native eframe window and requires a graphical session. Guix-compatible discovery of native GUI libraries from declared package inputs is planned as G144 (milestone 39); it is not yet implemented or verified.
+The one-shot prompt is a native eframe window and requires a graphical session.
+A package build can pin its X11, Wayland, keyboard, and GL libraries at build
+time so no runtime library search path is needed; see
+[Packaging the native GUI](#packaging-the-native-gui). A Guix package build and
+a Wayland session are not yet verified (G144, milestone 39).
 
 To let the proxy choose the upstream mechanism from `CAPABILITY`, use
 `--method auto`:
