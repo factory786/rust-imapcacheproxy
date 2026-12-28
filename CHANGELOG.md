@@ -11,12 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Native GUI libraries can be pinned at build time for package builds. With
-  `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`, a Linux build links every X11, Wayland,
-  keyboard, and GL library that eframe/winit/glutin load with `dlopen` and
-  embeds the build-time library directories as `RUNPATH` entries, so no runtime
-  library search path is needed. A missing library fails the build instead of
-  the first window (G144; D087, D088).
+- Native GUI libraries are pinned at build time by default on Linux. A Linux
+  build links every X11, Wayland, keyboard, and GL library that
+  eframe/winit/glutin load with `dlopen` and embeds the build-time library
+  directories as `RUNPATH` entries, so no runtime library search path is needed
+  and a package store path is reachable. A missing library fails the build
+  instead of the first window. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores
+  runtime loading (G144; D087, D088).
 
 ### Fixed
 

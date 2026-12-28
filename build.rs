@@ -1,13 +1,17 @@
-//! Pins the native GUI libraries for package builds.
+//! Pins the native GUI libraries at build time.
 //!
 //! eframe/winit/glutin open their X11, Wayland, keyboard, and GL libraries
 //! with `dlopen`. The loader only searches the calling object's runtime path
 //! and the system cache, never the linker's input paths, so a package store
-//! path is unreachable unless it is recorded in the executable. With
-//! `IMAPCACHEPROXY_GUI_SYSTEM_LIBS` set, this script links every such library
-//! and records its build-time directory as a runtime path entry, so the
-//! libraries are mapped before `main` and the later `dlopen` calls resolve to
-//! them without any runtime search-path configuration.
+//! path is unreachable unless it is recorded in the executable. This script
+//! links every such library and records its build-time directory as a runtime
+//! path entry, so the libraries are mapped before `main` and the later
+//! `dlopen` calls resolve to them without any runtime search-path
+//! configuration.
+//!
+//! Pinning is the default on Linux. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores
+//! runtime loading for builds that cannot supply the development packages, such
+//! as cross-compilation.
 
 use std::env;
 use std::path::PathBuf;
@@ -20,14 +24,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build/gui_libs.rs");
     println!("cargo:rerun-if-env-changed=IMAPCACHEPROXY_GUI_SYSTEM_LIBS");
 
-    let requested = env::var("IMAPCACHEPROXY_GUI_SYSTEM_LIBS").ok();
-    if !gui_libs::pinning_requested(requested.as_deref()) {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+
+    let requested = env::var("IMAPCACHEPROXY_GUI_SYSTEM_LIBS").ok();
+    if gui_libs::runtime_loading_requested(requested.as_deref()) {
         println!(
-            "cargo:warning=IMAPCACHEPROXY_GUI_SYSTEM_LIBS applies to Linux targets only; \
-             this build is unchanged"
+            "cargo:warning=IMAPCACHEPROXY_GUI_SYSTEM_LIBS is set: the GUI libraries are \
+             resolved at runtime, so the native window needs them in the system library path"
         );
         return;
     }
@@ -45,9 +50,10 @@ fn pin_native_gui_libraries() {
             .probe(module)
             .unwrap_or_else(|error| {
                 panic!(
-                    "IMAPCACHEPROXY_GUI_SYSTEM_LIBS needs pkg-config module `{module}`, \
-                     which is not available: {error}. Add the matching development \
-                     package to the build inputs, or unset IMAPCACHEPROXY_GUI_SYSTEM_LIBS."
+                    "the native GUI needs pkg-config module `{module}`, which is not \
+                     available. Add the matching development package to the build inputs, \
+                     or set IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1 to resolve the GUI libraries \
+                     at runtime instead.\npkg-config error: {error}"
                 )
             });
         for directory in library.link_paths {

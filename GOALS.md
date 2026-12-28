@@ -5000,27 +5000,35 @@ without requiring users to set a runtime library search path manually.
 Debian with a simulated package prefix. A real Guix package build and closure
 inspection remain outstanding.
 
-**Implementation:** `build.rs` reads `IMAPCACHEPROXY_GUI_SYSTEM_LIBS`. When it is
-set for a Linux target, `build/gui_libs.rs` supplies the twelve pkg-config
-modules covering every library the eframe/winit/glutin stack opens with
-`dlopen`, `pkg_config` resolves them, and the script emits
-`-Wl,--no-as-needed`, the build-time `-L` directories, `-Wl,-rpath` for each of
-those directories, and one `-l` per library. The libraries therefore become
-`DT_NEEDED` entries and are mapped before `main`, so the later `dlopen` calls
-resolve to the build-time objects. A missing module aborts the build with a
-message naming it. The flag is off by default and ignored on non-Linux targets,
-so the default build, the web GUI, and authentication handling are unchanged.
+**Implementation:** `build.rs` pins the libraries on every Linux target by
+default. `build/gui_libs.rs` supplies the twelve pkg-config modules covering
+every library the eframe/winit/glutin stack opens with `dlopen`, `pkg_config`
+resolves them, and the script emits `-Wl,--no-as-needed`, the build-time `-L`
+directories, `-Wl,-rpath` for each of those directories, and one `-l` per
+library. The libraries therefore become `DT_NEEDED` entries and are mapped
+before `main`, so the later `dlopen` calls resolve to the build-time objects. A
+missing module aborts the build with a message naming it and pointing at the
+opt-out. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds
+that cannot supply the development packages, such as cross-compilation; other
+targets never pin. The web GUI and authentication handling are unchanged.
 `Cargo.toml` adds `pkg-config` as a Linux build dependency.
 `tests/gui_build_config.rs` shares the module table through
 `#[path = "../build/gui_libs.rs"]`.
 
-**Tests:** `tests/gui_build_config.rs` covers opt-in value parsing, module
+**Tests:** `tests/gui_build_config.rs` covers opt-out value parsing, module
 uniqueness, and coverage of every dlopened library (3 tests).
 
 **Verification (Debian 13, Rust 1.101.0):**
 - `cargo fmt --check`, `cargo check`, strict offline Clippy with
   `--all-targets --all-features`, and `cargo test --offline` passed (427
   passed, 0 failed, one opt-in real-client test ignored).
+- Default build with no environment variable: `readelf -d` reports `RUNPATH`
+  with the system library directory and `DT_NEEDED` entries for all twelve
+  libraries, and the operator window opened on X11.
+- `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` build with an empty `PKG_CONFIG_LIBDIR`, so
+  no development package was consulted: no GUI `DT_NEEDED` entry and no
+  `RUNPATH`, which is the previous runtime-loading behaviour, and the operator
+  window still opened on X11.
 - Simulated package prefix: the twelve `.pc` files were rewritten to
   `/tmp/gui-store/lib`, the matching shared objects were copied there, and the
   binary was built with `PKG_CONFIG_PATH` pointing at that prefix. `readelf -d`
@@ -5034,8 +5042,6 @@ uniqueness, and coverage of every dlopened library (3 tests).
   with `DISPLAY` and `LD_LIBRARY_PATH` unset. `WAYLAND_DEBUG=1` showed
   `xdg_wm_base.get_xdg_surface`, `xdg_toplevel` creation, and 366 committed
   frames.
-- The default build without the flag has no `DT_NEEDED` entry for any GUI
-  library; that is the state whose `dlopen` fails on a package store path.
 - A build with `PKG_CONFIG_LIBDIR` pointing at an empty directory failed with
   the module-name error instead of producing a binary.
 

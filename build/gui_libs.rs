@@ -1,8 +1,8 @@
 //! Native GUI libraries that the eframe/winit/glutin stack loads at runtime.
 //!
-//! The stack opens these libraries with `dlopen`, so a package build has to
-//! link them itself to make the package store paths reachable. Shared by
-//! `build.rs` and `tests/gui_build_config.rs`.
+//! The stack opens these libraries with `dlopen`, so the build links them to
+//! make the build-time paths reachable. Shared by `build.rs` and
+//! `tests/gui_build_config.rs`.
 
 /// pkg-config modules for every library the GUI stack loads with `dlopen`.
 ///
@@ -24,15 +24,19 @@ pub const PKG_CONFIG_MODULES: &[&str] = &[
     "wayland-cursor",
 ];
 
-/// Whether `IMAPCACHEPROXY_GUI_SYSTEM_LIBS` requests build-time pinning.
+/// Whether `IMAPCACHEPROXY_GUI_SYSTEM_LIBS` asks for runtime loading instead of
+/// build-time pinning.
 ///
-/// An unset, empty, `0`, `false`, or `no` value leaves the default build
-/// unchanged. Any other non-empty value enables pinning.
-pub fn pinning_requested(value: Option<&str>) -> bool {
-    match value.map(str::trim) {
-        None | Some("") | Some("0") | Some("false") | Some("no") => false,
-        Some(_) => true,
-    }
+/// Pinning is the default, so only an explicit truthy value selects runtime
+/// loading; an unset, empty, `0`, `false`, `no`, or `off` value keeps it.
+pub fn runtime_loading_requested(value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 #[cfg(test)]
@@ -41,22 +45,31 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn pinning_is_opt_in() {
+    fn runtime_loading_is_explicit_opt_out() {
         for value in [
             None,
             Some(""),
             Some("0"),
             Some("false"),
             Some("no"),
-            Some(" no "),
+            Some("off"),
         ] {
             assert!(
-                !pinning_requested(value),
-                "{value:?} must not enable pinning"
+                !runtime_loading_requested(value),
+                "{value:?} must keep build-time pinning"
             );
         }
-        for value in [Some("1"), Some("true"), Some("yes"), Some("1 ")] {
-            assert!(pinning_requested(value), "{value:?} must enable pinning");
+        for value in [
+            Some("1"),
+            Some("true"),
+            Some("yes"),
+            Some("on"),
+            Some(" TRUE "),
+        ] {
+            assert!(
+                runtime_loading_requested(value),
+                "{value:?} must select runtime loading"
+            );
         }
     }
 

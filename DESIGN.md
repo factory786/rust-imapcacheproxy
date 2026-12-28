@@ -1859,17 +1859,19 @@ wayland-sys opens `libwayland-client`, `libwayland-egl`, and `libwayland-cursor`
 the linker's input paths, so a package store path is unreachable unless it is
 recorded in the executable.
 
-`build.rs` therefore implements the packaging configuration: with
-`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` on a Linux target it resolves the full set of
-pkg-config modules above, links them with `--no-as-needed` so each one becomes a
-`DT_NEEDED` entry, and emits the build-time library directories as `RUNPATH`
-entries. The loader maps those exact libraries before `main`, and the later
-`dlopen` calls resolve to the already-mapped objects, so no runtime search path
-is required. A missing module fails the build instead of deferring the failure
-to the first window. The flag is off by default and has no effect on other
-targets. Removing `dlopen` itself is ruled out in D088 because the upstream
-crates expose no build-time linking option. The web GUI and authentication
-security boundaries are unchanged.
+`build.rs` therefore implements the packaging configuration: on a Linux target
+it resolves the full set of pkg-config modules above, links them with
+`--no-as-needed` so each one becomes a `DT_NEEDED` entry, and emits the
+build-time library directories as `RUNPATH` entries. The loader maps those exact
+libraries before `main`, and the later `dlopen` calls resolve to the
+already-mapped objects, so no runtime search path is required. A missing module
+fails the build instead of deferring the failure to the first window. This is
+the default, so a package definition only declares the inputs. Setting
+`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` restores runtime loading for builds that
+cannot supply the development packages, such as cross-compilation, and has no
+effect on other targets. Removing `dlopen` itself is ruled out in D088 because
+the upstream crates expose no build-time linking option. The web GUI and
+authentication security boundaries are unchanged.
 
 **Decision references:** D065, D087, D088.
 
