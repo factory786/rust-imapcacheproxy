@@ -124,11 +124,7 @@ impl SessionPool {
     }
 
     /// Bind a newly created account pool to its authenticated endpoint.
-    pub fn bind_endpoint(
-        &self,
-        account: AccountId,
-        config: &AccountEndpointConfig,
-    ) -> Result<()> {
+    pub fn bind_endpoint(&self, account: AccountId, config: &AccountEndpointConfig) -> Result<()> {
         let endpoint = config.clone();
         let pool = self
             .state

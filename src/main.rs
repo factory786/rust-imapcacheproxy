@@ -2007,7 +2007,6 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             oauth_token_endpoint,
             oauth_client_id,
             oauth_scope,
-            save_password: args.save_password,
         },
     )
     .await?
