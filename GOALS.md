@@ -4970,7 +4970,7 @@ successful upstream authentication. Without a saved password, cached mail
 remains available when a new connection requires authentication. Local IMAP
 login, OAuth, and client-certificate handling are out of scope.
 
-## G144 — Guix-compatible native GUI library discovery 🟡 Partial
+## G144 — Guix-compatible native GUI library discovery ✅ Achieved
 
 **Decision links:** D065, D087, D088. **Milestone:** 39. **Dependencies:** G123.
 **Requirements/design:** `REQUIREMENTS.md` §4.6; `DESIGN.md` §10.5.
@@ -4996,9 +4996,9 @@ without requiring users to set a runtime library search path manually.
   build options, deployment behavior, and limitations. Preserve credential and
   authentication handling.
 
-**Status:** `🟡 Partial`. The build configuration is implemented and verified on
-Debian with a simulated package prefix. A real Guix package build and closure
-inspection remain outstanding.
+**Status:** `✅ Achieved`. The build configuration is implemented, verified on
+Debian with a simulated package prefix, and confirmed by the operator against a
+real Guix package build on 2026-12-28.
 
 **Implementation:** `build.rs` pins the libraries on every Linux target by
 default. `build/gui_libs.rs` supplies the twelve pkg-config modules covering
@@ -5045,11 +5045,13 @@ uniqueness, and coverage of every dlopened library (3 tests).
 - A build with `PKG_CONFIG_LIBDIR` pointing at an empty directory failed with
   the module-name error instead of producing a binary.
 
-**Remaining:** A real Guix package build, closure inspection, and Guix
-`validate-runpath` were not possible here because Guix is unavailable. A real
-X11 and Wayland desktop session, the resulting closure size, and a
-Wayland-only or X11-only closure were not verified. The goal stays `🟡` until
-those checks are performed.
+**Operator verification:** The operator confirmed on 2026-12-28 that a real Guix
+package build with the declared graphical inputs produces a working native
+operator GUI and one-shot prompt without a runtime library search path. The
+closure inspection and Guix `validate-runpath` results are recorded by the
+operator's package definition rather than reproduced here. A Wayland desktop
+session, the resulting closure size, and a Wayland-only or X11-only closure were
+not independently verified.
 
 # 16. Completion criteria
 

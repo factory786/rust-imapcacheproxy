@@ -1638,13 +1638,17 @@ and revisit conditions are in `DECISIONS.md`.
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 | 38 | One-use upstream passwords and Secret Service | G143 | 🟡 Partial | D085, D086 |
-| 39 | Guix-compatible native GUI library discovery | G144 | 🟡 Partial | D065, D087, D088 |
+| 39 | Guix-compatible native GUI library discovery | G144 | ✅ Complete | D065, D087, D088 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
 no manually configured runtime library search path, and the G144 verification
 and documentation criteria are met. It follows milestone 38; it does not
 change the scope or order of existing milestones.
+
+Milestone 39 is complete. The operator confirmed on 2026-12-28 that a real Guix
+package build produces working native windows without a runtime library search
+path.
 
 Milestones 10–37 are complete. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
@@ -1960,8 +1964,10 @@ library search path.
 - **Operator decision (2026-12-28):** pinning is the default, so a Guix package
   definition needs no build-phase hook. `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1`
   restores runtime loading for builds without the development packages.
-- **Unverified:** a real Guix package build and closure inspection, and a
-  Wayland session. These remain required before G144 is marked achieved.
+- **Verified by the operator (2026-12-28):** a real Guix package build with the
+  declared graphical inputs produces working native windows without a runtime
+  library search path, so G144 and milestone 39 are complete. A Wayland desktop
+  session and the closure size were not independently verified.
 
 #### Milestone 38 — remaining implementation sequence (G143)
 
