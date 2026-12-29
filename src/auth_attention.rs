@@ -87,6 +87,24 @@ impl AuthAttention {
         .await;
     }
 
+    /// Report that an immediately verified one-use password was accepted.
+    pub async fn credential_accepted(&self, account: &str, method: AuthMethod) {
+        self.pending_authentication
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(account);
+        log::info!(
+            "upstream accepted the credential for {account} ({}); synchronization is starting",
+            method.as_str()
+        );
+        self.notify(
+            NoticeSeverity::Info,
+            format!("auth:{account}:succeeded"),
+            format!("Authentication succeeded for {account}"),
+            "Upstream accepted the credential; synchronization is running.".to_string(),
+        );
+    }
+
     /// Report that a credential was stored and upstream verification started.
     pub async fn credential_stored(&self, account: &str, method: AuthMethod) {
         log::info!(
@@ -194,7 +212,7 @@ impl AuthAttention {
         let Ok(reference) = AuthReference::new(&config.auth_reference) else {
             return;
         };
-        if !self.credentials.is_available(&reference).await {
+        if !self.credentials.is_authenticated(&reference).await {
             self.account_attention(
                 account,
                 "Upstream authentication is required",

@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Upstream passwords submitted through `auth start` are used for one real IMAP
+  login and are never added to the runtime credential store. Scheduled sync,
+  client-demanded sync, and lazy content fetches reuse the adopted authenticated
+  session after the password is gone. Secret Service persistence stays opt-in
+  after successful login, `auth revoke` invalidates the session and reports a
+  failed keyring deletion, and a rejected saved password is not retried until
+  new credentials are supplied (G143; D085, D086).
 - Native GUI libraries are pinned at build time by default on Linux. A Linux
   build links every X11, Wayland, keyboard, and GL library that
   eframe/winit/glutin load with `dlopen` and embeds the build-time library

@@ -13,7 +13,7 @@ use super::discovery::discover_and_persist_mailboxes;
 use super::limiter::ConnectionLimiter;
 use super::qresync::select_qresync;
 use super::scheduler::SyncScheduler;
-use super::session_pool::SessionPool;
+use super::session_pool::{AccountEndpointConfig, SessionPool};
 use super::tls::TlsConnectorFactory;
 use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 
@@ -454,6 +454,7 @@ pub async fn sync_account_reusing_session(
     tls: &TlsConnectorFactory,
     account: &Account,
     scheduler: Option<&SyncScheduler>,
+    pool: Option<&SessionPool>,
 ) -> Result<AccountSyncReport> {
     let config = connection_config(account);
     let mut source = match session.take() {
@@ -474,8 +475,8 @@ pub async fn sync_account_reusing_session(
         credentials,
         tls,
         require_available_for_qresync: true,
-        allow_qresync: false,
-        pool: None,
+        allow_qresync: true,
+        pool,
         account_id: Some(account.id),
         connection_limit: account.connection_limit,
     };
@@ -523,15 +524,21 @@ pub async fn sync_account_with_pool(
     account: &Account,
     scheduler: Option<&SyncScheduler>,
 ) -> Result<AccountSyncReport> {
+    let endpoint = AccountEndpointConfig::for_account(account);
+    pool.ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
     let mut lease = pool.checkout(account.id, account.connection_limit).await?;
     let cancellation = lease.cancellation();
     let result = tokio::select! {
         biased;
         _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
-        result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, scheduler) => result,
+        result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, scheduler, Some(pool)) => result,
     };
     if result.is_ok() {
         lease.checkin();
+    }
+    if matches!(&result, Err(Error::Authentication(_))) {
+        credentials.note_authentication_failure(&account.auth).await;
+        pool.invalidate(account.id);
     }
     result
 }
@@ -545,23 +552,25 @@ pub async fn sync_demanded_mailbox_with_pool(
     account: &Account,
     mailbox_id: crate::mailbox::MailboxId,
 ) -> Result<bool> {
+    let endpoint = AccountEndpointConfig::for_account(account);
+    pool.ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
     let Some(mut lease) = pool.try_checkout(account.id, account.connection_limit)? else {
         return Ok(false);
     };
     let cancellation = lease.cancellation();
+    let config = connection_config(account);
     let result = tokio::select! {
         biased;
         _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
         result = async {
             if lease.session.is_none() {
-                let config = connection_config(account);
                 lease.session = Some(ImapUpstream::connect(&config, &account.username, &account.auth, credentials, tls).await?);
             }
             let context = AccountSyncContext::new(service)
                 .with_mailbox_timeout(Some(DEMAND_MAILBOX_TIMEOUT))
                 .with_newest_first(true);
             let access = QresyncAccess {
-                config: &connection_config(account),
+                config: &config,
                 username: &account.username,
                 auth_reference: &account.auth,
                 credentials,
@@ -596,6 +605,10 @@ pub async fn sync_demanded_mailbox_with_pool(
     };
     if result.is_ok() {
         lease.checkin();
+    }
+    if matches!(&result, Err(Error::Authentication(_))) {
+        credentials.note_authentication_failure(&account.auth).await;
+        pool.invalidate(account.id);
     }
     result
 }
@@ -1171,15 +1184,15 @@ async fn sync_mailbox(
                     modseq,
                 };
                 if let Some(pool) = access.pool {
-                    if let Some(lease) = pool.try_checkout(
+                    if let Some(slot) = pool.try_reserve(
                         access.account_id.unwrap_or(account),
                         access.connection_limit,
                     )? {
                         // An auxiliary QRESYNC login consumes its own counted
-                        // connection. A checked-out lease cannot share this
-                        // primary command stream.
-                        drop(lease);
-                        Some(select_qresync(&request).await?.vanished)
+                        // connection and must keep its slot until it finishes.
+                        let vanished = select_qresync(&request).await?.vanished;
+                        drop(slot);
+                        Some(vanished)
                     } else {
                         None
                     }
@@ -2155,16 +2168,30 @@ mod tests {
         let tls =
             TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
         let mut session = None;
-        let first =
-            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
-                .await
-                .unwrap();
+        let first = sync_account_reusing_session(
+            &mut session,
+            &service,
+            &provider,
+            &tls,
+            &account,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(first.messages, 1);
-        assert!(store.remove(account.auth.as_str()));
-        let second =
-            sync_account_reusing_session(&mut session, &service, &provider, &tls, &account, None)
-                .await
-                .unwrap();
+        assert!(store.get(account.auth.as_str()).is_none());
+        let second = sync_account_reusing_session(
+            &mut session,
+            &service,
+            &provider,
+            &tls,
+            &account,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(second.messages, 0);
         assert!(session.is_some());
         database.close().await.unwrap();
@@ -2194,7 +2221,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.messages, 1);
-        assert!(store.remove(account.auth.as_str()));
+        assert!(store.get(account.auth.as_str()).is_none());
         let second = sync_account_with_pool(&pool, &service, &provider, &tls, &account, None)
             .await
             .unwrap();

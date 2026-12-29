@@ -1,7 +1,9 @@
 //! Account-scoped authenticated IMAP sessions.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -9,6 +11,8 @@ use crate::error::{Error, Result};
 use crate::mailbox::AccountId;
 
 use super::ImapUpstream;
+
+const ADOPT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct PoolState {
@@ -21,8 +25,20 @@ pub struct AccountEndpointConfig {
     pub host: String,
     pub port: u16,
     pub username: String,
-    pub reference: String,
+    pub auth_reference: String,
     pub tls_server_name: Option<String>,
+}
+
+impl AccountEndpointConfig {
+    pub fn for_account(account: &crate::mailbox::Account) -> Self {
+        Self {
+            host: account.upstream_host.clone(),
+            port: account.upstream_port,
+            username: account.username.clone(),
+            auth_reference: account.auth.as_str().to_string(),
+            tls_server_name: account.tls.server_name.clone(),
+        }
+    }
 }
 
 struct AccountPool {
@@ -30,6 +46,7 @@ struct AccountPool {
     capacity: usize,
     endpoint: Mutex<Option<AccountEndpointConfig>>,
     idle: Mutex<Vec<IdleSession>>,
+    authenticated: AtomicBool,
     changed: Notify,
     invalidated: watch::Sender<u64>,
 }
@@ -54,6 +71,11 @@ pub struct SessionLease {
     generation: u64,
     invalidated: watch::Receiver<u64>,
     pub session: Option<ImapUpstream>,
+}
+
+/// A counted connection slot with no session, used by auxiliary connections.
+pub struct ConnectionSlot {
+    _permit: OwnedSemaphorePermit,
 }
 
 impl SessionPool {
@@ -93,6 +115,7 @@ impl SessionPool {
                     capacity: usize::from(limit),
                     endpoint: Mutex::new(None),
                     idle: Mutex::new(Vec::new()),
+                    authenticated: AtomicBool::new(false),
                     changed: Notify::new(),
                     invalidated,
                 })
@@ -147,6 +170,32 @@ impl SessionPool {
         Ok(())
     }
 
+    /// Bind the account endpoint before a pooled operation and invalidate the
+    /// pool when the endpoint or connection limit changed.
+    pub fn ensure_endpoint(
+        &self,
+        account: AccountId,
+        limit: u16,
+        config: &AccountEndpointConfig,
+    ) -> Result<()> {
+        let pool = self.account(account, limit)?;
+        let changed = {
+            let mut current = pool
+                .endpoint
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let changed = current.as_ref().is_some_and(|existing| existing != config);
+            if current.is_none() || changed {
+                *current = Some(config.clone());
+            }
+            changed
+        };
+        if changed {
+            self.invalidate(account);
+        }
+        Ok(())
+    }
+
     /// Invalidate sessions when account identity or connection limits change.
     pub fn retain_if_current(
         &self,
@@ -165,22 +214,26 @@ impl SessionPool {
         let Some(pool) = pool else {
             return;
         };
-        if pool.capacity == usize::from(limit) {
-            if pool
-                .endpoint
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .is_some_and(|current| current != &endpoint)
-            {
-                self.invalidate(account);
-            }
+        if pool.capacity != usize::from(limit) {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.accounts.remove(&account);
+            drop(state);
+            self.invalidate_pool(&pool);
             return;
         }
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.accounts.remove(&account);
-        drop(state);
-        self.invalidate_pool(&pool);
+        let mut current = pool
+            .endpoint
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match current.as_ref() {
+            None => *current = Some(endpoint),
+            Some(existing) if existing != &endpoint => {
+                *current = Some(endpoint);
+                drop(current);
+                self.invalidate(account);
+            }
+            Some(_) => {}
+        }
     }
 
     /// Drop pools for accounts that are no longer present in configuration.
@@ -204,6 +257,7 @@ impl SessionPool {
 
     fn invalidate_pool(&self, pool: &Arc<AccountPool>) {
         let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+        pool.authenticated.store(false, Ordering::SeqCst);
         pool.invalidated
             .send_modify(|generation| *generation = generation.wrapping_add(1));
         pool.semaphore.close();
@@ -223,6 +277,7 @@ impl SessionPool {
             .collect::<Vec<_>>();
         for pool in accounts {
             let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+            pool.authenticated.store(false, Ordering::SeqCst);
             pool.invalidated
                 .send_modify(|generation| *generation = generation.wrapping_add(1));
             pool.semaphore.close();
@@ -256,12 +311,105 @@ impl SessionPool {
         }))
     }
 
+    /// Reserve a connection slot for an auxiliary connection without taking an
+    /// idle session. The slot stays counted until the returned guard is dropped.
+    pub fn try_reserve(&self, account: AccountId, limit: u16) -> Result<Option<ConnectionSlot>> {
+        let pool = self.account(account, limit)?;
+        let Ok(permit) = Arc::clone(&pool.semaphore).try_acquire_owned() else {
+            return Ok(None);
+        };
+        Ok(Some(ConnectionSlot { _permit: permit }))
+    }
+
+    /// Adopt a session that just authenticated successfully.
+    ///
+    /// Older sessions for this account are superseded. If another lease still
+    /// holds the last slot, adoption waits until it observes cancellation.
+    pub async fn adopt_authenticated(
+        &self,
+        account: AccountId,
+        limit: u16,
+        endpoint: &AccountEndpointConfig,
+        session: ImapUpstream,
+    ) -> Result<()> {
+        let pool = self.account(account, limit)?;
+        {
+            let mut current = pool
+                .endpoint
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if current.as_ref().is_some_and(|current| current != endpoint) {
+                return Err(Error::Unavailable(
+                    "upstream account configuration changed during login".into(),
+                ));
+            }
+            *current = Some(endpoint.clone());
+        }
+        {
+            let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+            pool.authenticated.store(false, Ordering::SeqCst);
+            pool.invalidated
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            idle.clear();
+            pool.changed.notify_waiters();
+        }
+        let permit =
+            tokio::time::timeout(ADOPT_TIMEOUT, Arc::clone(&pool.semaphore).acquire_owned())
+                .await
+                .map_err(|_| {
+                    Error::Unavailable("timed out waiting for the account connection slot".into())
+                })?
+                .map_err(|_| Error::Unavailable("upstream connection pool closed".into()))?;
+        let receiver = pool.invalidated.subscribe();
+        let generation = *receiver.borrow();
+        let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+        if *pool.invalidated.borrow() != generation {
+            return Err(Error::Unavailable(
+                "upstream session was invalidated".into(),
+            ));
+        }
+        idle.push(IdleSession {
+            session,
+            permit,
+            generation,
+        });
+        pool.authenticated.store(true, Ordering::SeqCst);
+        pool.changed.notify_one();
+        Ok(())
+    }
+
+    /// Whether an account still holds an authenticated session that can be
+    /// reused by a later job.
+    pub fn has_authenticated_session(&self, auth_reference: &str) -> bool {
+        let pools = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accounts
+            .values()
+            .map(Arc::clone)
+            .collect::<Vec<_>>();
+        pools.into_iter().any(|pool| {
+            if !pool.authenticated.load(Ordering::SeqCst) {
+                return false;
+            }
+            let matches = pool
+                .endpoint
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .is_some_and(|endpoint| endpoint.auth_reference == auth_reference);
+            matches && pool.capacity > pool.semaphore.available_permits()
+        })
+    }
+
     fn take_idle(pool: &Arc<AccountPool>) -> Option<SessionLease> {
         let idle = pool
             .idle
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .pop()?;
+        pool.authenticated.store(true, Ordering::SeqCst);
         let receiver = pool.invalidated.subscribe();
         Some(SessionLease {
             pool: Arc::clone(pool),
@@ -283,6 +431,7 @@ impl SessionPool {
             .cloned();
         if let Some(pool) = pool {
             let mut idle = pool.idle.lock().unwrap_or_else(|error| error.into_inner());
+            pool.authenticated.store(false, Ordering::SeqCst);
             pool.invalidated
                 .send_modify(|generation| *generation = generation.wrapping_add(1));
             idle.clear();
@@ -348,6 +497,7 @@ impl SessionLease {
                 permit,
                 generation: self.generation,
             });
+            self.pool.authenticated.store(true, Ordering::SeqCst);
             self.pool.changed.notify_one();
         }
     }
@@ -355,6 +505,12 @@ impl SessionLease {
 
 impl Drop for SessionLease {
     fn drop(&mut self) {
+        if self.session.take().is_some() {
+            drop(self.permit.take());
+            if self.pool.semaphore.available_permits() >= self.pool.capacity {
+                self.pool.authenticated.store(false, Ordering::SeqCst);
+            }
+        }
         self.pool.changed.notify_one();
     }
 }
@@ -369,6 +525,63 @@ mod tests {
     use crate::upstream::credentials::StaticCredentialProvider;
     use crate::upstream::test_server::{spawn_tls, TestServerOptions};
     use crate::upstream::{TlsConnectorFactory, UpstreamConnectionConfig};
+
+    #[tokio::test]
+    async fn adopted_session_marks_the_reference_authenticated_until_endpoint_changes() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let credentials = StaticCredentialProvider::new("secret");
+        let reference = crate::mailbox::AuthReference::new("adopt-test").unwrap();
+        let config = UpstreamConnectionConfig {
+            host: "localhost".into(),
+            port: server.addr.port(),
+            security: TlsMode::Implicit,
+            tls_server_name: Some("localhost".into()),
+            allow_plaintext: false,
+            connection_timeout: Duration::from_secs(5),
+        };
+        let endpoint = AccountEndpointConfig {
+            host: "localhost".into(),
+            port: server.addr.port(),
+            username: "user@example.com".into(),
+            auth_reference: "adopt-test".into(),
+            tls_server_name: Some("localhost".into()),
+        };
+        let pool = SessionPool::new();
+        let account = AccountId::new(7);
+        pool.ensure_endpoint(account, 1, &endpoint).unwrap();
+        let session =
+            ImapUpstream::connect(&config, "user@example.com", &reference, &credentials, &tls)
+                .await
+                .unwrap();
+        pool.adopt_authenticated(account, 1, &endpoint, session)
+            .await
+            .unwrap();
+        assert!(pool.has_authenticated_session("adopt-test"));
+        let lease = pool.checkout(account, 1).await.unwrap();
+        assert!(lease.session.is_some());
+        lease.checkin();
+        assert!(pool.has_authenticated_session("adopt-test"));
+
+        let changed = AccountEndpointConfig {
+            username: "other@example.com".into(),
+            ..endpoint
+        };
+        pool.ensure_endpoint(account, 1, &changed).unwrap();
+        assert!(!pool.has_authenticated_session("adopt-test"));
+    }
+
+    #[tokio::test]
+    async fn reserved_slots_count_against_the_connection_limit() {
+        let pool = SessionPool::new();
+        let account = AccountId::new(1);
+        let slot = pool.try_reserve(account, 1).unwrap().unwrap();
+        assert!(pool.try_reserve(account, 1).unwrap().is_none());
+        assert!(pool.try_checkout(account, 1).unwrap().is_none());
+        drop(slot);
+        assert!(pool.try_reserve(account, 1).unwrap().is_some());
+    }
 
     #[tokio::test]
     async fn idle_sessions_are_reused_and_count_against_limit() {
