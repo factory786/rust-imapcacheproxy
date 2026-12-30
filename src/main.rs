@@ -343,6 +343,7 @@ fn spawn_policy_reload(
     interval: Duration,
     database: Arc<Database>,
     service: Arc<MailboxService>,
+    global_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
     global_retention: Option<Duration>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let source = source?;
@@ -357,7 +358,16 @@ fn spawn_policy_reload(
                 continue;
             }
             last_modified = modified;
-            match reload_policies(&source, is_config, &database, &service, global_retention).await {
+            match reload_policies(
+                &source,
+                is_config,
+                &database,
+                &service,
+                global_sync_policy,
+                global_retention,
+            )
+            .await
+            {
                 Ok(()) => log::info!("reloaded mailbox policy from {}", source.display()),
                 Err(error) => log::warn!(
                     "policy reload from {} failed; keeping previous policy: {error}",
@@ -379,6 +389,7 @@ async fn reload_policies(
     is_config: bool,
     database: &Database,
     service: &MailboxService,
+    global_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
     global_retention: Option<Duration>,
 ) -> Result<()> {
     let _ = (source, is_config);
@@ -388,7 +399,12 @@ async fn reload_policies(
         .iter()
         .map(|account| (account.name.clone(), account.id))
         .collect();
-    let registry = PolicyRegistry::from_account_configs(&accounts, &account_ids, global_retention)?;
+    let registry = PolicyRegistry::from_account_configs_with_policy(
+        &accounts,
+        &account_ids,
+        global_sync_policy,
+        global_retention,
+    )?;
     service.replace_policies(registry);
     Ok(())
 }
@@ -402,10 +418,13 @@ async fn log_policies(
         let id = AccountId::new(account.id as u64);
         let policy = policies.account_policy(id);
         log::info!(
-            "account {} policy: download window {:?}, on demand {}, content retention {:?}",
+            "account {} policy: header window {:?}, download window {:?}, on demand {}, interactive priority {}, interactive wait {}s, content retention {:?}",
             account.local_name,
+            policy.header_window_days(),
             policy.download_window_days(),
             policy.download_on_demand,
+            policy.interactive_priority,
+            policy.interactive_max_wait_seconds(),
             policy.content_retention_days()
         );
         let known = database
@@ -425,11 +444,14 @@ async fn log_policies(
                 );
             }
             log::info!(
-                "mailbox {} in account {} policy: download window {:?}, on demand {}, content retention {:?}",
+                "mailbox {} in account {} policy: header window {:?}, download window {:?}, on demand {}, interactive priority {}, interactive wait {}s, content retention {:?}",
                 name,
                 account.local_name,
+                mailbox_policy.header_window_days(),
                 mailbox_policy.download_window_days(),
                 mailbox_policy.download_on_demand,
+                mailbox_policy.interactive_priority,
+                mailbox_policy.interactive_max_wait_seconds(),
                 mailbox_policy.content_retention_days()
             );
         }
@@ -439,8 +461,13 @@ async fn log_policies(
 
 fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_json::Value {
     serde_json::json!({
+        "headers_recent_days": policy.header_window_days(),
         "download_recent_days": policy.download_window_days(),
         "download_on_demand": policy.download_on_demand,
+        "interactive_priority": policy.interactive_priority,
+        "interactive_max_wait_seconds": policy.interactive_max_wait_seconds(),
+        "interactive_max_bytes": policy.interactive_max_bytes,
+        "interactive_reserve_connections": policy.interactive_reserve_connections,
         "content_retention_days": policy.content_retention_days(),
         "storage_limit_bytes": policy.storage_limit_bytes,
         "local_move_policy": policy.local_move_policy.as_str(),
@@ -490,9 +517,10 @@ async fn print_health(config: Config) -> Result<()> {
         .account_configs()
         .await
         .context("failed to load account policies")?;
-    let policies = PolicyRegistry::from_account_configs(
+    let policies = PolicyRegistry::from_account_configs_with_policy(
         &policy_configs,
         &account_ids,
+        config.sync_policy,
         config.retention.content_retention,
     )
     .context("invalid mailbox policy configuration")?;
@@ -1222,16 +1250,45 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
             toml::Value::String(account.auth_prompt.as_str().to_string()),
         );
         let mut sync_policy = toml::map::Map::new();
-        if let Some(days) = account.sync_policy.download_recent_days {
+        for (key, value) in [
+            (
+                "headers_recent_days",
+                account.sync_policy.headers_recent_days,
+            ),
+            (
+                "download_recent_days",
+                account.sync_policy.download_recent_days,
+            ),
+            (
+                "interactive_max_wait_seconds",
+                account.sync_policy.interactive_max_wait_seconds,
+            ),
+            (
+                "interactive_max_bytes",
+                account.sync_policy.interactive_max_bytes,
+            ),
+        ] {
+            if let Some(value) = value {
+                sync_policy.insert(key.to_string(), toml::Value::Integer(value as i64));
+            }
+        }
+        for (key, value) in [
+            ("download_on_demand", account.sync_policy.download_on_demand),
+            (
+                "interactive_priority",
+                account.sync_policy.interactive_priority,
+            ),
+        ] {
+            if let Some(value) = value {
+                sync_policy.insert(key.to_string(), toml::Value::Boolean(value));
+            }
+        }
+        if let Some(value) = account.sync_policy.interactive_reserve_connections {
             sync_policy.insert(
-                "download_recent_days".to_string(),
-                toml::Value::Integer(days as i64),
+                "interactive_reserve_connections".to_string(),
+                toml::Value::Integer(i64::from(value)),
             );
         }
-        sync_policy.insert(
-            "download_on_demand".to_string(),
-            toml::Value::Boolean(account.sync_policy.download_on_demand),
-        );
         entry.insert("sync_policy".to_string(), toml::Value::Table(sync_policy));
         entry.insert(
             "local_move_policy".to_string(),
@@ -1254,17 +1311,26 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
                     "name".to_string(),
                     toml::Value::String(mailbox.name.clone()),
                 );
-                if let Some(days) = mailbox.download_recent_days {
-                    value.insert(
-                        "download_recent_days".to_string(),
-                        toml::Value::Integer(days as i64),
-                    );
+                for (key, days) in [
+                    ("headers_recent_days", mailbox.headers_recent_days),
+                    ("download_recent_days", mailbox.download_recent_days),
+                    (
+                        "interactive_max_wait_seconds",
+                        mailbox.interactive_max_wait_seconds,
+                    ),
+                    ("interactive_max_bytes", mailbox.interactive_max_bytes),
+                ] {
+                    if let Some(days) = days {
+                        value.insert(key.to_string(), toml::Value::Integer(days as i64));
+                    }
                 }
-                if let Some(on_demand) = mailbox.download_on_demand {
-                    value.insert(
-                        "download_on_demand".to_string(),
-                        toml::Value::Boolean(on_demand),
-                    );
+                for (key, flag) in [
+                    ("download_on_demand", mailbox.download_on_demand),
+                    ("interactive_priority", mailbox.interactive_priority),
+                ] {
+                    if let Some(flag) = flag {
+                        value.insert(key.to_string(), toml::Value::Boolean(flag));
+                    }
                 }
                 if let Some(days) = mailbox.content_retention_days {
                     value.insert(
@@ -1341,11 +1407,23 @@ async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
         .iter_mut()
         .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
     {
+        if let Some(days) = args.headers_recent_days {
+            mailbox.headers_recent_days = Some(days);
+        }
         if let Some(days) = args.download_recent_days {
             mailbox.download_recent_days = Some(days);
         }
         if let Some(on_demand) = args.download_on_demand {
             mailbox.download_on_demand = Some(on_demand);
+        }
+        if let Some(priority) = args.interactive_priority {
+            mailbox.interactive_priority = Some(priority);
+        }
+        if let Some(seconds) = args.interactive_max_wait_seconds {
+            mailbox.interactive_max_wait_seconds = Some(seconds);
+        }
+        if let Some(bytes) = args.interactive_max_bytes {
+            mailbox.interactive_max_bytes = Some(bytes);
         }
         if let Some(days) = args.content_retention_days {
             mailbox.content_retention_days = Some(days);
@@ -1356,8 +1434,12 @@ async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
     } else {
         account.mailbox_policies.push(MailboxPolicyConfig {
             name: args.mailbox.clone(),
+            headers_recent_days: args.headers_recent_days,
             download_recent_days: args.download_recent_days,
             download_on_demand: args.download_on_demand,
+            interactive_priority: args.interactive_priority,
+            interactive_max_wait_seconds: args.interactive_max_wait_seconds,
+            interactive_max_bytes: args.interactive_max_bytes,
             content_retention_days: args.content_retention_days,
             storage_limit_bytes: args.storage_limit_bytes,
         });
@@ -1437,9 +1519,10 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
         .map(|account| (account.name.clone(), account.id))
         .collect();
     let policy_configs = database.account_configs().await?;
-    let policies = PolicyRegistry::from_account_configs(
+    let policies = PolicyRegistry::from_account_configs_with_policy(
         &policy_configs,
         &account_ids,
+        config.sync_policy,
         config.retention.content_retention,
     )?;
     let values = accounts
@@ -2357,9 +2440,10 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         })
         .collect();
     let policies = Arc::new(RwLock::new(
-        PolicyRegistry::from_account_configs(
+        PolicyRegistry::from_account_configs_with_policy(
             &account_configs,
             &account_ids,
+            config.sync_policy,
             config.retention.content_retention,
         )
         .context("invalid mailbox policy configuration")?,
@@ -2477,6 +2561,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
             config.reload_interval,
             Arc::clone(&database),
             Arc::clone(&service),
+            config.sync_policy,
             config.retention.content_retention,
         )
     } else {

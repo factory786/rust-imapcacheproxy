@@ -536,12 +536,24 @@ pub struct PolicySetArgs {
     /// Mailbox name to override.
     #[arg(long)]
     pub mailbox: String,
+    /// Proactive raw-header window in days; 0 means all messages.
+    #[arg(long)]
+    pub headers_recent_days: Option<u64>,
     /// Proactive download window in days; 0 means all messages.
     #[arg(long)]
     pub download_recent_days: Option<u64>,
     /// Whether a cache miss may fetch content from upstream.
     #[arg(long)]
     pub download_on_demand: Option<bool>,
+    /// Whether interactive fetches outrank background synchronization.
+    #[arg(long)]
+    pub interactive_priority: Option<bool>,
+    /// Maximum time a client FETCH may wait for on-demand content.
+    #[arg(long)]
+    pub interactive_max_wait_seconds: Option<u64>,
+    /// Maximum interactive content size in bytes; 0 means unlimited.
+    #[arg(long)]
+    pub interactive_max_bytes: Option<u64>,
     /// Age-based content retention in days; 0 disables retention.
     #[arg(long, id = "policy_content_retention_days")]
     pub content_retention_days: Option<u64>,

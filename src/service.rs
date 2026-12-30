@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -98,6 +99,13 @@ impl MailboxService {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .policy_for(account, mailbox)
+    }
+
+    pub fn account_policy(&self, account: AccountId) -> EffectiveMailboxPolicy {
+        self.policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .account_policy(account)
     }
 
     pub fn replace_policies(&self, policies: PolicyRegistry) {
@@ -1260,11 +1268,17 @@ impl MailboxService {
         if mailbox.local_only {
             return Ok(message.clone());
         }
-        if !self
-            .policy_for(mailbox.account, &mailbox.remote_name)
-            .download_on_demand
-        {
+        let policy = self.policy_for(mailbox.account, &mailbox.remote_name);
+        if !policy.download_on_demand {
             return Ok(message.clone());
+        }
+        if let Some(limit) = policy.interactive_max_bytes {
+            if message.size > limit {
+                return Err(Error::Unavailable(format!(
+                    "message is {} bytes, above the interactive fetch limit of {limit} bytes",
+                    message.size
+                )));
+            }
         }
         let _guard = self
             .content_coordinator
@@ -1279,15 +1293,41 @@ impl MailboxService {
             return Ok(latest);
         }
         let account = self.database.find_account(mailbox.account).await?;
-        let content = source
-            .fetch_content(&account, &mailbox, latest.identity.uid())
-            .await
-            .map_err(|error| match error {
-                Error::Network(_) | Error::Config(_) => Error::Unavailable(
-                    "message content is not cached and upstream is unavailable".to_string(),
-                ),
-                other => other,
-            })?;
+        let started = std::time::Instant::now();
+        let fetched = tokio::time::timeout(
+            policy.interactive_max_wait.max(Duration::from_secs(1)),
+            source.fetch_content(&account, &mailbox, latest.identity.uid()),
+        )
+        .await;
+        let content = match fetched {
+            Ok(Ok(content)) => content,
+            Ok(Err(error)) => {
+                log::warn!(
+                    "on-demand content fetch failed for account {} mailbox {} uid {} after {:?}: {error}",
+                    account.name,
+                    mailbox.remote_name,
+                    latest.identity.uid(),
+                    started.elapsed()
+                );
+                return Err(Error::Unavailable(format!(
+                    "message content is not cached and upstream fetch failed: {error}"
+                )));
+            }
+            Err(_) => {
+                log::warn!(
+                    "on-demand content fetch timed out for account {} mailbox {} uid {} after {:?} (limit {}s)",
+                    account.name,
+                    mailbox.remote_name,
+                    latest.identity.uid(),
+                    started.elapsed(),
+                    policy.interactive_max_wait_seconds()
+                );
+                return Err(Error::Unavailable(format!(
+                    "message content is not cached and upstream fetch exceeded {}s",
+                    policy.interactive_max_wait_seconds()
+                )));
+            }
+        };
         self.publish_content(latest.id, &content).await?;
         self.database.find_message_by_id(latest.id).await
     }
@@ -1775,6 +1815,99 @@ mod tests {
         fixture.database.close().await.unwrap();
     }
 
+    struct SlowContentSource;
+
+    #[async_trait::async_trait]
+    impl UpstreamContentSource for SlowContentSource {
+        async fn fetch_content(
+            &self,
+            _account: &Account,
+            _mailbox: &Mailbox,
+            _uid: u32,
+        ) -> Result<Vec<u8>> {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(b"Subject: slow\r\n\r\nbody\r\n".to_vec())
+        }
+    }
+
+    fn interactive_policy(
+        account: AccountId,
+        mailbox: crate::config::MailboxPolicyConfig,
+    ) -> Arc<crate::config::PolicyRegistry> {
+        let config = AccountConfig {
+            name: "work".to_string(),
+            upstream: UpstreamConfig {
+                host: "imap.example.test".to_string(),
+                port: 993,
+                security: SecurityMode::Tls,
+                username: "alice".to_string(),
+            },
+            auth_reference: "WORK_PASSWORD".to_string(),
+            mailbox_policies: vec![mailbox],
+            ..AccountConfig::default()
+        };
+        Arc::new(
+            crate::config::PolicyRegistry::from_account_configs(
+                &[config],
+                &[("work".to_string(), account)],
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn on_demand_fetch_is_bounded_by_the_interactive_wait() {
+        let fixture = fixture().await;
+        let policies = interactive_policy(
+            fixture.account,
+            crate::config::MailboxPolicyConfig {
+                name: "INBOX".to_string(),
+                interactive_max_wait_seconds: Some(1),
+                ..Default::default()
+            },
+        );
+        let service = fixture
+            .service
+            .with_content_source(Arc::new(SlowContentSource))
+            .with_policies(policies);
+        let started = std::time::Instant::now();
+        let error = service
+            .ensure_message_content(&fixture.message)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_demand_fetch_rejects_content_above_the_interactive_limit() {
+        let fixture = fixture().await;
+        let policies = interactive_policy(
+            fixture.account,
+            crate::config::MailboxPolicyConfig {
+                name: "INBOX".to_string(),
+                interactive_max_bytes: Some(1),
+                ..Default::default()
+            },
+        );
+        let source = Arc::new(CountingContentSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let service = fixture
+            .service
+            .with_content_source(source.clone())
+            .with_policies(policies);
+        let error = service
+            .ensure_message_content(&fixture.message)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)));
+        assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+        fixture.database.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn service_is_usable_without_an_imap_server() {
         let fixture = fixture().await;
@@ -1830,7 +1963,8 @@ mod tests {
                 auth_reference: "WORK_PASSWORD".to_string(),
                 sync_policy: crate::config::SyncPolicyConfig {
                     download_recent_days: Some(days),
-                    download_on_demand: true,
+                    download_on_demand: Some(true),
+                    ..crate::config::SyncPolicyConfig::default()
                 },
                 ..AccountConfig::default()
             }],

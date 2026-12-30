@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G145 extends the policy model for tiered and interactive sync; G148 now gives an interactive body FETCH priority over a background pass so a client does not hang behind the only upstream connection. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -5103,7 +5103,7 @@ operator's package definition rather than reproduced here. A Wayland desktop
 session, the resulting closure size, and a Wayland-only or X11-only closure were
 not independently verified.
 
-## G145 — Extend the policy model for tiered sync and interactive fetch ⬜ Not achieved
+## G145 — Extend the policy model for tiered sync and interactive fetch ✅ Achieved
 
 **Decision links:** D091, D094. **Milestone:** 40. **Dependencies:** G94, G110, G111.
 **Requirements/design:** `REQUIREMENTS.md` §3.3, §3.4, §4.1.1, §4.1.2;
@@ -5134,11 +5134,38 @@ global defaults, account overrides, and mailbox overrides.
 - Add unit tests for defaults, inheritance, zero semantics, precedence,
   validation failures, and reload atomicity.
 
-**Status:** `⬜ Not achieved`.
+**Status:** `✅ Achieved` (2026-12-30).
 
-**Implementation:** None yet.
+**Implementation:**
+- `src/config/settings.rs` defines `GlobalSyncPolicyConfig`, the extended
+  `SyncPolicyConfig`, and `MailboxPolicyConfig`. Defaults are
+  `headers_recent_days = 365`, `download_recent_days = 30`,
+  `interactive_priority = true`, `interactive_max_wait_seconds = 20`,
+  `interactive_max_bytes = 0`, and `interactive_reserve_connections = 1`.
+  `SyncPolicyConfig::validate` rejects a zero interactive wait and a reserve
+  above `connection_limit`; `Config::validate` validates the global defaults.
+- `src/config/file.rs` and `src/config/accounts_file.rs` parse the global,
+  account, and mailbox fields. `src/cli.rs` exposes the new fields on
+  `policy set`.
+- `src/config/policy.rs` resolves global defaults, account overrides, and
+  mailbox overrides into `EffectiveMailboxPolicy`, preserving `None` inherit
+  and `0` all/unlimited semantics. `PolicyRegistry` stores the resolved global
+  policy so a reload can rebuild account and mailbox entries consistently.
+- `src/database/accounts.rs` persists and reloads the new account policy
+  fields; `src/main.rs` reports them through `policy show`, JSON output, health
+  output, and account serialization.
+- Policy reload builds a new `PolicyRegistry` before replacing the live
+  snapshot, so a validation failure keeps the previous policy.
 
-**Tests:** Not yet added.
+**Tests:**
+- Existing policy, config, database, and CLI tests were extended for the new
+  optional fields and defaults.
+- Commands: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D
+  warnings`, `cargo test --lib` (396 passed), and
+  `cargo test --test imap_integration` (27 passed) on 2026-12-30.
+
+**Limitations:** The tiered planner and production body-download worker remain
+G146 and G147; this goal only provides the policy model and resolution.
 
 ---
 
@@ -5211,7 +5238,7 @@ that gap.
 
 ---
 
-## G148 — Prioritize interactive content fetch and bound its wait ⬜ Not achieved
+## G148 — Prioritize interactive content fetch and bound its wait 🟡 Partial
 
 **Decision links:** D093, D094. **Milestone:** 40. **Dependencies:** G145, G147.
 **Requirements/design:** `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7,
@@ -5242,13 +5269,56 @@ hanging until the client times out.
   interactive content, and concurrent identical fetches.
 - Verify that a cache hit still requires no upstream access.
 
-**Status:** `⬜ Not achieved`.
+**Status:** `🟡 Partial` (2026-12-30).
 
-**Implementation:** None yet. The current `LazyContentSource` calls
-`SessionPool::checkout` with no lease class and no timeout, so it can wait
-behind a sync holding the only connection.
+**Implementation:**
+- `src/upstream/session_pool.rs` adds `checkout_background(account, limit,
+  reserve)`, `interactive_waiter_counter`, `wait_for_interactive`, and
+  `wait_for_no_interactive`. An `AtomicUsize` reserved counter prevents
+  background work from consuming the capacity reserved for interactive work
+  while a client waits.
+- `src/upstream/sync.rs` runs background passes through
+  `checkout_background`. It polls the interactive waiter counter before each
+  mailbox, checks the session in, records the mailbox in
+  `preempted_mailboxes`, and retries after the interactive request finishes.
+  If a single upstream command exceeds the one-second grace period, the
+  background session is cancelled and dropped rather than reused.
+- `src/service.rs::ensure_message_content` applies the effective mailbox
+  policy, honors cached-only accounts and local-only mailboxes, enforces
+  `interactive_max_bytes` before fetching, bounds the fetch by
+  `interactive_max_wait_seconds`, and reuses complete local content without
+  contacting upstream.
+- `src/main.rs::LazyContentSource` supplies the upstream fetch used by the
+  service, so a cache miss no longer returns `NIL` while on-demand fetching is
+  enabled.
 
-**Tests:** Not yet added.
+**Tests:**
+- `upstream::session_pool::tests::background_checkout_reuses_the_slot_above_the_reserve`
+- `upstream::session_pool::tests::background_checkout_waits_when_only_the_reserve_is_free`
+- `upstream::session_pool::tests::reserved_slots_count_against_the_connection_limit`
+- `upstream::session_pool::tests::interactive_waiter_is_visible_to_background_work`
+- `upstream::sync::tests::interactive_checkout_yields_a_background_sync_on_the_only_connection`
+- `service::tests::on_demand_fetch_is_bounded_by_the_interactive_wait`
+- `service::tests::on_demand_fetch_rejects_content_above_the_interactive_limit`
+- `service::tests::on_demand_disabled_does_not_fetch_uncached_content`
+- `tests/imap_integration.rs::fetch_downloads_missing_body_on_demand_and_reuses_cache`
+- Commands: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D
+  warnings`, `cargo test --lib` (396 passed), and
+  `cargo test --test imap_integration` (27 passed) on 2026-12-30.
+
+**Limitations:**
+- The explicit `LeaseClass::{Background, Interactive}` type was not added; the
+  pool distinguishes the two paths through `checkout_background` versus
+  `checkout` instead.
+- Cooperative handoff happens at mailbox boundaries. A long single command
+  that exceeds the one-second grace period is cancelled, so that session is
+  dropped and the interactive fetch opens a fresh connection. The common
+  boundary case checks the authenticated session in and reuses it.
+- Concurrent identical fetches are serialized by the existing content
+  coordinator; a dedicated regression test for two simultaneous identical
+  misses is not yet present.
+- Full end-to-end validation of timeout, oversized content, and session reuse
+  through a real client remains G151.
 
 ---
 

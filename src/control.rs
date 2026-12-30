@@ -856,8 +856,17 @@ impl ControlRuntime {
             }
         }
 
-        let updated =
-            PolicyRegistry::from_account_configs(&configs, &account_ids, self.global_retention)?;
+        let global_sync_policy = self
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_sync_policy();
+        let updated = PolicyRegistry::from_account_configs_with_policy(
+            &configs,
+            &account_ids,
+            global_sync_policy,
+            self.global_retention,
+        )?;
         *self
             .policies
             .write()
