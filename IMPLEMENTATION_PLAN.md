@@ -1637,7 +1637,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
-| 38 | One-use upstream passwords and Secret Service | G143 | ✅ Complete | D085, D086 |
+| 38 | One-use upstream passwords and Secret Service | G143 | ✅ Complete | D085, D086, D089 |
 | 39 | Guix-compatible native GUI library discovery | G144 | ✅ Complete | D065, D087, D088 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run

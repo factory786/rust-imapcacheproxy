@@ -372,8 +372,12 @@ impl NativeApp {
             oauth_scope: optional(&self.auth_form.oauth_scope),
         };
         self.action(
-            "Authentication supplied for this server run.",
-            move |operator| operator.start_auth(request).map(|_| String::new()),
+            "Authentication verified for this server run.",
+            move |operator| {
+                operator
+                    .start_auth(request)
+                    .map(|value| auth_result_message(&value))
+            },
         );
     }
 
@@ -821,6 +825,33 @@ impl eframe::App for NativeApp {
     }
 }
 
+fn auth_result_message(value: &serde_json::Value) -> String {
+    let mut message = match value
+        .get("password_saved")
+        .and_then(|saved| saved.as_bool())
+    {
+        Some(true) => "Authentication verified; password saved in the system keyring.".to_string(),
+        Some(false) => "Authentication verified, but the password was not saved.".to_string(),
+        None => "Authentication verified for this server run.".to_string(),
+    };
+    let warnings = value
+        .get("warnings")
+        .and_then(|warnings| warnings.as_array())
+        .map(|warnings| {
+            warnings
+                .iter()
+                .filter_map(|warning| warning.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    if !warnings.is_empty() {
+        message.push(' ');
+        message.push_str(&warnings);
+    }
+    message
+}
+
 fn optional(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -877,4 +908,31 @@ fn combo_owned(
             }
         });
     ui.end_row();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auth_result_message;
+
+    #[test]
+    fn auth_result_reports_saved_password_state() {
+        let saved = serde_json::json!({ "password_saved": true });
+        assert_eq!(
+            auth_result_message(&saved),
+            "Authentication verified; password saved in the system keyring."
+        );
+
+        let unsaved =
+            serde_json::json!({ "password_saved": false, "warnings": ["keyring locked"] });
+        assert_eq!(
+            auth_result_message(&unsaved),
+            "Authentication verified, but the password was not saved. keyring locked"
+        );
+
+        let no_consent = serde_json::json!({ "password_saved": null });
+        assert_eq!(
+            auth_result_message(&no_consent),
+            "Authentication verified for this server run."
+        );
+    }
 }

@@ -4926,7 +4926,7 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 
 ## G143 — Use upstream passwords without a runtime cache ✅ Achieved
 
-**Decision links:** D085, D086. **Milestone:** 38.
+**Decision links:** D085, D086, D089. **Milestone:** 38.
 
 **Status:** ✅ Achieved (2026-12-28). The foundations below were merged
 earlier; the one-use submission, Secret Service write and revoke paths, pooled
@@ -4968,7 +4968,18 @@ covers auxiliary connection accounting.
 strict `cargo clippy --all-targets --all-features -- -D warnings`, and
 `cargo test` passed (433 passed; one opt-in real-client test ignored). A real
 desktop Secret Service instance was not available; the loopback provider and
-consent/failure tests remain supplementary evidence for that environment.
+consent/failure tests remain supplementary evidence for that environment. The
+consent-reporting follow-up was re-validated in a sandbox without X11
+development packages, using the documented
+`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` build switch: `cargo fmt --check`,
+`cargo check --all-targets`, strict Clippy, and `cargo test` passed (434
+passing tests, including the new `auth_result_reports_saved_password_state`).
+
+**Operator consent reporting (D089):** `auth start --json` includes
+`password_saved` and `warnings`. `src/gui/native.rs` and
+`src/gui/assets/app.js` report whether the password was saved and repeat a save
+warning, so a checked save option that fails is visible instead of being
+reported as plain success.
 
 **Security review:** the change introduces no new cryptographic construction or
 on-disk credential format. Password material stays transient, Secret Service is

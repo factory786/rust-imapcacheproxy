@@ -2027,10 +2027,11 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
     })?;
     ensure_control_ok(&response)?;
     let status = response.status.as_ref();
-    if let Some(warnings) = status.map(|status| status.warnings.as_slice()) {
-        for warning in warnings {
-            eprintln!("warning: {warning}");
-        }
+    let warnings = status
+        .map(|status| status.warnings.clone())
+        .unwrap_or_default();
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
     }
     let password_saved = status.and_then(|status| status.saved_password);
     if args.save_password && password_saved == Some(false) {
@@ -2047,6 +2048,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
                 "state": "authenticated",
                 "upstream_verification": "succeeded",
                 "password_saved": password_saved,
+                "warnings": warnings,
             })
         );
     } else {

@@ -1793,7 +1793,7 @@ client-certificate, Kerberos, and environment behavior remain unchanged.
 
 **Decision references:** D068, D071, D075, D076.
 
-### 10.4.2 One-use upstream passwords and Secret Service (G143)
+### 10.4.2 One-use upstream passwords and Secret Service (G143, D089)
 
 Passwords must not be cached in the runtime credential store. An upstream
 password may exist transiently while supplied to a connection attempt and, on
@@ -1838,14 +1838,18 @@ prompt if Secret Service cannot provide the password.
   configured.
 - `src/main.rs` shares one `Arc<SessionPool>` across scheduled sync, the demand
   worker, and lazy content fetch, and clears it on shutdown. `auth start`
-  reports `saved_password` and warnings after the login, and `auth revoke`
-  surfaces deletion warnings. Status remains free of secret material.
+  reports `saved_password` and warnings after the login, in text and JSON
+  output, and `auth revoke` surfaces deletion warnings. Status remains free of
+  secret material.
+- `src/gui/native.rs` and `src/gui/assets/app.js` read the `auth start` result
+  and report verification, whether the password was saved, and any save
+  warning, instead of assuming the password was stored (D089).
 
 **Verification:** loopback tests cover acceptance, rejection, one-use
 consumption, session adoption, scheduler registration, revocation, endpoint
 invalidation, and auxiliary connection accounting. `cargo fmt --check`,
 `cargo check --all-targets`, strict Clippy, and `cargo test` passed
-(433 passed; one opt-in real-client test ignored). A live desktop Secret
+(434 passed; one opt-in real-client test ignored). A live desktop Secret
 Service instance was not available; loopback provider and consent/failure tests
 supplement that environment verification.
 

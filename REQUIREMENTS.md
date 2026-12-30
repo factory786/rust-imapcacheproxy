@@ -1057,7 +1057,7 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, D085; implemented):** Obtain
+**Password behavior target (G143, D085, D089; implemented):** Obtain
 upstream passwords from Secret Service or the existing prompt, use them for the
 current login, and never keep a reusable in-memory password. An unchecked save
 option must offer one explicit choice after a successful GUI login. A rejected
@@ -1069,10 +1069,12 @@ submissions through `auth start`/the GUI perform one real upstream login and
 adopt the authenticated session; they are not retained in the runtime
 `CredentialStore`. Availability checks neither consume a one-use password nor
 prompt. Scheduled sync, client-demanded sync, and lazy content fetches reuse the
-session. `--save-password`/GUI consent performs a Secret Service write only
-after successful login, and `auth revoke` invalidates copied sessions and
-requests keyring deletion. Status reports credential availability, saved-
-password state, and warnings without secret material. Requirement 5 and the
+session. The save choice is an unchecked option on the authentication request,
+and the keyring write happens only after the login succeeds. The CLI and both
+GUIs report the save outcome separately from the login result (D089), and
+`auth revoke` invalidates copied sessions and requests keyring deletion. Status
+reports credential availability, saved-password state, and warnings without
+secret material. Requirement 5 and the
 target paragraph above are met. A live desktop Secret Service instance was not
 available in the validation environment.
 

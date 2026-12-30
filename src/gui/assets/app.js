@@ -206,6 +206,19 @@ function formValues(form) {
   return values;
 }
 
+function authResultMessage(result) {
+  let message = "Authentication verified for this server run.";
+  const saved = result && result.password_saved;
+  if (saved === true) {
+    message = "Authentication verified; password saved in the system keyring.";
+  } else if (saved === false) {
+    message = "Authentication verified, but the password was not saved.";
+  }
+  const warnings = (result && result.warnings) || [];
+  if (warnings.length) message = `${message} ${warnings.join(" ")}`;
+  return message;
+}
+
 function optional(value) {
   return value && value.trim() ? value.trim() : null;
 }
@@ -299,12 +312,20 @@ $("#start-auth-form").addEventListener("submit", async (event) => {
     notice("OAuth requires a token endpoint and client ID.", true);
     return;
   }
-  const success = await submitJson(
-    "/api/auth/start",
-    values,
-    `Authentication supplied for ${values.account} for this server run.`,
-  );
-  if (success) clearSecrets(form);
+  setBusy(true);
+  try {
+    const result = await api("/api/auth/start", {
+      method: "POST",
+      body: JSON.stringify(values),
+    });
+    notice(authResultMessage(result));
+    clearSecrets(form);
+    await refreshAll();
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    setBusy(false);
+  }
 });
 
 $("#open-account-dialog").addEventListener("click", () => $("#account-dialog").showModal());

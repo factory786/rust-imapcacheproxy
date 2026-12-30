@@ -236,6 +236,7 @@ in locked mode and does not start upstream synchronization.
 | D062 | Requiring a server restart for account lifecycle changes. | The control plane exists specifically to apply changes at runtime. | Never for supported account operations. | G116 |
 | D063 | Automatic movement of submitted Outbox mail into Sent. | The current product contract leaves Sent placement to the client or a future explicit policy. | A Sent-mail policy is specified and tested. | G93 |
 | D088 | Patching `x11-dl`, `x11rb`, `xkbcommon-dl`, `wayland-sys`, and glutin to link their GUI libraries at build time instead of calling `dlopen`. | `x11-dl` 2.21.0 declares no linking feature at all, and the other crates hardcode their loaders, so removing `dlopen` requires vendoring five patched crates and tracking each upstream. A package definition would then have to consume patched sources instead of published crates, and the GUI would diverge from the maintained stack for no behavioral gain once the libraries are pinned. | An upstream release adds a build-time linking option, or the maintained stack changes its loading model. | G144, D087 |
+| D089 | One-use upstream passwords follow the operator's three rules: no password is kept in process memory, a password is obtained only when a connection needs it, and Secret Service storage is offered for later retrieval. Because the password cannot be retained to ask afterwards, the unchecked save consent travels with the authentication request and is applied only after the login succeeds, with the result reported separately from the login result. | The operator required these behaviours for G143 and milestone 38. Retaining the password to resolve a later save offer would break the first rule, so consent is captured with the request and the CLI and both GUIs report whether the password was saved. | **Decided**; G143, milestone 38; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2 |
 
 ## 10. Open questions for the operator
 
@@ -281,7 +282,7 @@ plan, and process documents.
 | §10 process and module architecture | D013, D014, D058 |
 | §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
 | §11.1 CLI structure | D019, D055 |
-| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071, D085, D086, D089 |
 | §12 reliability and performance | D013, D014, D017, D026 |
 
 ### 11.2 DESIGN.md
@@ -374,7 +375,7 @@ plan, and process documents.
 | G140 SELECT distinguishes unsynchronized from empty | D082 |
 | G141 recent messages and write contention on demand | D083 |
 | G142 shared per-user CLI configuration | D084 |
-| G143 one-use upstream passwords | D085, D086 |
+| G143 one-use upstream passwords | D085, D086, D089 |
 | G144 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
@@ -405,7 +406,7 @@ plan, and process documents.
 | Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
 | Milestone 36 demand freshness and SQLite write contention | D083 |
 | Milestone 37 per-user CLI configuration | D084 |
-| Milestone 38 one-use upstream passwords | D085, D086 |
+| Milestone 38 one-use upstream passwords | D085, D086, D089 |
 | Milestone 39 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.5 Process and overview documents
