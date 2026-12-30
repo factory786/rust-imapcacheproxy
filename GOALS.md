@@ -4999,6 +4999,12 @@ report the outcome. Tests: `verified_password_can_be_saved_after_login`,
 `save_password_reports_keyring_failure`, `save_result_reports_keyring_outcome`,
 and a `/api/auth/save-password` route check in `tests/gui.rs`.
 
+**Interface wording (D090):** the native prompt and operator views no longer
+claim that a password is held in server memory. They state that the password is
+used once for the login, is not retained, and is saved only with explicit
+approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
+G143 password path.
+
 **Validation (2026-12-29):** `cargo fmt --check`, strict
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
 passed (438 passed; one opt-in real-client test ignored). The sandbox still has

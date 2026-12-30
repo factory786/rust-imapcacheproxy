@@ -1094,7 +1094,9 @@ Requirements:
    arguments, logs, diagnostics, URLs, or persistent GUI state.
 3. Secrets live only in the server process memory and are discarded when the
    process exits. There is no encrypted credential store and no vault
-   passphrase.
+   passphrase. The G143 password target is stricter than this rule: one login
+   consumes the password and it is not retained afterwards, so no interface may
+   claim that a password is held in memory for later use.
 4. `server run` must not prompt for upstream credentials on the terminal during
    startup. Once the control socket and local listener are ready, each active or
    pending account without a runtime credential, a saved Secret Service
