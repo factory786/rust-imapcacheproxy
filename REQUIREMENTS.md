@@ -1035,14 +1035,17 @@ local mailbox.
 
 **Activation and transport**
 
-- The listener is configured by a global `[smtp_listener]` block. No listener
-  starts without that block. When the block is present and `enabled` is
-  omitted, it defaults to enabled.
+- The listener is configured by a global `[smtp_listener]` block and requires
+  an explicit `enabled = true`. The block alone does not start the listener.
 - The listen address and SMTP port must be explicit. The listener must bind to
-  loopback by default.
-- TLS is the default for non-loopback use. Plaintext submission is permitted
-  only for loopback or an explicitly isolated test network with
-  `allow_plaintext = true`.
+  loopback only and must reject a non-loopback listen address.
+- Plaintext and TLS are both permitted on the loopback listener. TLS uses a
+  configured certificate and key. The supported modes are plaintext, STARTTLS,
+  or implicit TLS, selected explicitly.
+- Clients must authenticate with SMTP AUTH before the listener accepts a
+  sender. Authentication uses the same local credentials as the IMAP listener:
+  `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`. Anonymous
+  submission is rejected. `AUTH PLAIN` and `AUTH LOGIN` are required.
 
 **Account routing**
 
@@ -1077,8 +1080,9 @@ For each accepted message:
    are durably stored.
 
 The listener must not access the metadata database or message store directly.
-It must use the M1-service typed API. The global fallback queue representation
-is unresolved; it must not reuse an arbitrary account's Outbox.
+It must use the M1-service typed API. The global fallback uses a dedicated
+global Outbox owned by the M1-service; it must not reuse an arbitrary account's
+Outbox.
 
 **Global fallback**
 
@@ -1095,9 +1099,8 @@ and the sender address; it must not include message content or credentials.
 
 - Matching the `From` header is routing, not authentication. The listener must
   not operate as an open relay.
-- The listener must authenticate submission clients, or be restricted to
-  loopback with an explicit local-only policy. The authentication mechanism and
-  credential source are unresolved (D105).
+- The listener must authenticate every submission client with the local
+  credentials before accepting `MAIL FROM`. The listener is loopback-only.
 - The SMTP envelope sender and the `From` header must identify the same
   mailbox. A mismatch must be rejected unless an authenticated rewrite policy
   explicitly allows it.

@@ -1708,11 +1708,13 @@ implemented and validated.
 Milestone 48 exit condition: an optional SMTP submission listener accepts
 messages, routes a normalized `From` mailbox to exactly one matching account
 SMTP profile, queues through the M1-service, and uses an explicitly enabled
-global fallback only with a warning notification. The listener authenticates
-clients or is restricted to loopback, never acts as an open relay, enforces
-message and recipient limits, and returns success only after durable queueing.
-The security and activation questions in D105 must be decided before
-implementation. G159 is implemented and validated.
+global fallback only with a warning notification. The listener is loopback-only,
+starts only with `enabled = true`, requires SMTP AUTH using the local IMAP
+credentials, never acts as an open relay, enforces message and recipient limits,
+and returns success only after durable queueing. The global fallback uses a
+dedicated M1-owned global Outbox. Remaining D105 questions about recipient
+policy and address normalization must be decided before implementation. G159 is
+implemented and validated.
 
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata

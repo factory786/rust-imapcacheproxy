@@ -2424,18 +2424,24 @@ The account SMTP profile keeps the existing credential fallback: an explicit
 SMTP `auth_reference` wins, otherwise the account IMAP reference is used. The
 SMTP username falls back to the IMAP username when the SMTP username is empty.
 
+The listener is disabled unless `[smtp_listener].enabled = true`. It binds to
+loopback only and supports plaintext, STARTTLS, or implicit TLS with a
+configured certificate and key. It requires `AUTH PLAIN` or `AUTH LOGIN` using
+the same local credentials as the IMAP listener (`IMAPCACHEPROXY_LOCAL_USER`
+and `IMAPCACHEPROXY_LOCAL_PASSWORD`) and rejects anonymous submission.
+
 The existing `append_local_message` path derives recipients from message
 headers. The listener needs a distinct M1-service operation that accepts the
 SMTP envelope recipients, the account or global route, and the complete content,
 and atomically stores the message plus its queue record. The global fallback
-queue is a new M1-owned structure; it must not be represented as an arbitrary
-account's Outbox.
+queue is a dedicated M1-owned global Outbox; it must not be represented as an
+arbitrary account's Outbox.
 
 The listener introduces an inbound SMTP trust boundary. It must not be an open
-relay. Before implementation, D105 must settle client authentication, bind and
-TLS defaults, global fallback authorization and recipient restrictions, queue
-ownership, and address-normalization rules. The requirement is in
-`REQUIREMENTS.md` §9.1.
+relay. Client authentication, loopback binding, TLS modes, and global Outbox
+ownership are decided. D105 still leaves global fallback recipient policy and
+address-normalization rules open. The requirement is in `REQUIREMENTS.md`
+§9.1.
 
 **Decision references:** D020, D034, D063, D105.
 

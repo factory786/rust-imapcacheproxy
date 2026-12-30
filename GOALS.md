@@ -5813,10 +5813,14 @@ and use an explicitly enabled global fallback profile with a warning
 notification when no account matches.
 
 **Acceptance criteria:**
-- A global `[smtp_listener]` block configures the listener; when present and
-  `enabled` is omitted, the listener is enabled.
-- The listener binds only to the configured address and port and does not start
-  without listener configuration.
+- A global `[smtp_listener]` block configures the listener, but it starts only
+  when `enabled = true` is explicit.
+- The listener binds only to a configured loopback address and port and rejects
+  a non-loopback address.
+- The listener requires SMTP AUTH with `IMAPCACHEPROXY_LOCAL_USER` and
+  `IMAPCACHEPROXY_LOCAL_PASSWORD`; anonymous submission is rejected.
+- Plaintext, STARTTLS, and implicit TLS modes are supported; TLS requires a
+  configured certificate and key.
 - A message whose normalized `From` mailbox matches one account's
   `[accounts.smtp].from` is durably queued in that account's Outbox and
   submitted through that account's SMTP profile.
@@ -5833,9 +5837,11 @@ notification when no account matches.
   stored.
 - The listener uses the M1-service typed API and never accesses the metadata
   database or message store directly.
-- The listener is not an open relay. Client authentication or an explicit
-  loopback-only policy is enforced; global fallback is restricted to authorized
-  clients or recipient domains.
+- The global fallback uses a dedicated M1-owned global Outbox, not an account
+  Outbox.
+- The listener is not an open relay. SMTP AUTH with the local credentials is
+  required; loopback binding alone is not authorization. Global fallback is
+  restricted to authorized clients or recipient domains.
 - Message size, recipient count, rate, and submission-loop limits are enforced.
 - Fallback warnings contain the sender address and no message content or
   credentials.
