@@ -592,6 +592,59 @@ fn policy_set_global_edits_the_shared_config_file() {
 }
 
 #[test]
+fn policy_set_help_lists_hyphenated_options_and_scopes() {
+    let output = run(&["policy", "set", "-h"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Policy options"), "{stdout}");
+    assert!(stdout.contains("headers-recent-days"), "{stdout}");
+    assert!(stdout.contains("secret-ttl"), "{stdout}");
+    assert!(stdout.contains("global, account, mailbox"), "{stdout}");
+    assert!(!stdout.contains("headers_recent_days"), "{stdout}");
+}
+
+#[test]
+fn policy_show_prints_readable_tables() {
+    let dir = TestDir::new("policy-show-table");
+    let config = dir.0.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "database-path = '{}'\nstorage-path = '{}'\nuser = 'alice'\n",
+            dir.0.join("metadata.db").display(),
+            dir.0.join("messages").display()
+        ),
+    )
+    .unwrap();
+    let config_arg = config.to_string_lossy().to_string();
+    let added = run(&[
+        "account",
+        "add",
+        "work",
+        "--host",
+        "example.invalid",
+        "--username",
+        "alice",
+        "--auth",
+        "later",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(added.status.success(), "{added:?}");
+
+    let shown = run(&["policy", "show", "--config-file", &config_arg]);
+    assert!(shown.status.success(), "{shown:?}");
+    let stdout = String::from_utf8(shown.stdout).unwrap();
+    assert!(stdout.contains("Global policy"), "{stdout}");
+    assert!(stdout.contains("Account: work"), "{stdout}");
+    assert!(stdout.contains("headers-recent-days"), "{stdout}");
+    assert!(stdout.contains("365 days"), "{stdout}");
+    assert!(stdout.contains("secret-ttl"), "{stdout}");
+    assert!(stdout.contains("+---"), "{stdout}");
+    assert!(!stdout.contains("{\"global\""), "{stdout}");
+}
+
+#[test]
 fn commands_share_user_configuration_and_explicit_path_overrides() {
     let dir = TestDir::new("user-config");
     let config_dir = dir.0.join(".config/imapcacheproxy");

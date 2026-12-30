@@ -1285,7 +1285,8 @@ without changing the IMAP handler, the database schema, or the session pool.
 
 The CLI, native GUI, and web GUI use the same policy service:
 
-- `policy show` / `policy get` report effective values and inheritance.
+- `policy show` prints aligned option/value tables for global, account, and
+  mailbox scope. `policy get` reports one scope.
 - `policy set -g OPTION VALUE`, `policy set ACCOUNT -a OPTION VALUE`, and
   `policy set ACCOUNT MAILBOX OPTION VALUE` select global, account, and mailbox
   scope. `policy unset` uses the same scope prefix without a value.
@@ -1296,7 +1297,8 @@ The CLI, native GUI, and web GUI use the same policy service:
   control socket when the server is running.
 - `policy validate` checks without writing.
 - `policy set -g secret-ttl SECONDS` manages the global credential retention
-  window described in §10.4.2.
+  window described in §10.4.2. `policy set -h` lists every option with its
+  scope and description.
 - `policy gui` opens the policy dashboard.
 - The GUI dashboard supports listing global, account, and mailbox policy,
   showing inherited versus overridden values, editing fields, resetting
@@ -2302,8 +2304,9 @@ Policy editing supports global, account, and mailbox scopes.
   `ACCOUNT MAILBOX OPTION`.
 - `policy reset` removes all overrides for a scope.
 - `policy validate` checks without writing.
-- Option names accept underscore or hyphen spelling. Global edits preserve
-  unrelated keys and comments in the configuration file.
+- Option names use hyphens in the CLI; underscore spelling remains accepted
+  for compatibility. Global edits preserve unrelated keys and comments in the
+  configuration file.
 
 Every mutation is validated by the same policy loader used at startup before it
 is applied. Account and mailbox edits use the database transaction path. A

@@ -546,9 +546,12 @@ The CLI must select the policy scope with one positional grammar:
   `policy unset ACCOUNT MAILBOX OPTION` edit one mailbox override.
 
 `policy set` changes one option at a time. `policy unset` removes one option
-override; an empty mailbox override is removed. Option names may use underscores
-or hyphens. Global edits must preserve unrelated configuration keys and
-comments and must be validated before the file is replaced. The global-only
+override; an empty mailbox override is removed. CLI option names use hyphens;
+underscore spelling remains accepted for compatibility. `policy set -h` must
+list every option with its scope and description, and `policy show` must
+present the effective policy as readable tables unless `--json` is requested.
+Global edits must preserve unrelated configuration keys and comments and must
+be validated before the file is replaced. The global-only
 `secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
 account and mailbox scope must reject it.
 

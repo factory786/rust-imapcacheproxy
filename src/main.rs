@@ -466,6 +466,144 @@ async fn log_policies(
     Ok(())
 }
 
+const POLICY_DISPLAY_FIELDS: &[(&str, &str)] = &[
+    ("headers_recent_days", "headers-recent-days"),
+    ("download_recent_days", "download-recent-days"),
+    ("download_on_demand", "download-on-demand"),
+    ("interactive_priority", "interactive-priority"),
+    (
+        "interactive_max_wait_seconds",
+        "interactive-max-wait-seconds",
+    ),
+    ("interactive_max_bytes", "interactive-max-bytes"),
+    (
+        "interactive_reserve_connections",
+        "interactive-reserve-connections",
+    ),
+    ("content_retention_days", "content-retention-days"),
+    ("storage_limit_bytes", "storage-limit-bytes"),
+    ("local_move_policy", "local-move-policy"),
+    ("secret_memory_ttl_seconds", "secret-ttl"),
+];
+
+fn policy_table_lines(policy: &serde_json::Value, indent: &str) -> Vec<String> {
+    let rows = POLICY_DISPLAY_FIELDS
+        .iter()
+        .filter_map(|(key, label)| {
+            policy
+                .get(*key)
+                .map(|value| vec![(*label).to_string(), format_policy_value(key, value)])
+        })
+        .collect::<Vec<_>>();
+    render_table(&["Option", "Value"], &rows, indent)
+}
+
+fn format_policy_value(key: &str, value: &serde_json::Value) -> String {
+    if value.is_null() {
+        return match key {
+            "headers_recent_days" | "download_recent_days" => "all messages".to_string(),
+            "content_retention_days" => "disabled".to_string(),
+            "interactive_max_bytes" | "storage_limit_bytes" => "unlimited".to_string(),
+            _ => "not set".to_string(),
+        };
+    }
+    match key {
+        "headers_recent_days" | "download_recent_days" => match value.as_u64() {
+            Some(0) => "all messages".to_string(),
+            Some(1) => "1 day".to_string(),
+            Some(days) => format!("{days} days"),
+            None => value.to_string(),
+        },
+        "content_retention_days" => match value.as_u64() {
+            Some(0) => "disabled".to_string(),
+            Some(1) => "1 day".to_string(),
+            Some(days) => format!("{days} days"),
+            None => value.to_string(),
+        },
+        "interactive_max_wait_seconds" => value
+            .as_u64()
+            .map(format_seconds)
+            .unwrap_or_else(|| value.to_string()),
+        "interactive_max_bytes" | "storage_limit_bytes" => match value.as_u64() {
+            Some(0) | None => "unlimited".to_string(),
+            Some(bytes) => format_bytes(bytes),
+        },
+        "secret_memory_ttl_seconds" => match value.as_u64() {
+            Some(0) | None => "disabled".to_string(),
+            Some(seconds) => format_seconds(seconds),
+        },
+        "download_on_demand" | "interactive_priority" => value
+            .as_bool()
+            .map(|enabled| if enabled { "yes" } else { "no" })
+            .unwrap_or("not set")
+            .to_string(),
+        "local_move_policy" => value.as_str().unwrap_or("not set").to_string(),
+        _ => value.to_string(),
+    }
+}
+
+fn format_seconds(seconds: u64) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{} h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: &[(u64, &str)] = &[(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    for (unit, suffix) in UNITS {
+        if bytes >= *unit && bytes.is_multiple_of(*unit) {
+            return format!("{} {suffix}", bytes / *unit);
+        }
+    }
+    format!("{bytes} bytes")
+}
+
+fn render_table(headers: &[&str], rows: &[Vec<String>], indent: &str) -> Vec<String> {
+    let mut widths = headers
+        .iter()
+        .map(|header| header.len())
+        .collect::<Vec<_>>();
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            if let Some(width) = widths.get_mut(index) {
+                *width = (*width).max(cell.len());
+            }
+        }
+    }
+    let border = format!(
+        "{indent}+{}+",
+        widths
+            .iter()
+            .map(|width| "-".repeat(width + 2))
+            .collect::<Vec<_>>()
+            .join("+")
+    );
+    let mut lines = vec![border.clone(), format_table_row(headers, &widths, indent)];
+    lines.push(border.clone());
+    for row in rows {
+        lines.push(format_table_row(
+            &row.iter().map(String::as_str).collect::<Vec<_>>(),
+            &widths,
+            indent,
+        ));
+    }
+    lines.push(border);
+    lines
+}
+
+fn format_table_row(cells: &[&str], widths: &[usize], indent: &str) -> String {
+    let mut row = format!("{indent}|");
+    for (index, width) in widths.iter().enumerate() {
+        let cell = cells.get(index).copied().unwrap_or_default();
+        row.push_str(&format!(" {cell:<width$} |"));
+    }
+    row
+}
+
 fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_json::Value {
     serde_json::json!({
         "headers_recent_days": policy.header_window_days(),
@@ -1618,17 +1756,35 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
             serde_json::json!({"global": global, "accounts": values})
         );
     } else {
-        println!("global {global}");
+        println!("Global policy");
+        for line in policy_table_lines(&global, "") {
+            println!("{line}");
+        }
         for value in &values {
-            println!("account {}", value["account"].as_str().unwrap_or_default());
-            println!("  policy {}", value["policy"]);
+            println!();
+            println!("Account: {}", value["account"].as_str().unwrap_or_default());
+            if let Some(lifecycle) = value["lifecycle"].as_str() {
+                println!("  lifecycle: {lifecycle}");
+            }
+            if let Some(cached_only) = value["cached_only_serving"].as_bool() {
+                println!(
+                    "  cached-only serving: {}",
+                    if cached_only { "yes" } else { "no" }
+                );
+            }
+            for line in policy_table_lines(&value["policy"], "  ") {
+                println!("{line}");
+            }
             if let Some(mailboxes) = value["mailboxes"].as_array() {
                 for mailbox in mailboxes {
+                    println!();
                     println!(
-                        "  mailbox {} {}",
-                        mailbox["name"].as_str().unwrap_or_default(),
-                        mailbox["policy"]
+                        "  Mailbox: {}",
+                        mailbox["name"].as_str().unwrap_or_default()
                     );
+                    for line in policy_table_lines(&mailbox["policy"], "    ") {
+                        println!("{line}");
+                    }
                 }
             }
         }
@@ -2955,4 +3111,51 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     database.close().await.context("failed to close database")?;
     log::info!("shutdown complete");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_table_uses_hyphenated_names_and_friendly_values() {
+        let policy = serde_json::json!({
+            "headers_recent_days": 365,
+            "download_recent_days": 30,
+            "download_on_demand": true,
+            "interactive_priority": false,
+            "interactive_max_wait_seconds": 20,
+            "interactive_max_bytes": null,
+            "interactive_reserve_connections": 1,
+            "content_retention_days": null,
+            "storage_limit_bytes": 4096,
+            "local_move_policy": "reject",
+            "secret_memory_ttl_seconds": 3600
+        });
+        let table = policy_table_lines(&policy, "").join("\n");
+        assert!(table.contains("headers-recent-days"), "{table}");
+        assert_eq!(
+            format_policy_value("headers_recent_days", &serde_json::json!(0)),
+            "all messages"
+        );
+        assert!(table.contains("365 days"), "{table}");
+        assert!(table.contains("interactive-priority"), "{table}");
+        assert!(table.contains("no"), "{table}");
+        assert!(table.contains("secret-ttl"), "{table}");
+        assert!(table.contains("1 h"), "{table}");
+        assert!(table.contains("4 KiB"), "{table}");
+        assert!(!table.contains('{'), "{table}");
+        assert!(!table.contains("headers_recent_days"), "{table}");
+    }
+
+    #[test]
+    fn policy_table_skips_fields_not_present_in_account_policy() {
+        let policy = serde_json::json!({
+            "headers_recent_days": 365,
+            "download_recent_days": 30
+        });
+        let table = policy_table_lines(&policy, "  ").join("\n");
+        assert!(!table.contains("secret-ttl"), "{table}");
+        assert!(table.lines().all(|line| line.starts_with("  ")), "{table}");
+    }
 }
