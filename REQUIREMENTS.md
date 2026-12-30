@@ -518,9 +518,15 @@ leave the previous policy in place and must be reported to the operator.
 
 The operator must be able to inspect and change policy through:
 
-1. The configuration file and account import format.
-2. CLI commands for global, account, and mailbox scopes.
-3. A GUI policy dashboard in both the native and web operator interfaces.
+1. The configuration file for global defaults.
+2. The account record for account and mailbox overrides.
+3. CLI commands for global, account, and mailbox scopes.
+4. A GUI policy dashboard in both the native and web operator interfaces.
+
+The account import/export format may carry account and mailbox overrides when
+creating accounts. Once an account exists, the account record is the runtime
+source; the configuration file does not override it. Global defaults remain in
+the configuration file because they apply before any account exists.
 
 The CLI and GUI must use the same policy service and validation as the running
 server. They must not implement a second policy model. Policy changes must not

@@ -1188,6 +1188,14 @@ Fields:
 An unspecified field inherits from the next broader scope. `None` is not the
 same as `0`: `None` inherits and `0` means all (or unlimited where documented).
 
+Policy has two storage sources. Global defaults come from the configuration
+file. Account and mailbox overrides live in the account record in the metadata
+database, next to lifecycle, local access, and non-secret authentication
+settings. The `[[accounts]]` and `[[accounts.mailboxes]]` TOML sections are an
+import/export and one-time legacy bootstrap format; they are not a second
+runtime source once the account exists. `policy set` and `policy unset` write
+the account record directly.
+
 `PolicyRegistry` remains the resolution owner. It stores the effective policy
 snapshot behind a read-write lock. A reload builds a complete replacement and
 swaps it atomically; in-flight work keeps the snapshot it already read.
@@ -1282,7 +1290,7 @@ Policy changes must never carry credentials, message content, or other secrets.
 The control protocol returns policy values only; it does not return message
 data.
 
-**Decision references:** D091, D092, D093, D094, D095, D096.
+**Decision references:** D091, D092, D093, D094, D095, D096, D097.
 
 ---
 
@@ -2231,8 +2239,10 @@ Policy editing supports global, account, and mailbox scopes.
   metadata database.
 - `policy show` reports effective values and their source.
 - `policy get` reports one scope.
-- `policy set` creates or updates an override.
-- `policy unset` removes one override.
+- `policy set` creates or updates an account override, or a mailbox override
+  when `--mailbox` is given.
+- `policy unset` resets account overrides, or removes one mailbox override when
+  `--mailbox` is given.
 - `policy reset` removes all overrides for a scope.
 - `policy validate` checks without writing.
 

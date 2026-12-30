@@ -530,12 +530,18 @@ impl PolicyFileArgs {
 pub struct PolicySetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,
-    /// Account name containing the mailbox.
+    /// Account name to update, or the account containing the mailbox.
     #[arg(long)]
     pub account: String,
-    /// Mailbox name to override.
+    /// Mailbox name to override. Omit to update the account scope.
     #[arg(long)]
-    pub mailbox: String,
+    pub mailbox: Option<String>,
+    /// Maximum upstream connections. Account scope only.
+    #[arg(long)]
+    pub connection_limit: Option<u16>,
+    /// Connection capacity kept for interactive work. Account scope only.
+    #[arg(long)]
+    pub interactive_reserve_connections: Option<u16>,
     /// Proactive raw-header window in days; 0 means all messages.
     #[arg(long)]
     pub headers_recent_days: Option<u64>,
@@ -569,12 +575,12 @@ pub struct PolicySetArgs {
 pub struct PolicyUnsetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,
-    /// Account name containing the mailbox.
+    /// Account name whose policy is updated.
     #[arg(long)]
     pub account: String,
-    /// Mailbox name whose override is removed.
+    /// Mailbox name whose override is removed. Omit to reset account overrides.
     #[arg(long)]
-    pub mailbox: String,
+    pub mailbox: Option<String>,
     /// Confirm updating the account record.
     #[arg(long)]
     pub yes: bool,
@@ -691,9 +697,9 @@ pub enum AccountCommand {
 pub enum PolicyCommand {
     /// Show effective account and mailbox policy.
     Show(PolicyShowArgs),
-    /// Set or create a mailbox policy override.
+    /// Set account policy, or create a mailbox override with --mailbox.
     Set(PolicySetArgs),
-    /// Remove a mailbox policy override.
+    /// Reset account overrides, or remove one mailbox override with --mailbox.
     Unset(PolicyUnsetArgs),
     /// Validate a configuration file without writing.
     Validate(PolicyValidateArgs),
@@ -1099,7 +1105,7 @@ mod tests {
                 command: PolicyCommand::Set(args),
             }) => {
                 assert_eq!(args.account, "work");
-                assert_eq!(args.mailbox, "INBOX");
+                assert_eq!(args.mailbox.as_deref(), Some("INBOX"));
                 assert_eq!(args.download_recent_days, Some(7));
                 assert_eq!(args.download_on_demand, Some(false));
                 assert_eq!(args.content_retention_days, Some(90));
@@ -1128,6 +1134,63 @@ mod tests {
                 command: PolicyCommand::Unset(_)
             })
         ));
+    }
+
+    #[test]
+    fn parses_account_scope_policy_set_and_unset() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "set",
+            "--config-file",
+            "config.toml",
+            "--account",
+            "work",
+            "--connection-limit",
+            "4",
+            "--interactive-reserve-connections",
+            "2",
+            "--headers-recent-days",
+            "90",
+            "--download-recent-days",
+            "14",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Set(args),
+            }) => {
+                assert_eq!(args.mailbox, None);
+                assert_eq!(args.connection_limit, Some(4));
+                assert_eq!(args.interactive_reserve_connections, Some(2));
+                assert_eq!(args.headers_recent_days, Some(90));
+                assert_eq!(args.download_recent_days, Some(14));
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "unset",
+            "--config-file",
+            "config.toml",
+            "--account",
+            "work",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Unset(args),
+            }) => {
+                assert_eq!(args.account, "work");
+                assert_eq!(args.mailbox, None);
+                assert!(args.yes);
+            }
+            _ => panic!("unexpected command"),
+        }
     }
 
     #[test]

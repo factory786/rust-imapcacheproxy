@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, and D080.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, and D097.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `interactive_reserve_connections`). `policy set`, `policy show`, JSON
   output, health output, and account serialization report the new fields
   (G145; D091, D094).
+- Account and mailbox policy now live in the account record in the metadata
+  database, while global defaults stay in the configuration file. `policy set`
+  without `--mailbox` edits account fields, including `connection_limit` and
+  `interactive_reserve_connections`; `policy unset` without `--mailbox` resets
+  account overrides. The `[[accounts]]` TOML sections remain an import/export
+  and legacy bootstrap format (G149; D097).
 - An uncached interactive `FETCH BODY[]`/partial fetch now outranks a
   background synchronization pass. The pool reserves connection capacity for
   interactive work, the background pass yields at a mailbox boundary and

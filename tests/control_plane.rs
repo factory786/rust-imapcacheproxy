@@ -298,6 +298,27 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     ]);
     assert!(policy.status.success(), "{policy:?}");
 
+    let account_policy = run(&[
+        "policy",
+        "set",
+        "--account",
+        "work",
+        "--connection-limit",
+        "3",
+        "--interactive-reserve-connections",
+        "1",
+        "--download-on-demand",
+        "false",
+        "--interactive-max-wait-seconds",
+        "15",
+        "--yes",
+        "--database-path",
+        &database_arg,
+        "--control-socket",
+        &socket_arg,
+    ]);
+    assert!(account_policy.status.success(), "{account_policy:?}");
+
     let export = dir.0.join("accounts.toml");
     let export_arg = export.to_string_lossy().to_string();
     let exported = run(&[
@@ -316,6 +337,18 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     assert!(exported_text.contains("name = \"work\""), "{exported_text}");
     assert!(
         exported_text.contains("download_recent_days = 7"),
+        "{exported_text}"
+    );
+    assert!(
+        exported_text.contains("connection_limit = 3"),
+        "{exported_text}"
+    );
+    assert!(
+        exported_text.contains("interactive_max_wait_seconds = 15"),
+        "{exported_text}"
+    );
+    assert!(
+        exported_text.contains("download_on_demand = false"),
         "{exported_text}"
     );
     assert!(
