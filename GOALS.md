@@ -5859,6 +5859,9 @@ notification when no account matches.
 
 **Status:** `✅ Achieved` (2026-12-30). D105 is decided and implemented.
 
+**Commit:** `af4e7f1b54cd2cee93533b2cb2ada3094d5593c6` on
+`feature/G159-smtp-submission-multiplexer`.
+
 **Implementation evidence:**
 - `src/smtp/server.rs` implements the inbound SMTP submission listener with
   `EHLO`/`HELO`, `AUTH PLAIN`/`AUTH LOGIN`, `STARTTLS`, implicit TLS,
