@@ -26,11 +26,16 @@ use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
-use imapcacheproxy::notifications::{DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink};
+use imapcacheproxy::notifications::{
+    DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink, NotificationService,
+};
 use imapcacheproxy::secrets::SecretInput;
 use imapcacheproxy::server::{EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
-use imapcacheproxy::smtp::{start_outbox_worker, OutboxAccount};
+use imapcacheproxy::smtp::{
+    bind_smtp_listener, start_outbox_worker_with_global, GlobalOutboxRoute, OutboxAccount,
+    SmtpFallbackRoute, SmtpRoute,
+};
 use imapcacheproxy::storage::{
     evict_content_with_policies, measure_storage, recover_storage, FilesystemMessageStore,
     MessageStore, RetentionPolicy,
@@ -3129,6 +3134,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .account_configs()
         .await
         .context("failed to reload account definitions after authentication")?;
+    imapcacheproxy::config::validate_smtp_identities(&account_configs)
+        .context("validate account SMTP identities")?;
     let password_vault = Arc::new(imapcacheproxy::keyring::SecretServiceVault::default());
     activate_environment_credentials(
         &database,
@@ -3178,6 +3185,11 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         Ok(count) => log::info!("outbox recovery: requeued {count} interrupted message(s)"),
         Err(error) => log::warn!("outbox recovery failed: {error}"),
     }
+    match service.recover_interrupted_global_outbox().await {
+        Ok(0) => {}
+        Ok(count) => log::info!("global outbox recovery: requeued {count} interrupted message(s)"),
+        Err(error) => log::warn!("global outbox recovery failed: {error}"),
+    }
     let outbox_worker = if mode != RunMode::Full {
         None
     } else {
@@ -3209,16 +3221,34 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                         auth_reference,
                     });
                 }
-                if outbox_accounts.is_empty() {
+                let global_route = config
+                    .smtp_fallback
+                    .as_ref()
+                    .filter(|fallback| fallback.enabled)
+                    .map(|fallback| {
+                        let reference = if fallback.smtp.auth_reference.trim().is_empty() {
+                            "global-smtp"
+                        } else {
+                            fallback.smtp.auth_reference.as_str()
+                        };
+                        Ok::<GlobalOutboxRoute, anyhow::Error>(GlobalOutboxRoute {
+                            smtp: fallback.smtp.clone(),
+                            auth_reference: AuthReference::new(reference)?,
+                        })
+                    })
+                    .transpose()?;
+                if outbox_accounts.is_empty() && global_route.is_none() {
                     None
                 } else {
                     log::info!(
-                        "outbox worker: {} account(s), polling every 30s",
-                        outbox_accounts.len()
+                        "outbox worker: {} account(s), global fallback: {}, polling every 30s",
+                        outbox_accounts.len(),
+                        global_route.is_some()
                     );
-                    Some(start_outbox_worker(
+                    Some(start_outbox_worker_with_global(
                         Arc::clone(&service),
                         outbox_accounts,
+                        global_route,
                         Arc::clone(&credentials),
                         tls,
                         Duration::from_secs(30),
@@ -3371,6 +3401,55 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
             .context("local IMAP authentication configuration")?,
     );
+    let smtp_routes = account_configs
+        .iter()
+        .filter_map(|configured| {
+            let smtp = configured.smtp.as_ref()?;
+            let (_, account_id) = account_ids
+                .iter()
+                .find(|(name, _)| name == &configured.name)?;
+            let identity = imapcacheproxy::config::parse_smtp_mailbox(&smtp.from).ok()?;
+            Some(SmtpRoute {
+                account: *account_id,
+                outbox_name: format!("{}/Outbox", configured.name),
+                identity,
+            })
+        })
+        .collect::<Vec<_>>();
+    let smtp_fallback_route = config
+        .smtp_fallback
+        .as_ref()
+        .filter(|fallback| fallback.enabled)
+        .map(|fallback| {
+            Ok::<SmtpFallbackRoute, anyhow::Error>(SmtpFallbackRoute {
+                envelope_from: imapcacheproxy::config::parse_smtp_mailbox(&fallback.smtp.from)?,
+            })
+        })
+        .transpose()?;
+    let smtp_listener = if config.smtp_listener.enabled {
+        let notifications = Arc::new(NotificationService::desktop(Duration::ZERO));
+        Some(
+            bind_smtp_listener(
+                config.smtp_listener.clone(),
+                Arc::clone(&service),
+                auth.clone(),
+                smtp_routes,
+                smtp_fallback_route,
+                notifications,
+            )
+            .await
+            .context("failed to start SMTP submission listener")?,
+        )
+    } else {
+        None
+    };
+    if let Some(listener) = &smtp_listener {
+        println!(
+            "imapcacheproxy: SMTP submission listener ready at {}",
+            listener.local_addr
+        );
+        log::info!("SMTP submission listener: {}", listener.local_addr);
+    }
     let _control_task = if mode == RunMode::Full {
         let control_runtime = Arc::new(ControlRuntime::new(
             imapcacheproxy::control::ControlRuntimeConfig {
@@ -3479,6 +3558,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     }
     if let Some(runtime) = outbox_worker {
         runtime.request_shutdown();
+    }
+    if let Some(listener) = &smtp_listener {
+        listener.request_shutdown();
     }
     if let Some(task) = policy_reload {
         task.abort();

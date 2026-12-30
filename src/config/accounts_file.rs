@@ -255,14 +255,12 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
     })
 }
 
-fn parse_security(value: &str) -> Result<SecurityMode> {
+pub(super) fn parse_security(value: &str) -> Result<SecurityMode> {
     match value.to_ascii_lowercase().as_str() {
         "tls" | "implicit" => Ok(SecurityMode::Tls),
         "starttls" | "start_tls" => Ok(SecurityMode::StartTls),
         "plaintext" | "none" => Ok(SecurityMode::Plaintext),
-        other => Err(Error::Config(format!(
-            "unknown account security mode: {other}"
-        ))),
+        other => Err(Error::Config(format!("unknown security mode: {other}"))),
     }
 }
 

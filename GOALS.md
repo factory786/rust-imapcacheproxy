@@ -5802,7 +5802,7 @@ passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
 
 ---
 
-## G159 — SMTP submission multiplexer listener ⬜ Not achieved
+## G159 — SMTP submission multiplexer listener ✅ Achieved
 
 **Decision links:** D105. **Milestone:** 48. **Dependencies:** G93, G152, G158.
 **Requirements/design:** `REQUIREMENTS.md` §9.1; `DESIGN.md` §10.1, §11.1.6.
@@ -5857,18 +5857,61 @@ notification when no account matches.
 - Fallback warnings contain the sender address and no message content or
   credentials.
 
-**Status:** `⬜ Not achieved` (2026-12-30). D105 is decided; implementation is
-ready to start.
+**Status:** `✅ Achieved` (2026-12-30). D105 is decided and implemented.
 
-**Implementation evidence:** None. No listener, global fallback queue, or
-routing code exists yet.
+**Implementation evidence:**
+- `src/smtp/server.rs` implements the inbound SMTP submission listener with
+  `EHLO`/`HELO`, `AUTH PLAIN`/`AUTH LOGIN`, `STARTTLS`, implicit TLS,
+  `MAIL FROM`, `RCPT TO`, `DATA`, `RSET`, `NOOP`, and `QUIT`. It enforces
+  loopback-only binding, one transport mode, message size, recipient count,
+  per-listener submission rate, and durable queueing before `250`.
+- `src/config/settings.rs` adds `SmtpListenerConfig`, `SmtpFallbackConfig`,
+  SMTP identity parsing/normalization, duplicate-identity validation, loopback
+  validation, fallback credential-reference validation, and submission-loop
+  rejection when an account or fallback SMTP profile points at the listener. `src/config/file.rs`
+  parses the global `[smtp_listener]` and `[smtp_fallback]` blocks.
+- `src/main.rs` starts the listener only when `enabled = true`, builds account
+  routes from `[accounts.smtp].from`, passes the local IMAP authenticator,
+  starts the global fallback worker, and recovers interrupted global Outbox
+  submissions on startup.
+- `src/service.rs` exposes the M1-service typed operations
+  `append_outbox_message`, `enqueue_global_outbox`, and the global Outbox state
+  transitions. The listener never accesses the database or message store.
+- `src/database/global_outbox.rs`, `src/database/entities/global_outbox.rs`,
+  and `src/database/migrations/m20261230_000012_create_global_outbox.rs` add
+  the durable global Outbox and its due/claim/submitted/retry/failed states.
+- `src/smtp/worker.rs` adds `GlobalOutboxRoute` and
+  `submit_due_global_outbox`, and starts account plus global submission from the
+  same worker lifecycle.
+- `src/smtp/mod.rs` exports the listener, route, fallback, and worker APIs.
 
-**Tests:** Planned only. No tests exist for this goal.
+**Tests:**
+- `tests/smtp_listener.rs`: authentication is required before `MAIL FROM`;
+  account identity routing reaches the account Outbox; `MAIL FROM`/`From`
+  mismatch is rejected; unmatched senders use the global Outbox and emit a
+  warning; no-fallback unmatched senders get a permanent error; recipient and
+  message-size limits are enforced; the submission rate limit is enforced;
+  implicit TLS and STARTTLS both work.
+- `src/smtp/worker.rs` tests: `submits_due_global_outbox_message` verifies
+  global fallback submission through a fake SMTP server, and
+  `startup_requeues_interrupted_global_submissions` verifies restart recovery.
+- `src/config/file.rs` and `src/config/settings.rs` tests: global SMTP listener
+  and fallback parsing, non-loopback rejection, TLS certificate requirement,
+  duplicate identities, address normalization, and fallback credential
+  validation.
 
-**Validation:** Not applicable; no implementation.
+**Validation:** `cargo fmt --check`; `cargo check`;
+`cargo clippy --all-targets --all-features -- -D warnings`; `cargo test`
+(496 passed, 0 failed, 1 ignored: the explicit real-client test).
+The validation commands were run with `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` because
+this environment has no X11 pkg-config development files.
 
-**Limitations:** Not implemented. The design is decided but no listener, global
-Outbox, or routing code exists yet.
+**Limitations:** The listener is an optional local submission endpoint, not an
+Internet-facing MTA. It has no recipient allowlist for authenticated local
+users, no SPF/DKIM/DMARC handling, no delivery-status notifications, and no
+runtime reload of account SMTP routes; restart the process after changing
+account identities or listener settings. Submitted messages remain in the
+account Outbox or global Outbox with their final status.
 
 ---
 

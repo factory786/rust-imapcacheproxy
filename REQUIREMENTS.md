@@ -1023,7 +1023,7 @@ into a Sent mailbox is not required.
 
 ### 9.1 SMTP submission multiplexer listener
 
-**Status:** Requirement recorded (D105). Not implemented; tracked by G159.
+**Status:** Implemented (G159, 2026-12-30; D105).
 
 The project shall provide an optional SMTP submission listener that accepts
 messages from submission clients and routes each message to a configured

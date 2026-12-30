@@ -1,5 +1,6 @@
 pub mod account;
 pub mod app_metadata;
+pub mod global_outbox;
 pub mod mailbox;
 pub mod message;
 pub mod outbox;

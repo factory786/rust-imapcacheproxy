@@ -2401,8 +2401,9 @@ session-token, CSRF-header, and content-security-policy protections.
 
 ## 11.1.6 SMTP submission multiplexer listener
 
-This component is not implemented. D105 is decided; implementation is tracked
-by G159.
+This component is implemented by G159 in `src/smtp/server.rs`, with the global
+queue in `src/database/global_outbox.rs` and the M1-service operations in
+`src/service.rs`. D105 is decided.
 
 The listener is a separate inbound SMTP submission endpoint. It
 accepts SMTP envelopes, parses the message headers, selects an outbound route,
@@ -2454,7 +2455,7 @@ The listener introduces an inbound SMTP trust boundary. It must not be an open
 relay. D105 is decided: explicit activation, local-credential authentication,
 loopback binding, one selected transport mode, a dedicated global Outbox,
 exact normalized `From` matching, and global fallback envelope rewriting are
-recorded. Implementation is tracked by G159. The requirement is in
+recorded and implemented by G159. The requirement is in
 `REQUIREMENTS.md` §9.1.
 
 **Decision references:** D020, D034, D063, D105.

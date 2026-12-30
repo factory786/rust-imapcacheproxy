@@ -1647,7 +1647,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 45 | Policy CLI discoverability and readable policy tables | G156 | ✅ Complete | D102 |
 | 46 | Scoped policy display and global config CLI | G157 | ✅ Complete | D103 |
 | 47 | Move secret TTL management to the global config CLI | G158 | ✅ Complete | D104 |
-| 48 | SMTP submission multiplexer listener | G159 | ⬜ Not achieved | D105 |
+| 48 | SMTP submission multiplexer listener | G159 | ✅ Complete | D105 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1732,9 +1732,8 @@ without implementing content-based rules.
 
 Milestones 10–39, 41, 42, 43, 45, 46, and 47 are complete. Milestone 40
 remains open for its GUI and end-to-end validation goals. Milestone 44 is
-deferred and superseded by milestone 47. Milestone 48 is not achieved and is
-blocked on the security and activation decisions in D105. The operator
-confirmed that Sent Items displays
+deferred and superseded by milestone 47. Milestone 48 is complete; G159 is
+implemented and validated. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
