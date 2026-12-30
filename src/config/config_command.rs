@@ -19,6 +19,7 @@ pub enum ConfigOption {
     CachedOnlyServing,
     LogLevel,
     ControlSocket,
+    SecretMemoryTtlSeconds,
 }
 
 impl ConfigOption {
@@ -35,11 +36,15 @@ impl ConfigOption {
             "cached_only_serving" => Ok(Self::CachedOnlyServing),
             "log_level" => Ok(Self::LogLevel),
             "control_socket" => Ok(Self::ControlSocket),
+            "secret_memory_ttl_seconds" | "secret_ttl" | "secret_ttl_seconds" | "ttl" | "sttl" => {
+                Ok(Self::SecretMemoryTtlSeconds)
+            }
             _ => Err(Error::Config(format!(
                 "unknown configuration option {input}; expected local-addr, \
                  allow-external-listener, max-fetch-bytes, max-concurrent-fetches, \
                  polling-interval-seconds, full-reconciliation-interval-seconds, \
-                 reload-interval-seconds, cached-only-serving, log-level, or control-socket"
+                 reload-interval-seconds, cached-only-serving, log-level, control-socket, or \
+                 secret-ttl"
             ))),
         }
     }
@@ -56,6 +61,7 @@ impl ConfigOption {
             Self::CachedOnlyServing => "cached-only-serving",
             Self::LogLevel => "log-level",
             Self::ControlSocket => "control-socket",
+            Self::SecretMemoryTtlSeconds => "secret-ttl",
         }
     }
 
@@ -71,6 +77,7 @@ impl ConfigOption {
             Self::CachedOnlyServing => "cached_only_serving",
             Self::LogLevel => "log_level",
             Self::ControlSocket => "control_socket",
+            Self::SecretMemoryTtlSeconds => "secret_memory_ttl_seconds",
         }
     }
 
@@ -93,7 +100,8 @@ impl ConfigOption {
             Self::MaxFetchBytes
             | Self::PollingIntervalSeconds
             | Self::FullReconciliationIntervalSeconds
-            | Self::ReloadIntervalSeconds => input
+            | Self::ReloadIntervalSeconds
+            | Self::SecretMemoryTtlSeconds => input
                 .parse::<u64>()
                 .map(ConfigValue::U64)
                 .map_err(|_| self.invalid_value(input, "a non-negative integer")),
@@ -174,5 +182,15 @@ mod tests {
         );
         assert!(ConfigOption::MaxFetchBytes.parse_value("0").is_ok());
         assert!(ConfigOption::MaxFetchBytes.parse_value("many").is_err());
+        assert_eq!(
+            ConfigOption::parse("secret-ttl").unwrap(),
+            ConfigOption::SecretMemoryTtlSeconds
+        );
+        assert_eq!(
+            ConfigOption::SecretMemoryTtlSeconds
+                .parse_value("3600")
+                .unwrap(),
+            ConfigValue::U64(3600)
+        );
     }
 }

@@ -5631,51 +5631,31 @@ that bound still returns `NO [UNAVAILABLE]`.
 
 ---
 
-## G155 — Manage secret memory TTL through the policy CLI ✅ Achieved
+## G155 — Manage secret memory TTL through the policy CLI ⏸️ Deferred
 
-**Decision links:** D101. **Milestone:** 44. **Dependencies:** G152, G153.
+**Decision links:** D101, D104. **Milestone:** 44 (deferred). **Dependencies:** G152, G153.
 **Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
 
-**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with the
-same global policy command used for other configuration defaults, using a short
-option name.
+**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with a
+global CLI command using a short option name.
 
-**Acceptance criteria:**
-- `policy set -g secret-ttl SECONDS` writes the top-level
-  `secret_memory_ttl_seconds` key in the selected configuration file.
-- `policy unset -g secret-ttl` removes the key.
-- `secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
-  `secret_memory_ttl_seconds` are accepted.
-- Account and mailbox scope reject the option.
-- A running server reloads the value and applies it to new credential
-  retention decisions.
-- The credential reaper runs after a reload from zero to a positive value.
+**Status:** `⏸️ Deferred` (2026-12-30). The operator rejected the policy-CLI
+placement because the value is a global configuration setting, not an account
+or mailbox policy field. The feature remains and is delivered through the
+configuration CLI by G158/D104. Milestone 44 is deferred; milestone 47 replaces
+its CLI placement.
 
-**Status:** `✅ Achieved` (2026-12-30).
-
-**Implementation evidence:**
-- `src/config/policy_command.rs` adds `PolicyOption::SecretMemoryTtlSeconds`
-  with aliases, global-only scope, and the top-level configuration key.
+**Historical implementation evidence (superseded by G158):**
+- G155 originally added `PolicyOption::SecretMemoryTtlSeconds` to
+  `src/config/policy_command.rs` and exposed it through `policy set` and
+  `policy show`.
 - `src/control.rs` stores the runtime TTL in an atomic and updates it during
   control-plane reload from the configuration source.
-- `src/main.rs` always starts the credential reaper, exposes the setting in
-  `config show`, and includes it in `policy show`.
-- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the CLI.
-
-**Tests:**
-- `config::policy_command::tests::parses_secret_ttl_aliases_at_global_scope_only`
-- `control::tests::reload_reads_global_policy_from_the_config_source`
-- `auth::tests::clear_expiring_keeps_non_expiring_credentials`
-- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
-
-**Validation (2026-12-30):** `cargo fmt --all --check`,
-`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
-passed. The full suite reported 468 passed, 0 failed, and 1 ignored.
+- G158 removes the policy option and moves the command surface to
+  `config set`, `config unset`, and `config show`.
 
 **Limitations:** The setting is global-only. It does not change the existing
-threat model: a full process-memory compromise still recovers the sealing key.
-
----
+credential storage model or per-account authentication behavior.
 
 ## G156 — Policy CLI discoverability and readable policy tables ✅ Achieved
 
@@ -5768,10 +5748,57 @@ and manage non-secret global startup settings through `config set` and
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
 passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
 
-**Limitations:** `config set` manages non-secret startup settings only. It does
-not edit credentials, tokens, database paths, storage paths, TLS paths, or
-internal listener settings. Startup settings apply after restart; policy
-changes continue to reload through the control socket.
+**Limitations:** `config set` manages global settings only. It does not edit
+credentials, tokens, database paths, storage paths, TLS paths, or internal
+listener settings. Most startup settings apply after restart; policy changes
+continue to reload through the control socket. `secret-ttl` was added to this
+surface by G158.
+
+---
+
+## G158 — Move secret TTL management to the global config CLI ✅ Achieved
+
+**Decision links:** D104. **Milestone:** 47. **Dependencies:** G152, G155, G157.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §11.2; `DESIGN.md` §3.9,
+§10.4.2.
+
+**Goal:** Manage `secret_memory_ttl_seconds` through `config set`, `config
+unset`, and `config show`, and remove it from the policy command surface.
+
+**Acceptance criteria:**
+- `config set secret-ttl SECONDS` writes the top-level
+  `secret_memory_ttl_seconds` key in the selected configuration file.
+- `config unset secret-ttl` removes the key.
+- `config show` lists `secret-ttl` as an editable configuration setting, and
+  `config show secret-ttl` prints its effective value.
+- `config set -h` lists `secret-ttl`.
+- `policy set`, `policy unset`, and `policy show` no longer accept or display
+  `secret-ttl`.
+- A running server reloads the value immediately, including clearing retained
+  finite-lifetime entries when set to zero.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/config_command.rs` adds
+  `ConfigOption::SecretMemoryTtlSeconds`, aliases, and parsing.
+- `src/main.rs` includes it in `config show`, renders it with friendly units,
+  and reloads the control plane after `config set`/`config unset`.
+- `src/config/policy_command.rs` removes the policy option and its aliases.
+- `src/cli.rs` moves the help entry and example to `config set -h`.
+
+**Tests:**
+- `config::config_command::tests::parses_hyphenated_names_and_values`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+- `tests/control_plane.rs::policy_set_help_lists_hyphenated_options_and_scopes`
+- `tests/control_plane.rs::config_set_help_lists_hyphenated_options`
+- `tests/control_plane.rs::config_show_prints_tables_and_single_values`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
+
+**Limitations:** The setting remains global-only and is not a policy field.
 
 ---
 

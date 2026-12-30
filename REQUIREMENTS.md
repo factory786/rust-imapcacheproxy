@@ -552,9 +552,9 @@ list every option with its scope and description. `policy show` must present
 the effective policy as readable tables unless `--json` is requested, and it
 must accept `ACCOUNT`, `ACCOUNT MAILBOX`, or `ACCOUNT MAILBOX OPTION` to narrow
 the output. Global edits must preserve unrelated configuration keys and
-comments and must be validated before the file is replaced. The global-only
-`secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
-account and mailbox scope must reject it.
+comments and must be validated before the file is replaced. `secret-ttl` is a
+global configuration setting, not a policy field, and `policy set` must reject
+it; manage it through `config set` as described in §11.2.
 
 The CLI must also inspect and edit non-secret global startup settings:
 
@@ -565,12 +565,13 @@ The CLI must also inspect and edit non-secret global startup settings:
   configuration file atomically. They must cover `local-addr`,
   `allow-external-listener`, `max-fetch-bytes`, `max-concurrent-fetches`,
   `polling-interval-seconds`, `full-reconciliation-interval-seconds`,
-  `reload-interval-seconds`, `cached-only-serving`, `log-level`, and
-  `control-socket`.
-- `config set -h` must list every editable startup option with its value type
-  and description.
-- Startup settings apply after a server restart. `config set` must not manage
-  credentials, tokens, message content, database paths, or storage paths.
+  `reload-interval-seconds`, `cached-only-serving`, `log-level`,
+  `control-socket`, and `secret-ttl`.
+- `config set -h` must list every editable option with its value type and
+  description.
+- Most startup settings apply after a server restart. `secret-ttl` reloads the
+  running server immediately. `config set` must not manage credentials, tokens,
+  message content, database paths, or storage paths.
 
 #### 4.1.3 Future content-based policy
 
@@ -1236,18 +1237,19 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, G152, G155, D085, D089, D090, D098, D101):**
+**Password behavior target (G143, G152, G155, G158, D085, D089, D090, D098, D101, D104):**
 Obtain upstream passwords from Secret Service or the existing prompt and use
 them for a real login. The default `secret_memory_ttl_seconds = 0` keeps no
 reusable in-memory password. A positive value may retain the submitted password
 in the process credential map for that many seconds from submission, sealed
 with a random process-local key, so a new connection does not have to unlock
 Secret Service again. The setting is global-only and can be managed through
-`policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl`; aliases
+`config set secret-ttl SECONDS` and `config unset secret-ttl`; aliases
 `secret_ttl`, `sttl`, and `ttl` are accepted. The running server reloads the
-value from the same configuration source as the other global policy defaults;
-reloading to zero removes currently retained finite-lifetime entries. Expired
-entries must not be returned. After a successful login
+value immediately; reloading to zero removes currently retained finite-lifetime
+entries. `secret-ttl` is a configuration setting, not a policy field, and
+`policy set` must reject it. Expired entries must not be returned. After a
+successful login
 the operator must be asked whether to save the password in Secret Service; the
 answer decides the keyring write. A rejected password is never saved, and an
 account whose password is already saved is not asked again.
