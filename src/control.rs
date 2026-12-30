@@ -1,6 +1,7 @@
 //! Local Unix-domain control plane for runtime account management.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -14,7 +15,8 @@ use crate::auth::{
 use crate::auth_attention::AuthAttention;
 use crate::config::PolicyRegistry;
 use crate::config::{
-    AccountConfig, AccountLifecycle, Config, SecurityMode, SyncPolicyConfig, UpstreamConfig,
+    AccountConfig, AccountLifecycle, Config, GlobalSyncPolicyConfig, SecurityMode,
+    SyncPolicyConfig, UpstreamConfig,
 };
 use crate::database::Database;
 use crate::error::{Error, Result};
@@ -294,6 +296,8 @@ pub struct ControlRuntime {
     policies: Arc<RwLock<PolicyRegistry>>,
     local_user: String,
     global_retention: Option<Duration>,
+    reload_source: Option<std::path::PathBuf>,
+    reload_source_is_config: bool,
     cached_only_serving_allowed: bool,
     credentials: Arc<dyn CredentialProvider>,
     credential_store: Arc<CredentialStore>,
@@ -301,6 +305,7 @@ pub struct ControlRuntime {
     tls: Arc<TlsConnectorFactory>,
     password_vault: Arc<dyn PasswordVault>,
     attention: Option<Arc<AuthAttention>>,
+    secret_memory_ttl: AtomicU64,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -312,6 +317,9 @@ pub struct ControlRuntimeConfig {
     pub policies: Arc<RwLock<PolicyRegistry>>,
     pub local_user: String,
     pub global_retention: Option<Duration>,
+    /// Configuration source used to refresh global policy defaults on reload.
+    pub reload_source: Option<std::path::PathBuf>,
+    pub reload_source_is_config: bool,
     pub cached_only_serving_allowed: bool,
     pub credentials: Arc<dyn CredentialProvider>,
     pub credential_store: Arc<CredentialStore>,
@@ -319,6 +327,7 @@ pub struct ControlRuntimeConfig {
     pub tls: Arc<TlsConnectorFactory>,
     pub password_vault: Arc<dyn PasswordVault>,
     pub attention: Option<Arc<AuthAttention>>,
+    pub secret_memory_ttl: Duration,
 }
 
 impl ControlRuntime {
@@ -331,6 +340,8 @@ impl ControlRuntime {
             policies: config.policies,
             local_user: config.local_user,
             global_retention: config.global_retention,
+            reload_source: config.reload_source,
+            reload_source_is_config: config.reload_source_is_config,
             cached_only_serving_allowed: config.cached_only_serving_allowed,
             credentials: config.credentials,
             credential_store: config.credential_store,
@@ -338,7 +349,12 @@ impl ControlRuntime {
             tls: config.tls,
             password_vault: config.password_vault,
             attention: config.attention,
+            secret_memory_ttl: AtomicU64::new(config.secret_memory_ttl.as_secs()),
         }
+    }
+
+    pub fn secret_memory_ttl(&self) -> Duration {
+        Duration::from_secs(self.secret_memory_ttl.load(Ordering::SeqCst))
     }
 
     pub async fn handle(&self, request: ControlRequest) -> ControlResponse {
@@ -629,7 +645,7 @@ impl ControlRuntime {
             && matches!(method, AuthMethod::Password | AuthMethod::Auto)
         {
             return self
-                .adopt_one_use_password(&name, &account, method, secret, save_password)
+                .adopt_verified_password(&name, &account, method, secret, save_password)
                 .await;
         }
 
@@ -642,7 +658,7 @@ impl ControlRuntime {
                 certificate: certificate.map(secrecy::SecretString::from),
                 oauth,
             },
-        );
+        )?;
         if let Ok(account_id) = self.account_id(&name).await {
             self.sessions.invalidate(account_id);
         }
@@ -662,7 +678,7 @@ impl ControlRuntime {
 
     /// Verify a submitted password with one real login and keep only the
     /// authenticated session. The password is not put in the credential store.
-    async fn adopt_one_use_password(
+    async fn adopt_verified_password(
         &self,
         name: &str,
         account: &AccountConfig,
@@ -709,7 +725,11 @@ impl ControlRuntime {
             .await?;
         let mut warnings = Vec::new();
         let saved_password = if save_password {
-            match self.password_vault.store(reference.as_str(), secret).await {
+            match self
+                .password_vault
+                .store(reference.as_str(), secret.clone())
+                .await
+            {
                 Ok(()) => Some(true),
                 Err(error) => {
                     warnings.push(format!(
@@ -721,7 +741,18 @@ impl ControlRuntime {
         } else {
             None
         };
-        self.credential_store.remove(reference.as_str());
+        let secret_memory_ttl = self.secret_memory_ttl();
+        if secret_memory_ttl.is_zero() {
+            self.credential_store.remove(reference.as_str());
+        } else if let Err(error) = self.credential_store.set_with_ttl(
+            reference.as_str(),
+            StoredCredential::password(method, secret),
+            Some(secret_memory_ttl),
+        ) {
+            warnings.push(format!(
+                "authentication succeeded, but the password could not be retained in memory: {error}"
+            ));
+        }
         self.database
             .set_account_auth(name, method, AuthState::Authenticated)
             .await?;
@@ -744,8 +775,9 @@ impl ControlRuntime {
     /// Save a password that a verified login already accepted.
     ///
     /// The operator answers the save offer after the login returns, so the
-    /// client that still holds the credential sends it here. The server keeps
-    /// no copy beyond the keyring write.
+    /// client that still holds the credential sends it here. With retention
+    /// disabled the server keeps no copy beyond the keyring write; with a
+    /// positive TTL the verified password remains sealed until it expires.
     async fn save_verified_password(&self, name: &str, secret: String) -> Result<ControlStatus> {
         let account = self.database.account_config_by_name(name).await?;
         let method = self.database.account_auth_method(name).await?;
@@ -856,13 +888,46 @@ impl ControlRuntime {
             }
         }
 
-        let updated =
-            PolicyRegistry::from_account_configs(&configs, &account_ids, self.global_retention)?;
+        let (global_sync_policy, global_retention, secret_memory_ttl) = self.global_defaults()?;
+        if let Some(ttl) = secret_memory_ttl {
+            self.secret_memory_ttl
+                .store(ttl.as_secs(), Ordering::SeqCst);
+            if ttl.is_zero() {
+                self.credential_store.clear_expiring();
+            }
+        }
+        let updated = PolicyRegistry::from_account_configs_with_policy(
+            &configs,
+            &account_ids,
+            global_sync_policy,
+            global_retention,
+        )?;
         *self
             .policies
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = updated;
         self.status().await
+    }
+
+    fn global_defaults(
+        &self,
+    ) -> Result<(GlobalSyncPolicyConfig, Option<Duration>, Option<Duration>)> {
+        if self.reload_source_is_config {
+            if let Some(source) = &self.reload_source {
+                let config = crate::config::load_config_file(source)?;
+                return Ok((
+                    config.sync_policy,
+                    config.retention.content_retention,
+                    Some(config.secret_memory_ttl),
+                ));
+            }
+        }
+        let sync_policy = self
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_sync_policy();
+        Ok((sync_policy, self.global_retention, None))
     }
 }
 
@@ -1087,6 +1152,14 @@ mod tests {
     }
 
     async fn runtime(dir: &TestDir) -> Arc<ControlRuntime> {
+        runtime_with_reload_source(dir, None).await
+    }
+
+    async fn runtime_with_reload_source(
+        dir: &TestDir,
+        reload_source: Option<PathBuf>,
+    ) -> Arc<ControlRuntime> {
+        let reload_source_is_config = reload_source.is_some();
         let database =
             Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
                 .await
@@ -1109,6 +1182,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source,
+            reload_source_is_config,
             cached_only_serving_allowed: false,
             credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
                 &credential_store,
@@ -1118,6 +1193,7 @@ mod tests {
             tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
             password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }))
     }
 
@@ -1143,6 +1219,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
                 &credential_store,
@@ -1152,6 +1230,7 @@ mod tests {
             tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
             password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }))
     }
 
@@ -1171,6 +1250,80 @@ mod tests {
             cached_only_serving: false,
             auth_prompt: "ask".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn reload_reads_global_policy_from_the_config_source() {
+        let dir = TestDir::new();
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 120\n\
+                 [sync_policy]\nheaders_recent_days = 7\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let runtime = runtime_with_reload_source(&dir, Some(config_path.clone())).await;
+
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        let policy = runtime
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_policy();
+        assert_eq!(policy.header_window_days(), Some(7));
+        assert_eq!(runtime.secret_memory_ttl(), Duration::from_secs(120));
+
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 300\n\
+                 [sync_policy]\nheaders_recent_days = 11\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        let policy = runtime
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_policy();
+        assert_eq!(policy.header_window_days(), Some(11));
+        assert_eq!(runtime.secret_memory_ttl(), Duration::from_secs(300));
+
+        runtime
+            .credential_store
+            .set_with_ttl(
+                "retained",
+                StoredCredential::password(AuthMethod::Password, "kept".into()),
+                Some(Duration::from_secs(60)),
+            )
+            .unwrap();
+        assert!(runtime.credential_store.get("retained").is_some());
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 0\n\
+                 [sync_policy]\nheaders_recent_days = 11\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        assert_eq!(runtime.secret_memory_ttl(), Duration::ZERO);
+        assert!(runtime.credential_store.get("retained").is_none());
     }
 
     #[tokio::test]
@@ -1506,6 +1659,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials,
             credential_store: Arc::clone(&credential_store),
@@ -1513,6 +1668,7 @@ mod tests {
             tls: Arc::new(tls),
             password_vault: Arc::new(NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }));
         let mut account = spec("work");
         account.host = "localhost".to_string();
@@ -1619,6 +1775,17 @@ mod tests {
         Arc<ControlRuntime>,
         crate::upstream::test_server::TestServer,
     ) {
+        runtime_with_vault_and_ttl(dir, vault, Duration::ZERO).await
+    }
+
+    async fn runtime_with_vault_and_ttl(
+        dir: &TestDir,
+        vault: Arc<dyn crate::keyring::PasswordVault>,
+        secret_memory_ttl: Duration,
+    ) -> (
+        Arc<ControlRuntime>,
+        crate::upstream::test_server::TestServer,
+    ) {
         use crate::upstream::test_server::{spawn_tls, TestServerOptions};
         use crate::upstream::PromptCredentialProvider;
 
@@ -1654,6 +1821,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials,
             credential_store,
@@ -1661,6 +1830,7 @@ mod tests {
             tls: Arc::new(tls),
             password_vault: vault,
             attention: None,
+            secret_memory_ttl,
         }));
         (runtime, server)
     }
@@ -1724,6 +1894,32 @@ mod tests {
         let status = verify_password(&runtime, false).await;
         assert!(!status.save_password_offer);
         assert!(status.accounts[0].password_stored);
+    }
+
+    #[tokio::test]
+    async fn verified_password_is_retained_only_for_the_configured_ttl() {
+        let dir = TestDir::new();
+        let vault = MemoryVault::new();
+        let (runtime, server) =
+            runtime_with_vault_and_ttl(&dir, vault.clone(), Duration::from_secs(60)).await;
+        add_local_account(&runtime, &server).await;
+
+        let status = verify_password(&runtime, false).await;
+        assert_eq!(status.saved_password, None);
+        use secrecy::ExposeSecret;
+        assert_eq!(
+            runtime
+                .credential_store
+                .get("work-credentials")
+                .unwrap()
+                .secret
+                .expose_secret(),
+            "secret"
+        );
+        assert!(vault.stored().is_none());
+
+        runtime.credential_store.purge_expired();
+        assert!(runtime.credential_store.get("work-credentials").is_some());
     }
 
     #[tokio::test]

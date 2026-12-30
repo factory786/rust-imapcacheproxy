@@ -12,8 +12,11 @@ use imapcacheproxy::cli::{
     SyncCommand,
 };
 use imapcacheproxy::config::{
-    load_accounts_file, validate_policy_file, AccountConfig, AccountLifecycle, Config,
-    MailboxPolicyConfig, PolicyRegistry, SecurityMode, UpstreamConfig,
+    apply_to_account, apply_to_mailbox, load_accounts_file, load_config_file, set_global_config,
+    set_global_policy, unset_from_account, unset_from_mailbox, unset_global_config,
+    unset_global_policy, validate_policy_file, AccountConfig, AccountLifecycle, Config,
+    ConfigOption, MailboxPolicyConfig, PolicyRegistry, PolicyShowTarget, PolicyTarget,
+    SecurityMode, UpstreamConfig,
 };
 use imapcacheproxy::control::{self, AccountSpec, ControlRequest, ControlResponse, ControlRuntime};
 use imapcacheproxy::database::{Database, DatabaseConfig};
@@ -343,6 +346,7 @@ fn spawn_policy_reload(
     interval: Duration,
     database: Arc<Database>,
     service: Arc<MailboxService>,
+    global_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
     global_retention: Option<Duration>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let source = source?;
@@ -357,7 +361,16 @@ fn spawn_policy_reload(
                 continue;
             }
             last_modified = modified;
-            match reload_policies(&source, is_config, &database, &service, global_retention).await {
+            match reload_policies(
+                &source,
+                is_config,
+                &database,
+                &service,
+                global_sync_policy,
+                global_retention,
+            )
+            .await
+            {
                 Ok(()) => log::info!("reloaded mailbox policy from {}", source.display()),
                 Err(error) => log::warn!(
                     "policy reload from {} failed; keeping previous policy: {error}",
@@ -379,16 +392,27 @@ async fn reload_policies(
     is_config: bool,
     database: &Database,
     service: &MailboxService,
-    global_retention: Option<Duration>,
+    fallback_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
+    fallback_retention: Option<Duration>,
 ) -> Result<()> {
-    let _ = (source, is_config);
+    let (global_sync_policy, global_retention) = if is_config {
+        let config = load_config_file(source)?;
+        (config.sync_policy, config.retention.content_retention)
+    } else {
+        (fallback_sync_policy, fallback_retention)
+    };
     let accounts = database.account_configs().await?;
     let stored = database.list_accounts().await?;
     let account_ids: Vec<(String, AccountId)> = stored
         .iter()
         .map(|account| (account.name.clone(), account.id))
         .collect();
-    let registry = PolicyRegistry::from_account_configs(&accounts, &account_ids, global_retention)?;
+    let registry = PolicyRegistry::from_account_configs_with_policy(
+        &accounts,
+        &account_ids,
+        global_sync_policy,
+        global_retention,
+    )?;
     service.replace_policies(registry);
     Ok(())
 }
@@ -402,10 +426,13 @@ async fn log_policies(
         let id = AccountId::new(account.id as u64);
         let policy = policies.account_policy(id);
         log::info!(
-            "account {} policy: download window {:?}, on demand {}, content retention {:?}",
+            "account {} policy: header window {:?}, download window {:?}, on demand {}, interactive priority {}, interactive wait {}s, content retention {:?}",
             account.local_name,
+            policy.header_window_days(),
             policy.download_window_days(),
             policy.download_on_demand,
+            policy.interactive_priority,
+            policy.interactive_max_wait_seconds(),
             policy.content_retention_days()
         );
         let known = database
@@ -425,11 +452,14 @@ async fn log_policies(
                 );
             }
             log::info!(
-                "mailbox {} in account {} policy: download window {:?}, on demand {}, content retention {:?}",
+                "mailbox {} in account {} policy: header window {:?}, download window {:?}, on demand {}, interactive priority {}, interactive wait {}s, content retention {:?}",
                 name,
                 account.local_name,
+                mailbox_policy.header_window_days(),
                 mailbox_policy.download_window_days(),
                 mailbox_policy.download_on_demand,
+                mailbox_policy.interactive_priority,
+                mailbox_policy.interactive_max_wait_seconds(),
                 mailbox_policy.content_retention_days()
             );
         }
@@ -437,10 +467,153 @@ async fn log_policies(
     Ok(())
 }
 
+const POLICY_DISPLAY_FIELDS: &[(&str, &str)] = &[
+    ("headers_recent_days", "headers-recent-days"),
+    ("download_recent_days", "download-recent-days"),
+    ("download_on_demand", "download-on-demand"),
+    ("interactive_priority", "interactive-priority"),
+    (
+        "interactive_max_wait_seconds",
+        "interactive-max-wait-seconds",
+    ),
+    ("interactive_max_bytes", "interactive-max-bytes"),
+    (
+        "interactive_reserve_connections",
+        "interactive-reserve-connections",
+    ),
+    ("content_retention_days", "content-retention-days"),
+    ("storage_limit_bytes", "storage-limit-bytes"),
+    ("local_move_policy", "local-move-policy"),
+    ("secret_memory_ttl_seconds", "secret-ttl"),
+];
+
+fn policy_table_lines(policy: &serde_json::Value, indent: &str) -> Vec<String> {
+    let rows = POLICY_DISPLAY_FIELDS
+        .iter()
+        .filter_map(|(key, label)| {
+            policy
+                .get(*key)
+                .map(|value| vec![(*label).to_string(), format_policy_value(key, value)])
+        })
+        .collect::<Vec<_>>();
+    render_table(&["Option", "Value"], &rows, indent)
+}
+
+fn format_policy_value(key: &str, value: &serde_json::Value) -> String {
+    if value.is_null() {
+        return match key {
+            "headers_recent_days" | "download_recent_days" => "all messages".to_string(),
+            "content_retention_days" => "disabled".to_string(),
+            "interactive_max_bytes" | "storage_limit_bytes" => "unlimited".to_string(),
+            _ => "not set".to_string(),
+        };
+    }
+    match key {
+        "headers_recent_days" | "download_recent_days" => match value.as_u64() {
+            Some(0) => "all messages".to_string(),
+            Some(1) => "1 day".to_string(),
+            Some(days) => format!("{days} days"),
+            None => value.to_string(),
+        },
+        "content_retention_days" => match value.as_u64() {
+            Some(0) => "disabled".to_string(),
+            Some(1) => "1 day".to_string(),
+            Some(days) => format!("{days} days"),
+            None => value.to_string(),
+        },
+        "interactive_max_wait_seconds" => value
+            .as_u64()
+            .map(format_seconds)
+            .unwrap_or_else(|| value.to_string()),
+        "interactive_max_bytes" | "storage_limit_bytes" => match value.as_u64() {
+            Some(0) | None => "unlimited".to_string(),
+            Some(bytes) => format_bytes(bytes),
+        },
+        "secret_memory_ttl_seconds" => match value.as_u64() {
+            Some(0) | None => "disabled".to_string(),
+            Some(seconds) => format_seconds(seconds),
+        },
+        "download_on_demand" | "interactive_priority" => value
+            .as_bool()
+            .map(|enabled| if enabled { "yes" } else { "no" })
+            .unwrap_or("not set")
+            .to_string(),
+        "local_move_policy" => value.as_str().unwrap_or("not set").to_string(),
+        _ => value.to_string(),
+    }
+}
+
+fn format_seconds(seconds: u64) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{} h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: &[(u64, &str)] = &[(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    for (unit, suffix) in UNITS {
+        if bytes >= *unit && bytes.is_multiple_of(*unit) {
+            return format!("{} {suffix}", bytes / *unit);
+        }
+    }
+    format!("{bytes} bytes")
+}
+
+fn render_table(headers: &[&str], rows: &[Vec<String>], indent: &str) -> Vec<String> {
+    let mut widths = headers
+        .iter()
+        .map(|header| header.len())
+        .collect::<Vec<_>>();
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            if let Some(width) = widths.get_mut(index) {
+                *width = (*width).max(cell.len());
+            }
+        }
+    }
+    let border = format!(
+        "{indent}+{}+",
+        widths
+            .iter()
+            .map(|width| "-".repeat(width + 2))
+            .collect::<Vec<_>>()
+            .join("+")
+    );
+    let mut lines = vec![border.clone(), format_table_row(headers, &widths, indent)];
+    lines.push(border.clone());
+    for row in rows {
+        lines.push(format_table_row(
+            &row.iter().map(String::as_str).collect::<Vec<_>>(),
+            &widths,
+            indent,
+        ));
+    }
+    lines.push(border);
+    lines
+}
+
+fn format_table_row(cells: &[&str], widths: &[usize], indent: &str) -> String {
+    let mut row = format!("{indent}|");
+    for (index, width) in widths.iter().enumerate() {
+        let cell = cells.get(index).copied().unwrap_or_default();
+        row.push_str(&format!(" {cell:<width$} |"));
+    }
+    row
+}
+
 fn policy_json(policy: imapcacheproxy::config::EffectiveMailboxPolicy) -> serde_json::Value {
     serde_json::json!({
+        "headers_recent_days": policy.header_window_days(),
         "download_recent_days": policy.download_window_days(),
         "download_on_demand": policy.download_on_demand,
+        "interactive_priority": policy.interactive_priority,
+        "interactive_max_wait_seconds": policy.interactive_max_wait_seconds(),
+        "interactive_max_bytes": policy.interactive_max_bytes,
+        "interactive_reserve_connections": policy.interactive_reserve_connections,
         "content_retention_days": policy.content_retention_days(),
         "storage_limit_bytes": policy.storage_limit_bytes,
         "local_move_policy": policy.local_move_policy.as_str(),
@@ -490,9 +663,10 @@ async fn print_health(config: Config) -> Result<()> {
         .account_configs()
         .await
         .context("failed to load account policies")?;
-    let policies = PolicyRegistry::from_account_configs(
+    let policies = PolicyRegistry::from_account_configs_with_policy(
         &policy_configs,
         &account_ids,
+        config.sync_policy,
         config.retention.content_retention,
     )
     .context("invalid mailbox policy configuration")?;
@@ -635,12 +809,21 @@ fn config_json(config: &Config) -> serde_json::Value {
             "content_retention_days": config.retention.content_retention.map(|value| value.as_secs() / 86_400),
             "storage_limit_bytes": config.retention.storage_limit_bytes,
         },
+        "local_tls_cert": config.local_tls_cert.as_ref().map(|value| value.display().to_string()),
+        "local_tls_key": config.local_tls_key.as_ref().map(|value| value.display().to_string()),
         "max_fetch_bytes": config.max_fetch_bytes,
         "max_concurrent_fetches": config.max_concurrent_fetches,
+        "secret_memory_ttl_seconds": config.secret_memory_ttl.as_secs(),
         "polling_interval_seconds": config.polling_interval.as_secs(),
         "full_reconciliation_interval_seconds": config.full_reconciliation_interval.as_secs(),
+        "reload_interval_seconds": config.reload_interval.as_secs(),
+        "cached_only_serving": config.cached_only_serving,
+        "log_level": config.log_level,
         "sync_listen": config.sync_listen.map(|value| value.to_string()),
+        "sync_max_literal_bytes": config.sync_max_literal_bytes,
+        "control_socket": config.control_socket.as_ref().map(|value| value.display().to_string()),
         "rpc_socket": config.rpc_socket.as_ref().map(|value| value.display().to_string()),
+        "rpc_max_frame_bytes": config.rpc_max_frame_bytes,
     })
 }
 
@@ -650,10 +833,253 @@ fn check_config(args: &HealthArgs) -> Result<()> {
     Ok(())
 }
 
-fn show_config(args: &HealthArgs) -> Result<()> {
+const CONFIG_OPTIONS: &[ConfigOption] = &[
+    ConfigOption::LocalAddr,
+    ConfigOption::AllowExternalListener,
+    ConfigOption::MaxFetchBytes,
+    ConfigOption::MaxConcurrentFetches,
+    ConfigOption::PollingIntervalSeconds,
+    ConfigOption::FullReconciliationIntervalSeconds,
+    ConfigOption::ReloadIntervalSeconds,
+    ConfigOption::CachedOnlyServing,
+    ConfigOption::LogLevel,
+    ConfigOption::ControlSocket,
+];
+
+fn show_config(args: &imapcacheproxy::cli::ConfigShowArgs) -> Result<()> {
     let config = args.config.load()?;
-    println!("{}", config_json(&config));
+    if let Some(option) = &args.option {
+        let option = ConfigOption::parse(option)?;
+        let value = config_option_value(&config, option);
+        if args.output.json {
+            println!(
+                "{}",
+                serde_json::json!({"option": option.name(), "value": value})
+            );
+        } else {
+            let rows = vec![vec![
+                option.name().to_string(),
+                format_config_option_value(option, &value),
+            ]];
+            for line in render_table(&["Option", "Value"], &rows, "") {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
+    if args.output.json {
+        println!("{}", config_json(&config));
+        return Ok(());
+    }
+    println!("Configuration (editable with config set)");
+    let rows = CONFIG_OPTIONS
+        .iter()
+        .map(|option| {
+            vec![
+                option.name().to_string(),
+                format_config_option_value(*option, &config_option_value(&config, *option)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    for line in render_table(&["Option", "Value"], &rows, "") {
+        println!("{line}");
+    }
+    println!();
+    println!("Other settings");
+    let other = vec![
+        vec![
+            "database-path".to_string(),
+            config.database_path.display().to_string(),
+        ],
+        vec![
+            "storage-path".to_string(),
+            config.storage_path.display().to_string(),
+        ],
+        vec![
+            "local-tls-cert".to_string(),
+            config
+                .local_tls_cert
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "disabled".to_string()),
+        ],
+        vec![
+            "local-tls-key".to_string(),
+            config
+                .local_tls_key
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "disabled".to_string()),
+        ],
+        vec![
+            "sync-listen".to_string(),
+            config
+                .sync_listen
+                .map(|address| address.to_string())
+                .unwrap_or_else(|| "disabled".to_string()),
+        ],
+        vec![
+            "sync-max-literal-bytes".to_string(),
+            format_bytes(config.sync_max_literal_bytes),
+        ],
+        vec![
+            "rpc-socket".to_string(),
+            config
+                .rpc_socket
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "disabled".to_string()),
+        ],
+        vec![
+            "rpc-max-frame-bytes".to_string(),
+            format_bytes(config.rpc_max_frame_bytes),
+        ],
+        vec![
+            "secret-ttl".to_string(),
+            format_ttl(config.secret_memory_ttl.as_secs()),
+        ],
+        vec![
+            "content-retention-days".to_string(),
+            config
+                .retention
+                .content_retention
+                .map(|value| format!("{} days", value.as_secs() / 86_400))
+                .unwrap_or_else(|| "disabled".to_string()),
+        ],
+        vec![
+            "storage-limit-bytes".to_string(),
+            config
+                .retention
+                .storage_limit_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "unlimited".to_string()),
+        ],
+    ];
+    for line in render_table(&["Setting", "Value"], &other, "") {
+        println!("{line}");
+    }
+    if !config.accounts.is_empty() {
+        println!();
+        println!("Accounts");
+        let accounts = config
+            .accounts
+            .iter()
+            .map(|account| {
+                vec![
+                    account.name.clone(),
+                    account.upstream.host.clone(),
+                    account.upstream.port.to_string(),
+                    account.upstream.security.as_str().to_string(),
+                    account.upstream.username.clone(),
+                    account.auth_reference.clone(),
+                    account.connection_limit.to_string(),
+                    account.local_move_policy.as_str().to_string(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        for line in render_table(
+            &[
+                "Account",
+                "Host",
+                "Port",
+                "Security",
+                "Username",
+                "Auth reference",
+                "Connections",
+                "Move policy",
+            ],
+            &accounts,
+            "",
+        ) {
+            println!("{line}");
+        }
+    }
     Ok(())
+}
+
+fn config_set(args: &imapcacheproxy::cli::ConfigSetArgs) -> Result<()> {
+    if !args.yes {
+        anyhow::bail!("config set updates the configuration; pass --yes to confirm");
+    }
+    let option = ConfigOption::parse(&args.option)?;
+    let value = option.parse_value(&args.value)?;
+    let (path, _) = args.file.source()?;
+    set_global_config(&path, option, value.clone())?;
+    println!("{} set to {} in {}", option.name(), value, path.display());
+    println!("restart the server to apply this setting");
+    Ok(())
+}
+
+fn config_unset(args: &imapcacheproxy::cli::ConfigUnsetArgs) -> Result<()> {
+    if !args.yes {
+        anyhow::bail!("config unset updates the configuration; pass --yes to confirm");
+    }
+    let option = ConfigOption::parse(&args.option)?;
+    let (path, _) = args.file.source()?;
+    unset_global_config(&path, option)?;
+    println!("{} unset in {}", option.name(), path.display());
+    println!("the default applies on the next server start");
+    Ok(())
+}
+
+fn config_option_value(config: &Config, option: ConfigOption) -> serde_json::Value {
+    match option {
+        ConfigOption::LocalAddr => serde_json::json!(config.local_addr.to_string()),
+        ConfigOption::AllowExternalListener => serde_json::json!(config.allow_external_listener),
+        ConfigOption::MaxFetchBytes => serde_json::json!(config.max_fetch_bytes),
+        ConfigOption::MaxConcurrentFetches => serde_json::json!(config.max_concurrent_fetches),
+        ConfigOption::PollingIntervalSeconds => {
+            serde_json::json!(config.polling_interval.as_secs())
+        }
+        ConfigOption::FullReconciliationIntervalSeconds => {
+            serde_json::json!(config.full_reconciliation_interval.as_secs())
+        }
+        ConfigOption::ReloadIntervalSeconds => serde_json::json!(config.reload_interval.as_secs()),
+        ConfigOption::CachedOnlyServing => serde_json::json!(config.cached_only_serving),
+        ConfigOption::LogLevel => serde_json::json!(config.log_level),
+        ConfigOption::ControlSocket => serde_json::json!(config
+            .control_socket
+            .as_ref()
+            .map(|path| path.display().to_string())),
+    }
+}
+
+fn format_config_option_value(option: ConfigOption, value: &serde_json::Value) -> String {
+    match option {
+        ConfigOption::AllowExternalListener | ConfigOption::CachedOnlyServing => value
+            .as_bool()
+            .map(|enabled| {
+                if enabled {
+                    "yes".to_string()
+                } else {
+                    "no".to_string()
+                }
+            })
+            .unwrap_or_else(|| value.to_string()),
+        ConfigOption::MaxFetchBytes => value
+            .as_u64()
+            .map(format_bytes)
+            .unwrap_or_else(|| value.to_string()),
+        ConfigOption::PollingIntervalSeconds
+        | ConfigOption::FullReconciliationIntervalSeconds
+        | ConfigOption::ReloadIntervalSeconds => value
+            .as_u64()
+            .map(format_seconds)
+            .unwrap_or_else(|| value.to_string()),
+        ConfigOption::LocalAddr | ConfigOption::LogLevel => {
+            value.as_str().unwrap_or_default().to_string()
+        }
+        ConfigOption::ControlSocket => value.as_str().unwrap_or("disabled").to_string(),
+        _ => value.to_string(),
+    }
+}
+
+fn format_ttl(seconds: u64) -> String {
+    if seconds == 0 {
+        "disabled".to_string()
+    } else {
+        format_seconds(seconds)
+    }
 }
 
 async fn open_readonly_database(path: &PathBuf) -> Result<Database> {
@@ -1222,16 +1648,45 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
             toml::Value::String(account.auth_prompt.as_str().to_string()),
         );
         let mut sync_policy = toml::map::Map::new();
-        if let Some(days) = account.sync_policy.download_recent_days {
+        for (key, value) in [
+            (
+                "headers_recent_days",
+                account.sync_policy.headers_recent_days,
+            ),
+            (
+                "download_recent_days",
+                account.sync_policy.download_recent_days,
+            ),
+            (
+                "interactive_max_wait_seconds",
+                account.sync_policy.interactive_max_wait_seconds,
+            ),
+            (
+                "interactive_max_bytes",
+                account.sync_policy.interactive_max_bytes,
+            ),
+        ] {
+            if let Some(value) = value {
+                sync_policy.insert(key.to_string(), toml::Value::Integer(value as i64));
+            }
+        }
+        for (key, value) in [
+            ("download_on_demand", account.sync_policy.download_on_demand),
+            (
+                "interactive_priority",
+                account.sync_policy.interactive_priority,
+            ),
+        ] {
+            if let Some(value) = value {
+                sync_policy.insert(key.to_string(), toml::Value::Boolean(value));
+            }
+        }
+        if let Some(value) = account.sync_policy.interactive_reserve_connections {
             sync_policy.insert(
-                "download_recent_days".to_string(),
-                toml::Value::Integer(days as i64),
+                "interactive_reserve_connections".to_string(),
+                toml::Value::Integer(i64::from(value)),
             );
         }
-        sync_policy.insert(
-            "download_on_demand".to_string(),
-            toml::Value::Boolean(account.sync_policy.download_on_demand),
-        );
         entry.insert("sync_policy".to_string(), toml::Value::Table(sync_policy));
         entry.insert(
             "local_move_policy".to_string(),
@@ -1254,17 +1709,26 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
                     "name".to_string(),
                     toml::Value::String(mailbox.name.clone()),
                 );
-                if let Some(days) = mailbox.download_recent_days {
-                    value.insert(
-                        "download_recent_days".to_string(),
-                        toml::Value::Integer(days as i64),
-                    );
+                for (key, days) in [
+                    ("headers_recent_days", mailbox.headers_recent_days),
+                    ("download_recent_days", mailbox.download_recent_days),
+                    (
+                        "interactive_max_wait_seconds",
+                        mailbox.interactive_max_wait_seconds,
+                    ),
+                    ("interactive_max_bytes", mailbox.interactive_max_bytes),
+                ] {
+                    if let Some(days) = days {
+                        value.insert(key.to_string(), toml::Value::Integer(days as i64));
+                    }
                 }
-                if let Some(on_demand) = mailbox.download_on_demand {
-                    value.insert(
-                        "download_on_demand".to_string(),
-                        toml::Value::Boolean(on_demand),
-                    );
+                for (key, flag) in [
+                    ("download_on_demand", mailbox.download_on_demand),
+                    ("interactive_priority", mailbox.interactive_priority),
+                ] {
+                    if let Some(flag) = flag {
+                        value.insert(key.to_string(), toml::Value::Boolean(flag));
+                    }
                 }
                 if let Some(days) = mailbox.content_retention_days {
                     value.insert(
@@ -1330,76 +1794,138 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
 
 async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
     if !args.yes {
-        anyhow::bail!("policy set updates the account record; pass --yes to confirm");
+        anyhow::bail!("policy set updates policy; pass --yes to confirm");
     }
-    let config = args.config.load()?;
-    let database = open_writable_database(&config.database_path).await?;
-    let mut account = database.account_config_by_name(&args.account).await?;
-    let mailbox_name = normalized_mailbox_name(&args.mailbox);
-    if let Some(mailbox) = account
-        .mailbox_policies
-        .iter_mut()
-        .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
-    {
-        if let Some(days) = args.download_recent_days {
-            mailbox.download_recent_days = Some(days);
+    let (target, option, value) = args.parse_target()?;
+    match target {
+        PolicyTarget::Global => {
+            let path = args.config.config_path()?;
+            set_global_policy(&path, option, value)?;
+            let config = args.config.load()?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "global policy {} set to {} in {}",
+                option.name(),
+                value,
+                path.display()
+            );
         }
-        if let Some(on_demand) = args.download_on_demand {
-            mailbox.download_on_demand = Some(on_demand);
+        PolicyTarget::Account { account } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            apply_to_account(&mut account_config, option, value)?;
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "account policy {} set to {} for {}",
+                option.name(),
+                value,
+                account
+            );
         }
-        if let Some(days) = args.content_retention_days {
-            mailbox.content_retention_days = Some(days);
+        PolicyTarget::Mailbox { account, mailbox } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            let mailbox_name = normalized_mailbox_name(&mailbox);
+            if let Some(existing) = account_config
+                .mailbox_policies
+                .iter_mut()
+                .find(|policy| normalized_mailbox_name(&policy.name) == mailbox_name)
+            {
+                apply_to_mailbox(existing, option, value)?;
+            } else {
+                let mut policy = MailboxPolicyConfig {
+                    name: mailbox.clone(),
+                    ..MailboxPolicyConfig::default()
+                };
+                apply_to_mailbox(&mut policy, option, value)?;
+                account_config.mailbox_policies.push(policy);
+            }
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "mailbox policy {} set to {} for {} in account {}",
+                option.name(),
+                value,
+                mailbox,
+                account
+            );
         }
-        if let Some(limit) = args.storage_limit_bytes {
-            mailbox.storage_limit_bytes = Some(limit);
-        }
-    } else {
-        account.mailbox_policies.push(MailboxPolicyConfig {
-            name: args.mailbox.clone(),
-            download_recent_days: args.download_recent_days,
-            download_on_demand: args.download_on_demand,
-            content_retention_days: args.content_retention_days,
-            storage_limit_bytes: args.storage_limit_bytes,
-        });
-    }
-    database.sync_accounts(&[account]).await?;
-    println!(
-        "policy for {} in account {} updated",
-        args.mailbox, args.account
-    );
-    database.close().await?;
-    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
-        ensure_control_ok(&response)?;
     }
     Ok(())
 }
 
 async fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()> {
     if !args.yes {
-        anyhow::bail!("policy unset updates the account record; pass --yes to confirm");
+        anyhow::bail!("policy unset updates policy; pass --yes to confirm");
     }
-    let config = args.config.load()?;
-    let database = open_writable_database(&config.database_path).await?;
-    let mut account = database.account_config_by_name(&args.account).await?;
-    let mailbox_name = normalized_mailbox_name(&args.mailbox);
-    let before = account.mailbox_policies.len();
-    account
-        .mailbox_policies
-        .retain(|mailbox| normalized_mailbox_name(&mailbox.name) != mailbox_name);
-    if account.mailbox_policies.len() == before {
-        anyhow::bail!(
-            "mailbox policy for {} in account {} was not found",
-            args.mailbox,
-            args.account
-        );
+    let (target, option) = args.parse_target()?;
+    match target {
+        PolicyTarget::Global => {
+            let path = args.config.config_path()?;
+            unset_global_policy(&path, option)?;
+            let config = args.config.load()?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "global policy {} unset in {}",
+                option.name(),
+                path.display()
+            );
+        }
+        PolicyTarget::Account { account } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            unset_from_account(&mut account_config, option)?;
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!("account policy {} unset for {}", option.name(), account);
+        }
+        PolicyTarget::Mailbox { account, mailbox } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            let mailbox_name = normalized_mailbox_name(&mailbox);
+            let index = account_config
+                .mailbox_policies
+                .iter()
+                .position(|policy| normalized_mailbox_name(&policy.name) == mailbox_name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "mailbox policy for {} in account {} was not found",
+                        mailbox,
+                        account
+                    )
+                })?;
+            let empty = unset_from_mailbox(&mut account_config.mailbox_policies[index], option)?;
+            if empty {
+                account_config.mailbox_policies.remove(index);
+            }
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "mailbox policy {} unset for {} in account {}",
+                option.name(),
+                mailbox,
+                account
+            );
+        }
     }
-    database.sync_accounts(&[account]).await?;
-    println!(
-        "policy for {} in account {} removed",
-        args.mailbox, args.account
-    );
-    database.close().await?;
-    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
+    Ok(())
+}
+
+async fn reload_policy_runtime(config: &Config) -> Result<()> {
+    if let Some(response) = control_request(config, &ControlRequest::Reload).await? {
         ensure_control_ok(&response)?;
     }
     Ok(())
@@ -1428,6 +1954,7 @@ fn policy_validate(args: &imapcacheproxy::cli::PolicyValidateArgs) -> Result<()>
 }
 
 async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
+    let target = args.parse_target()?;
     let config = args.config.load()?;
     let database = open_readonly_database(&config.database_path).await?;
     let accounts = database.list_accounts().await?;
@@ -1437,9 +1964,10 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
         .map(|account| (account.name.clone(), account.id))
         .collect();
     let policy_configs = database.account_configs().await?;
-    let policies = PolicyRegistry::from_account_configs(
+    let policies = PolicyRegistry::from_account_configs_with_policy(
         &policy_configs,
         &account_ids,
+        config.sync_policy,
         config.retention.content_retention,
     )?;
     let values = accounts
@@ -1468,30 +1996,174 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
             })
         })
         .collect::<Vec<_>>();
-    let global = policy_json(policies.global_policy());
-    if args.output.json {
-        println!(
-            "{}",
-            serde_json::json!({"global": global, "accounts": values})
+    let mut global = policy_json(policies.global_policy());
+    if let Some(object) = global.as_object_mut() {
+        object.insert(
+            "secret_memory_ttl_seconds".to_string(),
+            serde_json::json!(config.secret_memory_ttl.as_secs()),
         );
+    }
+    if args.output.json {
+        match &target {
+            PolicyShowTarget::All => println!(
+                "{}",
+                serde_json::json!({"global": global, "accounts": values})
+            ),
+            PolicyShowTarget::Account(name) => {
+                let value = find_account_value(&values, name)?;
+                println!("{value}");
+            }
+            PolicyShowTarget::Mailbox { account, mailbox } => {
+                let policy = policy_for_mailbox(&accounts, &policies, account, mailbox)?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "account": account,
+                        "mailbox": mailbox,
+                        "policy": policy_json(policy),
+                    })
+                );
+            }
+            PolicyShowTarget::Option {
+                account,
+                mailbox,
+                option,
+            } => {
+                let policy = policy_for_mailbox(&accounts, &policies, account, mailbox)?;
+                let value = option_value(policy, *option)?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "account": account,
+                        "mailbox": mailbox,
+                        "option": option.name(),
+                        "value": value,
+                    })
+                );
+            }
+        }
     } else {
-        println!("global {global}");
-        for value in &values {
-            println!("account {}", value["account"].as_str().unwrap_or_default());
-            println!("  policy {}", value["policy"]);
-            if let Some(mailboxes) = value["mailboxes"].as_array() {
-                for mailbox in mailboxes {
-                    println!(
-                        "  mailbox {} {}",
-                        mailbox["name"].as_str().unwrap_or_default(),
-                        mailbox["policy"]
-                    );
+        match &target {
+            PolicyShowTarget::All => {
+                println!("Global policy");
+                for line in policy_table_lines(&global, "") {
+                    println!("{line}");
+                }
+                for value in &values {
+                    println!();
+                    print_account_policy(value);
+                }
+            }
+            PolicyShowTarget::Account(name) => {
+                print_account_policy(find_account_value(&values, name)?);
+            }
+            PolicyShowTarget::Mailbox { account, mailbox } => {
+                let policy = policy_for_mailbox(&accounts, &policies, account, mailbox)?;
+                print_mailbox_policy(account, mailbox, policy);
+            }
+            PolicyShowTarget::Option {
+                account,
+                mailbox,
+                option,
+            } => {
+                let policy = policy_for_mailbox(&accounts, &policies, account, mailbox)?;
+                let value = option_value(policy, *option)?;
+                println!("Account: {account}");
+                println!("Mailbox: {mailbox}");
+                let rows = vec![vec![
+                    option.name().to_string(),
+                    format_policy_value(option.config_key(), &value),
+                ]];
+                for line in render_table(&["Option", "Value"], &rows, "  ") {
+                    println!("{line}");
                 }
             }
         }
     }
     database.close().await?;
     Ok(())
+}
+
+fn find_account_value<'a>(
+    values: &'a [serde_json::Value],
+    name: &str,
+) -> Result<&'a serde_json::Value> {
+    values
+        .iter()
+        .find(|value| value["account"].as_str() == Some(name))
+        .ok_or_else(|| anyhow::anyhow!("account {name} is not configured"))
+}
+
+fn policy_for_mailbox(
+    accounts: &[imapcacheproxy::mailbox::Account],
+    policies: &PolicyRegistry,
+    account: &str,
+    mailbox: &str,
+) -> Result<imapcacheproxy::config::EffectiveMailboxPolicy> {
+    let stored = accounts
+        .iter()
+        .find(|stored| stored.name == account)
+        .ok_or_else(|| anyhow::anyhow!("account {account} is not configured"))?;
+    Ok(policies.policy_for(stored.id, mailbox))
+}
+
+fn option_value(
+    policy: imapcacheproxy::config::EffectiveMailboxPolicy,
+    option: imapcacheproxy::config::PolicyOption,
+) -> Result<serde_json::Value> {
+    if !option.allowed_for_mailbox() {
+        return Err(anyhow::anyhow!(
+            "policy option {} is not valid at mailbox scope",
+            option.name()
+        ));
+    }
+    let policy = policy_json(policy);
+    policy.get(option.config_key()).cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "policy option {} is not present in the mailbox policy",
+            option.name()
+        )
+    })
+}
+
+fn print_account_policy(value: &serde_json::Value) {
+    println!("Account: {}", value["account"].as_str().unwrap_or_default());
+    if let Some(lifecycle) = value["lifecycle"].as_str() {
+        println!("  lifecycle: {lifecycle}");
+    }
+    if let Some(cached_only) = value["cached_only_serving"].as_bool() {
+        println!(
+            "  cached-only serving: {}",
+            if cached_only { "yes" } else { "no" }
+        );
+    }
+    for line in policy_table_lines(&value["policy"], "  ") {
+        println!("{line}");
+    }
+    if let Some(mailboxes) = value["mailboxes"].as_array() {
+        for mailbox in mailboxes {
+            println!();
+            println!(
+                "  Mailbox: {}",
+                mailbox["name"].as_str().unwrap_or_default()
+            );
+            for line in policy_table_lines(&mailbox["policy"], "    ") {
+                println!("{line}");
+            }
+        }
+    }
+}
+
+fn print_mailbox_policy(
+    account: &str,
+    mailbox: &str,
+    policy: imapcacheproxy::config::EffectiveMailboxPolicy,
+) {
+    println!("Account: {account}");
+    println!("Mailbox: {mailbox}");
+    for line in policy_table_lines(&policy_json(policy), "  ") {
+        println!("{line}");
+    }
 }
 
 async fn sync_status(args: &imapcacheproxy::cli::SyncStatusArgs) -> Result<()> {
@@ -1771,6 +2443,8 @@ async fn main() -> Result<()> {
         },
         Some(Command::Config { command }) => match command {
             ConfigCommand::Show(args) => show_config(&args),
+            ConfigCommand::Set(args) => config_set(&args),
+            ConfigCommand::Unset(args) => config_unset(&args),
             ConfigCommand::Validate(args) => check_config(&args),
         },
         Some(Command::Account { command }) => match command {
@@ -2357,9 +3031,10 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         })
         .collect();
     let policies = Arc::new(RwLock::new(
-        PolicyRegistry::from_account_configs(
+        PolicyRegistry::from_account_configs_with_policy(
             &account_configs,
             &account_ids,
+            config.sync_policy,
             config.retention.content_retention,
         )
         .context("invalid mailbox policy configuration")?,
@@ -2433,6 +3108,18 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
 
     let database = Arc::new(database);
     let credential_store = Arc::new(CredentialStore::new());
+    // The TTL is reloadable, so the reaper must run even when the startup
+    // value is zero.
+    let credential_reaper = {
+        let store = Arc::clone(&credential_store);
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                store.purge_expired();
+            }
+        }))
+    };
     database.reset_transient_auth_states().await?;
 
     account_configs = database
@@ -2477,6 +3164,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
             config.reload_interval,
             Arc::clone(&database),
             Arc::clone(&service),
+            config.sync_policy,
             config.retention.content_retention,
         )
     } else {
@@ -2692,6 +3380,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 policies: Arc::clone(&policies),
                 local_user: local_user.clone(),
                 global_retention: config.retention.content_retention,
+                reload_source: config.reload_source.clone(),
+                reload_source_is_config: config.reload_source_is_config,
                 cached_only_serving_allowed: config.cached_only_serving,
                 credentials: Arc::clone(&credentials),
                 credential_store: Arc::clone(&credential_store),
@@ -2700,6 +3390,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 password_vault: Arc::clone(&password_vault)
                     as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
                 attention: Some(Arc::clone(&attention)),
+                secret_memory_ttl: config.secret_memory_ttl,
             },
         ));
         let control_socket = control::default_socket_path(&config);
@@ -2789,7 +3480,57 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     if let Some(task) = policy_reload {
         task.abort();
     }
+    if let Some(task) = credential_reaper {
+        task.abort();
+    }
     database.close().await.context("failed to close database")?;
     log::info!("shutdown complete");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_table_uses_hyphenated_names_and_friendly_values() {
+        let policy = serde_json::json!({
+            "headers_recent_days": 365,
+            "download_recent_days": 30,
+            "download_on_demand": true,
+            "interactive_priority": false,
+            "interactive_max_wait_seconds": 20,
+            "interactive_max_bytes": null,
+            "interactive_reserve_connections": 1,
+            "content_retention_days": null,
+            "storage_limit_bytes": 4096,
+            "local_move_policy": "reject",
+            "secret_memory_ttl_seconds": 3600
+        });
+        let table = policy_table_lines(&policy, "").join("\n");
+        assert!(table.contains("headers-recent-days"), "{table}");
+        assert_eq!(
+            format_policy_value("headers_recent_days", &serde_json::json!(0)),
+            "all messages"
+        );
+        assert!(table.contains("365 days"), "{table}");
+        assert!(table.contains("interactive-priority"), "{table}");
+        assert!(table.contains("no"), "{table}");
+        assert!(table.contains("secret-ttl"), "{table}");
+        assert!(table.contains("1 h"), "{table}");
+        assert!(table.contains("4 KiB"), "{table}");
+        assert!(!table.contains('{'), "{table}");
+        assert!(!table.contains("headers_recent_days"), "{table}");
+    }
+
+    #[test]
+    fn policy_table_skips_fields_not_present_in_account_policy() {
+        let policy = serde_json::json!({
+            "headers_recent_days": 365,
+            "download_recent_days": 30
+        });
+        let table = policy_table_lines(&policy, "  ").join("\n");
+        assert!(!table.contains("secret-ttl"), "{table}");
+        assert!(table.lines().all(|line| line.starts_with("  ")), "{table}");
+    }
 }

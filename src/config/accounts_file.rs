@@ -58,9 +58,20 @@ pub(super) struct AccountEntry {
 
 #[derive(Debug, Default, Deserialize)]
 struct SyncPolicyEntry {
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
     download_recent_days: Option<u64>,
     #[serde(default)]
     download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
+    interactive_reserve_connections: Option<u16>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -93,9 +104,21 @@ struct SmtpEntry {
 #[derive(Debug, Default, Deserialize)]
 struct MailboxPolicyEntry {
     name: String,
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
     download_recent_days: Option<u64>,
+    #[serde(default)]
     download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
     content_retention_days: Option<u64>,
+    #[serde(default)]
     storage_limit_bytes: Option<u64>,
 }
 
@@ -181,8 +204,13 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
         cached_only_serving: entry.cached_only_serving,
         auth_prompt: entry.auth_prompt.parse()?,
         sync_policy: SyncPolicyConfig {
+            headers_recent_days: entry.sync_policy.headers_recent_days,
             download_recent_days: entry.sync_policy.download_recent_days,
-            download_on_demand: entry.sync_policy.download_on_demand.unwrap_or(true),
+            download_on_demand: entry.sync_policy.download_on_demand,
+            interactive_priority: entry.sync_policy.interactive_priority,
+            interactive_max_wait_seconds: entry.sync_policy.interactive_max_wait_seconds,
+            interactive_max_bytes: entry.sync_policy.interactive_max_bytes,
+            interactive_reserve_connections: entry.sync_policy.interactive_reserve_connections,
         },
         local_move_policy: entry
             .local_move_policy
@@ -197,8 +225,12 @@ pub(super) fn account_config(entry: AccountEntry) -> Result<AccountConfig> {
             .into_iter()
             .map(|mailbox| MailboxPolicyConfig {
                 name: mailbox.name,
+                headers_recent_days: mailbox.headers_recent_days,
                 download_recent_days: mailbox.download_recent_days,
                 download_on_demand: mailbox.download_on_demand,
+                interactive_priority: mailbox.interactive_priority,
+                interactive_max_wait_seconds: mailbox.interactive_max_wait_seconds,
+                interactive_max_bytes: mailbox.interactive_max_bytes,
                 content_retention_days: mailbox.content_retention_days,
                 storage_limit_bytes: mailbox.storage_limit_bytes.filter(|limit| *limit > 0),
             })
@@ -352,7 +384,7 @@ download_recent_days = 7
         let accounts = load_accounts_file(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(accounts[0].sync_policy.download_recent_days, Some(30));
-        assert!(!accounts[0].sync_policy.download_on_demand);
+        assert_eq!(accounts[0].sync_policy.download_on_demand, Some(false));
         assert_eq!(accounts[0].retention.content_retention_days, Some(90));
         assert_eq!(accounts[0].mailbox_policies.len(), 2);
         assert_eq!(accounts[0].mailbox_policies[0].name, "Archive");

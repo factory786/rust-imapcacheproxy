@@ -283,7 +283,8 @@ Cache:
 
 ### 3.2 Message Metadata
 
-Message metadata should be downloaded proactively.
+Message-list metadata should be downloaded proactively for every discovered
+message.
 
 At minimum, cache:
 
@@ -295,16 +296,33 @@ At minimum, cache:
 - Subject.
 - Sender and recipients.
 - Message-ID.
-- Relevant headers.
 - MIME structure, where available.
 
-This should allow clients to display mailbox listings and message summaries without downloading every message body.
+Message-list metadata is required to answer mailbox listing, sequence-number,
+flag, and summary requests without upstream access. The proxy must not force a
+client to fetch this metadata on demand merely because the message is old.
+
+This should allow clients to display mailbox listings and message summaries
+without downloading every message body.
 
 ### 3.3 Message Headers
 
-Headers should be downloaded proactively for synchronized messages.
+Raw RFC822 headers are downloaded proactively for messages inside the
+configured header window.
 
-Headers must remain available offline.
+- The header window is `headers_recent_days`. The default is 365 days; `0`
+  means all messages.
+- Messages outside the header window are not proactively downloaded. Their
+  headers may be synthesized from cached envelope metadata, or fetched on
+  demand when interactive fetching is enabled.
+- A metadata-only refresh must never erase headers that are already cached.
+- Downloaded headers remain available offline until retention or eviction
+  removes them.
+- Header download policy may be overridden per account and per mailbox. A
+  per-mailbox override inherits unspecified fields from the account default.
+
+The client controls which headers it requests. The proxy controls whether it
+pre-fetches them and how a cache miss is satisfied.
 
 ### 3.4 Message Bodies
 
@@ -320,10 +338,46 @@ The system should support:
 
 The default policy should prioritize recent messages while retaining metadata for older messages.
 
+The default proactive body window is the most recent 30 days. The window is
+configurable globally, per account, and per mailbox through
+`download_recent_days`; `0` means all bodies.
+
+Background body downloads are durable work. When the policy queues a body, the
+runtime must execute the queue, survive restarts, and record per-message
+failures. Queuing a body without executing it is not sufficient.
+
 Download policy may be overridden per account and per mailbox. A per-mailbox
 override inherits unspecified fields from the account default. Setting
 `download_on_demand = false` disables upstream retrieval of uncached bodies;
 only proactively downloaded content is served.
+
+#### 3.4.1 Interactive content fetching
+
+A client `FETCH` for uncached body, header, or MIME-section content is an
+interactive request.
+
+The system must:
+
+1. Serve a cache hit without upstream access.
+2. Fetch a cache miss when `download_on_demand` is enabled and upstream is
+   available.
+3. Give interactive content fetching priority over background synchronization.
+4. Reserve connection capacity for interactive work when the account connection
+   limit allows it. With a single connection, background work must yield at a
+   safe command or mailbox boundary so the interactive request can reuse the
+   authenticated session. Client-demanded mailbox synchronization is background
+   work for this rule; when it yields, its demand must be requeued rather than
+   dropped.
+5. Bound the interactive wait. If content cannot be obtained within
+   `interactive_max_wait_seconds`, return a tagged temporary failure such as
+   `NO [UNAVAILABLE]` instead of leaving the client to time out.
+6. Respect `interactive_max_bytes`; zero means unlimited.
+7. Never report an existing message as nonexistent merely because its content
+   is not cached.
+
+Uncached body content must not be returned as `NIL` while on-demand retrieval is
+enabled and upstream is reachable. When retrieval is disabled by policy, the
+proxy may return `NIL` and must document that behavior.
 
 ### 3.5 Attachments
 
@@ -417,15 +471,128 @@ cache. TOML may set the local IMAP `user`; passwords are not read from TOML.
 The default policy must:
 
 1. Discover all accessible mailboxes.
-2. Synchronize mailbox metadata.
-3. Download headers and message metadata.
-4. Download complete messages from the most recent 90 days.
-5. Download older message bodies on demand.
+2. Synchronize message-list metadata for every discovered message, including
+   UID, flags, internal date, size, envelope, and MIME structure.
+3. Download raw RFC822 headers for messages from the most recent 365 days.
+4. Download complete messages from the most recent 30 days.
+5. Download older headers and message bodies on demand.
 6. Download missing attachments on demand.
 7. Continue synchronizing changes in the background.
-8. Preserve all downloaded messages unless the user configures a retention limit.
+8. Execute queued background body downloads and survive restarts.
+9. Give interactive content fetching priority over background synchronization.
+10. Preserve all downloaded messages unless the user configures a retention limit.
 
-The recent-message period must be configurable globally, per account, and per mailbox.
+The header and body periods must be configurable globally, per account, and per
+mailbox.
+
+#### 4.1.1 Policy scope and precedence
+
+The system must support a single policy model with three scopes:
+
+1. **Global defaults.**
+2. **Per-account overrides.**
+3. **Per-mailbox overrides.**
+
+Effective policy is resolved from global defaults, then account defaults, then
+mailbox overrides. An unspecified field inherits from the next broader scope.
+
+The policy fields must cover:
+
+- `headers_recent_days`: raw-header window; `0` means all.
+- `download_recent_days`: complete-body window; `0` means all.
+- `download_on_demand`: whether a cache miss may fetch interactive content.
+- `interactive_priority`: whether interactive content fetching outranks
+  background synchronization.
+- `interactive_max_wait_seconds`: maximum time a client FETCH may wait for
+  on-demand content.
+- `interactive_max_bytes`: maximum content size fetched interactively; `0`
+  means unlimited.
+- `interactive_reserve_connections`: connection capacity kept available for
+  interactive work.
+
+`connection_limit` and `interactive_reserve_connections` are account-level
+connection settings.
+
+Policy values must be validated before they are applied. Invalid values must
+leave the previous policy in place and must be reported to the operator.
+
+#### 4.1.2 Policy control surfaces
+
+The operator must be able to inspect and change policy through:
+
+1. The configuration file for global defaults.
+2. The account record for account and mailbox overrides.
+3. CLI commands for global, account, and mailbox scopes.
+4. A GUI policy dashboard in both the native and web operator interfaces.
+
+The account import/export format may carry account and mailbox overrides when
+creating accounts. Once an account exists, the account record is the runtime
+source; the configuration file does not override it. Global defaults remain in
+the configuration file because they apply before any account exists.
+
+The CLI and GUI must use the same policy service and validation as the running
+server. They must not implement a second policy model. Policy changes must not
+expose credentials, message content, or other secrets.
+
+The CLI must select the policy scope with one positional grammar:
+
+- `policy set -g OPTION VALUE` and `policy unset -g OPTION` edit global
+  defaults in the configuration file that also holds `user`, `data`,
+  `database-path`, and `storage-path`.
+- `policy set ACCOUNT -a OPTION VALUE` and `policy unset ACCOUNT -a OPTION`
+  edit the account scope; mailboxes inherit the account value unless they have
+  a mailbox override.
+- `policy set ACCOUNT MAILBOX OPTION VALUE` and
+  `policy unset ACCOUNT MAILBOX OPTION` edit one mailbox override.
+
+`policy set` changes one option at a time. `policy unset` removes one option
+override; an empty mailbox override is removed. CLI option names use hyphens;
+underscore spelling remains accepted for compatibility. `policy set -h` must
+list every option with its scope and description. `policy show` must present
+the effective policy as readable tables unless `--json` is requested, and it
+must accept `ACCOUNT`, `ACCOUNT MAILBOX`, or `ACCOUNT MAILBOX OPTION` to narrow
+the output. Global edits must preserve unrelated configuration keys and
+comments and must be validated before the file is replaced. The global-only
+`secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
+account and mailbox scope must reject it.
+
+The CLI must also inspect and edit non-secret global startup settings:
+
+- `config show` prints the resolved settings as a readable table and accounts
+  as a table; `config show OPTION` prints one value; `--json` keeps the
+  machine-readable form.
+- `config set OPTION VALUE` and `config unset OPTION` edit the global
+  configuration file atomically. They must cover `local-addr`,
+  `allow-external-listener`, `max-fetch-bytes`, `max-concurrent-fetches`,
+  `polling-interval-seconds`, `full-reconciliation-interval-seconds`,
+  `reload-interval-seconds`, `cached-only-serving`, `log-level`, and
+  `control-socket`.
+- `config set -h` must list every editable startup option with its value type
+  and description.
+- Startup settings apply after a server restart. `config set` must not manage
+  credentials, tokens, message content, database paths, or storage paths.
+
+#### 4.1.3 Future content-based policy
+
+The policy engine must leave a clean extension point for content-based
+decisions, without implementing speculative rules now.
+
+Examples of future rules include:
+
+- Sync the body of an individually addressed message before bulk or automated
+  mail.
+- Prioritize or skip messages from configured sender domains.
+- Skip or deprioritize mailing-list, notification, update, and
+  auto-submitted messages.
+- Apply rules based on `List-Id`, `List-Unsubscribe`, `Precedence`,
+  `Auto-Submitted`, subject, size, or attachment presence.
+
+The extension point must be separate from the IMAP protocol handler and the
+metadata database. Rules must receive message metadata and, when available,
+cached headers, and return a sync decision. The absence of a rule must fall
+back to the date-window policy.
+
+**Decision references:** D091, D092, D093, D094, D095.
 
 ### 4.2 Storage Limits
 
@@ -575,21 +742,26 @@ Requirements:
    browser storage, process arguments, logs, diagnostics, or persistent GUI
    state. Web forms submit them only to the loopback listener; the backend
    passes them to operator commands through inherited file descriptors on Unix.
-6. The GUI must use the existing account and authentication operations. It must
-   not implement a second account, authentication, or storage model.
+6. The GUI must use the existing account, authentication, and policy
+   operations. It must not implement a second account, authentication, policy,
+   or storage model.
 7. The account GUI supports list, show, add, enable, disable, remove,
    cached-only serving, and confirmed purge.
 8. The authentication GUI supports account authentication list, runtime
    authentication start, and credential revoke. Authentication start and revoke
    require a running server.
-9. OAuth device-code enrollment remains a CLI operation. The GUI may accept an
-   existing OAuth refresh token or client certificate.
-10. The native GUI provides the same account and authentication operations and
-    uses the same backend. It does not expose secrets through process arguments
-    or persistent state.
-11. GUI errors must not disclose secret material. Destructive purge requires
+9. The policy GUI dashboard supports listing global, account, and mailbox
+   policy; showing effective values and inheritance; editing the supported
+   fields; resetting overrides; and validating before applying. It uses the same
+   policy service and validation as the CLI and the running server.
+10. OAuth device-code enrollment remains a CLI operation. The GUI may accept an
+    existing OAuth refresh token or client certificate.
+11. The native GUI provides the same account, authentication, and policy
+    operations and uses the same backend. It does not expose secrets through
+    process arguments or persistent state.
+12. GUI errors must not disclose secret material. Destructive purge requires
     explicit confirmation.
-12. Provide a build-time native GUI library configuration for package builds.
+13. Provide a build-time native GUI library configuration for package builds.
     A Linux build must resolve every native GUI library that the
     eframe/winit/glutin stack loads at runtime from the build-time library
     directories, and must not need a runtime library search path. The
@@ -602,7 +774,7 @@ Requirements:
     backend-specific limitation. Do not claim a backend is supported until
     verified in a representative environment.
 
-**Decision references:** D065, D087, D088.
+**Decision references:** D065, D087, D088, D091, D096.
 
 ## 5. Online, Offline and Degraded Operation
 
@@ -997,9 +1169,12 @@ imapcacheproxy
 │   └── gui
 ├── policy
 │   ├── show
+│   ├── get
 │   ├── set
 │   ├── unset
-│   └── validate
+│   ├── reset
+│   ├── validate
+│   └── gui
 ├── sync
 │   └── status
 ├── outbox
@@ -1018,7 +1193,11 @@ operation. In particular:
 - `account` manages the account lifecycle and import/export through G115 and
   G117.
 - `auth` manages runtime upstream authentication through G119 and G124.
-- `policy` gains `set`, `unset`, and `validate` through G111.
+- `policy` manages global, account, and mailbox policy through `show`, `get`,
+  `set`, `unset`, `reset`, `validate`, and `gui`. `show` reports effective
+  values and inheritance; `get` reports one scope; `set` creates or updates an
+  override; `unset` removes one override; `reset` removes all overrides for a
+  scope; `validate` checks without writing; `gui` opens the policy dashboard.
 - `config` gains `reload` through G110.
 - `outbox` gains `retry` when retry control is implemented.
 - `cache` gains `verify` when storage verification is exposed.
@@ -1046,32 +1225,41 @@ Command rules:
 8. Nested commands must be discoverable from the parent help output.
 9. Command names and output schemas must be documented before they are
    advertised as available.
-10. Account and authentication mutations against a running instance use the
-    local control socket.
+10. Account, authentication, and policy mutations against a running instance
+    use the local control socket.
 11. Secret values are never accepted in command-line arguments. Use a terminal
     prompt, standard input, or a secret file.
 
-**Decision references:** D019, D055.
+**Decision references:** D019, D055, D091, D096.
 
 ## 11.2 Runtime Upstream Authentication
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, D085, D089, D090; implemented):** Obtain
-upstream passwords from Secret Service or the existing prompt, use them for the
-current login, and never keep a reusable in-memory password. After a successful
-login the operator must be asked whether to save the password in Secret
-Service; the answer decides the keyring write. A rejected password is never
-saved, and an account whose password is already saved is not asked again. This
-target takes precedence over the runtime-store behavior below for upstream
-passwords.
+**Password behavior target (G143, G152, G155, D085, D089, D090, D098, D101):**
+Obtain upstream passwords from Secret Service or the existing prompt and use
+them for a real login. The default `secret_memory_ttl_seconds = 0` keeps no
+reusable in-memory password. A positive value may retain the submitted password
+in the process credential map for that many seconds from submission, sealed
+with a random process-local key, so a new connection does not have to unlock
+Secret Service again. The setting is global-only and can be managed through
+`policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl`; aliases
+`secret_ttl`, `sttl`, and `ttl` are accepted. The running server reloads the
+value from the same configuration source as the other global policy defaults;
+reloading to zero removes currently retained finite-lifetime entries. Expired
+entries must not be returned. After a successful login
+the operator must be asked whether to save the password in Secret Service; the
+answer decides the keyring write. A rejected password is never saved, and an
+account whose password is already saved is not asked again.
 
-**Implementation status (2026-12-28):** Achieved. Password and auto-password
+**Implementation status (2026-12-30):** Achieved. Password and auto-password
 submissions through `auth start`/the GUI perform one real upstream login and
-adopt the authenticated session; they are not retained in the runtime
-`CredentialStore`. Availability checks neither consume a one-use password nor
-prompt. Scheduled sync, client-demanded sync, and lazy content fetches reuse the
-session. The keyring write happens only after the login succeeds. The CLI asks
+adopt the authenticated session. With zero retention they are not kept in the
+runtime `CredentialStore`. With a positive retention period the verified
+password is sealed in that store and reused until expiry; a periodic reaper
+removes expired entries. Availability checks neither consume a one-use password
+nor prompt. Scheduled sync, client-demanded sync, and lazy content fetches
+reuse the session. The keyring write happens only after the login succeeds. The CLI asks
 `Save this password in the system keyring ... [y/N]` after a verified login,
 and both GUIs ask the same question in a dialog; approval sends the already
 verified password once to `auth save-password`. `--save-password` saves without
@@ -1093,10 +1281,13 @@ Requirements:
    documented environment fallback. Secrets must not appear in process
    arguments, logs, diagnostics, URLs, or persistent GUI state.
 3. Secrets live only in the server process memory and are discarded when the
-   process exits. There is no encrypted credential store and no vault
-   passphrase. The G143 password target is stricter than this rule: one login
-   consumes the password and it is not retained afterwards, so no interface may
-   claim that a password is held in memory for later use.
+   process exits. There is no persistent encrypted credential store and no
+   vault passphrase. By default a password is consumed by one login and is not
+   retained afterwards. When the operator sets a positive
+   `secret_memory_ttl_seconds`, a password is retained only in a sealed
+   process-memory entry with a fixed expiry. A full process-memory compromise
+   can recover the process key as well as the ciphertext, so this is not a
+   boundary against that attacker.
 4. `server run` must not prompt for upstream credentials on the terminal during
    startup. Once the control socket and local listener are ready, each active or
    pending account without a runtime credential, a saved Secret Service
@@ -1110,10 +1301,12 @@ Requirements:
 5. A running server accepts authentication through `auth start` and the GUI.
    Password and auto-password submissions must be verified immediately by a
    real upstream login. They activate the account and adopt the authenticated
-   session without entering the runtime credential store. Other credential
-   methods retain their established behavior. `auth revoke` invalidates the
-   session, removes any runtime credential, and requests Secret Service
-   deletion without deleting the account or cached data.
+   session. They enter the runtime credential store only when the configured
+   retention period is positive; otherwise the password is removed after
+   login. Other credential methods retain their established behavior.
+   `auth revoke` invalidates the session, removes any runtime credential,
+   including a retained password, and requests Secret Service deletion without
+   deleting the account or cached data.
 6. The operator interface supports listing authentication state, starting
    authentication for an account, and revoking runtime credentials. State
    reports never include secret material.

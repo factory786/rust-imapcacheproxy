@@ -269,17 +269,57 @@ fallback.
 
 G143 is achieved. Password submissions through `auth start` or the GUI perform
 one real upstream login and adopt that authenticated session into the shared
-pool; the password is not retained in the runtime `CredentialStore`. Scheduled
-sync, client-demanded sync, and lazy content fetches reuse the session. New
+pool. By default the password is not retained in the runtime `CredentialStore`.
+Set `secret_memory_ttl_seconds` to a positive value to keep the verified
+password in encrypted process memory for that many seconds from submission, so
+a later new connection can avoid another Secret Service unlock. `0` preserves
+the one-use behavior. Set it through the global policy CLI:
+
+```sh
+imapcacheproxy policy set -g secret-ttl 3600 --yes
+imapcacheproxy policy unset -g secret-ttl --yes
+```
+
+`secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
+`secret_memory_ttl_seconds` are accepted names. The running server reloads the
+value from the same configuration file as the other global policy defaults.
+Setting it to zero also removes any password currently retained under a finite
+TTL. The TTL is fixed, not sliding. Scheduled sync, client-demanded sync, and lazy
+content fetches reuse the session. New
 connections consult the system Secret Service through
 `PromptCredentialProvider`. Secret Service is written only after successful
 login: `auth start` asks `Save this password in the system keyring for account
 <name>? [y/N]` on a terminal and both GUIs ask in a dialog, while
 `--save-password` saves without asking and `--no-save-password` suppresses the
 offer. `auth save-password <account>` stores a verified password later without
-another login. `auth revoke` invalidates the pooled session, removes the
+another login. `auth revoke` invalidates the pooled session, removes any
 runtime credential, and requests Secret Service deletion. Cached mail remains
 readable without upstream access.
+
+#### Credential memory sealing
+
+The encrypted memory cache uses AES-256-GCM with a random key generated at
+process start. The key is not written to disk. This protects against incidental
+disclosure of the credential map, but it is not a boundary against an attacker
+who can read the whole process memory, because the key is there too.
+
+The construction is implemented in `src/auth/secret_memory.rs`:
+
+| Property | Value |
+|---|---|
+| Algorithm | AES-256-GCM through `ring::aead::LessSafeKey` |
+| Key | 256 random bits from `rand::rngs::OsRng`, one key per process |
+| Nonce | 96 random bits from `OsRng`, generated separately for every sealed value |
+| Additional authenticated data | Empty |
+| Ciphertext storage | Ciphertext plus GCM tag in `Zeroizing<Vec<u8>>` |
+| Key storage | `Zeroizing<[u8; 32]>` |
+| Persistence | None; the key and sealed entries exist only in process memory |
+| Lifetime | Until the entry expires, is replaced, is revoked, or the process exits |
+
+The key is not exposed through the public API. A different process cannot open
+a sealed value because it has a different random key. Expiry removes an entry
+from the credential map, and the periodic reaper also removes expired entries.
+The TTL is measured from submission and is not extended by later use.
 
 ### Dynamic authentication attention
 
@@ -389,7 +429,8 @@ ACCOUNT --secret-prompt` stores a verified password without another login.
 `auth revoke` requests keyring deletion. Save or deletion failures are reported
 as warnings without exposing the password. A locked, unavailable, or missing
 keyring leaves cached-mail access intact; the next new upstream connection may
-require authentication again. No live desktop Secret Service verification has
+require authentication again unless a retained password is still within its
+TTL. No live desktop Secret Service verification has
 been performed; loopback provider and consent/failure tests supplement it.
 
 ### Operator GUI
@@ -475,9 +516,12 @@ imapcacheproxy
 │   └── gui
 ├── policy
 │   ├── show
+│   ├── get
 │   ├── set
 │   ├── unset
-│   └── validate
+│   ├── reset
+│   ├── validate
+│   └── gui
 ├── sync
 │   └── status
 ├── outbox
@@ -497,8 +541,14 @@ cargo run -- server check-config
 cargo run -- server status --json
 cargo run -- server health
 cargo run -- config show
+cargo run -- config show --json
+cargo run -- config show max-fetch-bytes
 cargo run -- account list --json
 cargo run -- account show work --json
+cargo run -- policy show
+cargo run -- policy show work
+cargo run -- policy show work INBOX
+cargo run -- policy show work INBOX headers-recent-days
 cargo run -- policy show --json
 cargo run -- sync status --json
 cargo run -- outbox list --json
@@ -571,7 +621,25 @@ Paths are resolved in this order:
 5. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
    `~/.cache/imapcacheproxy/messages`. Without a home directory, use `./data/`.
 
-Use `imapcacheproxy config show` to check which paths a command will use.
+Use `imapcacheproxy config show` to check which paths a command will use. The
+default output is an aligned table; `--json` keeps the machine-readable form.
+`config show OPTION` prints one value.
+
+### Editing global configuration
+
+`config set` and `config unset` edit the global configuration file. Run
+`config set -h` for the option table.
+
+```sh
+imapcacheproxy config set polling-interval-seconds 120 --yes
+imapcacheproxy config set max-fetch-bytes 134217728 --yes
+imapcacheproxy config set log-level debug --yes
+imapcacheproxy config unset polling-interval-seconds --yes
+```
+
+These are startup settings. Restart the server after changing them. The editor
+validates the whole configuration file before replacing it, preserving unrelated
+keys and comments.
 
 ### Configuration options
 
@@ -585,6 +653,7 @@ Use `imapcacheproxy config show` to check which paths a command will use.
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
+| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it. Set with `policy set -g secret-ttl SECONDS` |
 | `--config-file` | `~/.config/imapcacheproxy/config.toml` if present | TOML file defining global application settings |
 | `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
 | `--database-path` | See path precedence above | Path to the metadata database |
@@ -642,20 +711,27 @@ connection_limit = 2
 backoff_seconds = 30
 
 [accounts.sync_policy]
+headers_recent_days = 365
 download_recent_days = 30
 download_on_demand = true
+interactive_priority = true
+interactive_max_wait_seconds = 20
+interactive_max_bytes = 0
+interactive_reserve_connections = 1
 
 [accounts.retention]
 content_retention_days = 90
 
 [[accounts.mailboxes]]
 name = "INBOX"
+headers_recent_days = 30
 download_recent_days = 7
-download_on_demand = false
+download_on_demand = true
 
 [[accounts.mailboxes]]
 name = "Archive"
-download_recent_days = 365
+headers_recent_days = 0
+download_recent_days = 0
 content_retention_days = 0
 storage_limit_bytes = 1073741824
 
@@ -676,13 +752,31 @@ username = "alice@personal.example"
 auth_reference = "personal-credentials"
 ```
 
+Global policy defaults live in the configuration file, the same file that holds
+`user`, `data`, `database-path`, and `storage-path`. Account and mailbox policy
+overrides live in the account record in the metadata database, next to the
+account's lifecycle and local-access settings. The `[accounts.sync_policy]`,
+`[accounts.retention]`, and `[[accounts.mailboxes]]` sections above are part of
+the import/export format; they seed the account record when it is created.
+After that, `policy set -g` edits the global defaults in the configuration file,
+`policy set ACCOUNT ...` edits the account record, and editing the configuration
+file directly does not replace account or mailbox overrides.
+
 Each account has independent host, port, username, credential reference, TLS
-settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
+settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download, header, interactive, and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
-account fields inherit from global defaults. `download_recent_days = 0` means
-all bodies; `content_retention_days = 0` disables age-based retention for that
-scope. `storage_limit_bytes` sets a per-mailbox complete-content limit (D064);
-zero or omitted disables it. Eviction enforces both the mailbox limit and the global
+account fields inherit from global defaults. `headers_recent_days` controls the
+raw-header window and defaults to 365 days; `download_recent_days` controls the
+complete-body window and defaults to 30 days. A zero window means all messages,
+not none; there is no value that disables proactive body download. Use a short
+window to limit background body work. `download_on_demand = false` disables
+upstream retrieval of uncached bodies when a client asks for them.
+`interactive_priority` gives client content fetches priority over background
+sync; `interactive_max_wait_seconds` bounds the wait and
+`interactive_max_bytes` bounds the size. `content_retention_days = 0` disables
+age-based retention for that scope. `storage_limit_bytes` sets a per-mailbox
+complete-content limit (D064); zero or omitted disables it. Eviction enforces
+both the mailbox limit and the global
 `--storage-limit-bytes`. `server health` reports each configured mailbox limit
 and its current complete-content usage. Local mailboxes use the
 `<account>/<remote-mailbox>` namespace.
@@ -709,21 +803,79 @@ by `--health` and `policy show`.
 
 ### Policy overrides
 
-`policy show` prints the effective global, account, and mailbox download and
-retention policy. `policy set` writes a mailbox override, `policy unset` removes
-it, and `policy validate` checks a file without writing:
+`policy show` prints the effective global, account, and mailbox download,
+header, interactive, retention, and credential-memory policy, including
+inheritance. `policy set` and `policy unset` use one positional grammar:
 
-```sh
-imapcacheproxy policy set --account work --mailbox INBOX \
-  --download-recent-days 7 --download-on-demand false \
-  --content-retention-days 90 --storage-limit-bytes 1073741824 --yes
-imapcacheproxy policy unset --account work --mailbox INBOX --yes
-imapcacheproxy policy validate --config-file config.toml
+```text
+policy set -g OPTION VALUE
+policy set ACCOUNT -a OPTION VALUE
+policy set ACCOUNT MAILBOX OPTION VALUE
+policy unset -g OPTION
+policy unset ACCOUNT -a OPTION
+policy unset ACCOUNT MAILBOX OPTION
 ```
 
-`policy set` and `policy unset` update the account record in the database. The
-running server reloads the policy through the control socket. The command never
-reads credentials or message content.
+`-g` selects the global scope and writes to the configuration file selected by
+`--config-file`, or to `~/.config/imapcacheproxy/config.toml` when that file
+exists. `ACCOUNT -a` selects the account scope; all mailboxes inherit the
+account value unless they have their own override. `ACCOUNT MAILBOX` selects
+one mailbox override. Option names use hyphens; underscore spelling remains
+accepted for compatibility. Run `imapcacheproxy policy set -h` for the full
+option table, scope rules, and examples. `policy validate` checks a
+configuration file without writing. `policy get`, `policy reset`, and
+`policy gui` are milestone 40 additions. `policy show` prints aligned tables;
+`--json` keeps the machine-readable form.
+
+| Option | Global | Account | Mailbox |
+|---|---|---|---|
+| `headers-recent-days` | yes | yes | yes |
+| `download-recent-days` | yes | yes | yes |
+| `download-on-demand` | yes | yes | yes |
+| `interactive-priority` | yes | yes | yes |
+| `interactive-max-wait-seconds` | yes | yes | yes |
+| `interactive-max-bytes` | yes | yes | yes |
+| `interactive-reserve-connections` | yes | yes | no |
+| `connection-limit` | no | yes | no |
+| `content-retention-days` | yes | yes | yes |
+| `storage-limit-bytes` | yes | no | yes |
+| `secret-ttl` | yes | no | no |
+
+Global edits preserve the other keys in the configuration file, including
+`user`, `data`, `database-path`, and `storage-path`. The editor writes a
+temporary file, validates it with the startup loader, and replaces the original
+only after validation succeeds. Account and mailbox edits validate before
+updating the account record in the database. `policy unset` removes one option
+override; account `connection-limit` resets to its default of one, and a
+mailbox override is removed entirely when its last option is unset. The running
+server reloads the policy through the control socket. `secret-ttl` is a
+global-only alias for `secret_memory_ttl_seconds`; it writes the top-level TOML
+key and updates the running server's credential retention window. The command
+never reads credentials or message content.
+
+`policy show` accepts positional scope arguments. With no arguments it shows
+global policy plus every account and configured mailbox. `ACCOUNT` shows the
+effective account policy and its configured mailboxes. `ACCOUNT MAILBOX` shows
+one mailbox. `ACCOUNT MAILBOX OPTION` prints one value. Add `--json` for the
+machine-readable form.
+
+```sh
+imapcacheproxy policy show
+imapcacheproxy policy show work
+imapcacheproxy policy show work INBOX
+imapcacheproxy policy show work INBOX headers-recent-days
+imapcacheproxy policy show --json
+imapcacheproxy policy set -g headers-recent-days 365 --yes
+imapcacheproxy policy set -g secret-ttl 3600 --yes
+imapcacheproxy policy set work -a connection-limit 3 --yes
+imapcacheproxy policy set work -a download-recent-days 14 --yes
+imapcacheproxy policy set work INBOX download-on-demand false --yes
+imapcacheproxy policy set work INBOX interactive-max-wait-seconds 20 --yes
+imapcacheproxy policy unset work INBOX storage-limit-bytes --yes
+imapcacheproxy policy unset work -a download-on-demand --yes
+imapcacheproxy policy unset -g content-retention-days --yes
+imapcacheproxy policy validate --config-file config.toml
+```
 
 ### SMTP and Outbox
 

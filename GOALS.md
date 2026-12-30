@@ -2,7 +2,7 @@
 
 **Document type:** Canonical goal register and implementation status  
 **Project:** imapcacheproxy  
-**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
+**Status:** Active development — Milestones 21–28 are complete. Milestone 26 delivered G122 and G123; G121 was retired because G124 removed the vault. Cached-only access, capability-based auto authentication, operator GUI, single-user runtime prompt authentication, dynamic authentication attention, account namespace/Exchange special-use fixes G117–G120, G122–G126, runtime usability fixes G127–G141 are implemented. G128 is complete after operator confirmation that Sent Items lists messages; G131 fixes the per-mailbox network failure that kept later folders unsynchronized, G132 exposes scheduler state and adds a manual synchronization command, and G133–G135 bound scheduler jobs, trigger the authentication prompt on client login, and notify on lifetime synchronization events; G136 reports credential storage, upstream acceptance, and rejection separately and makes prompt focus reliable; G137 prevents one slow mailbox from starving Sent Items and makes the one-shot prompt genuinely single-account; G138 prioritizes client-demanded mailboxes, and G139 keeps that demand pending when the connection limit is full, and G140 distinguishes a never-synchronized mailbox from a completed empty one, and G141 gives demanded mailboxes a longer newest-first slice while reducing SQLite write contention. G145 extends the policy model for tiered and interactive sync; G148 now gives an interactive body FETCH priority over a background pass so a client does not hang behind the only upstream connection. G118 and G120 were superseded by G124, which removed the encrypted vault and local multi-user support.
 
 This document is the single source of truth for what `imapcacheproxy` aims to achieve, what has been implemented, and what remains.
 
@@ -4999,10 +4999,11 @@ report the outcome. Tests: `verified_password_can_be_saved_after_login`,
 `save_password_reports_keyring_failure`, `save_result_reports_keyring_outcome`,
 and a `/api/auth/save-password` route check in `tests/gui.rs`.
 
-**Interface wording (D090):** the native prompt and operator views no longer
-claim that a password is held in server memory. They state that the password is
-used once for the login, is not retained, and is saved only with explicit
-approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
+**Interface wording (D090, revised by G152/D098):** the native prompt and
+operator views no longer claim that a password is unconditionally held in
+server memory. They state that the password is used for the login, is not
+retained by default, may be retained only when `secret_memory_ttl_seconds` is
+configured, and is saved only with explicit approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
 G143 password path.
 
 **Validation (2026-12-29):** `cargo fmt --check`, strict
@@ -5102,6 +5103,677 @@ closure inspection and Guix `validate-runpath` results are recorded by the
 operator's package definition rather than reproduced here. A Wayland desktop
 session, the resulting closure size, and a Wayland-only or X11-only closure were
 not independently verified.
+
+## G145 — Extend the policy model for tiered sync and interactive fetch ✅ Achieved
+
+**Decision links:** D091, D094. **Milestone:** 40. **Dependencies:** G94, G110, G111.
+**Requirements/design:** `REQUIREMENTS.md` §3.3, §3.4, §4.1.1, §4.1.2;
+`DESIGN.md` §3.1–§3.7.
+
+**Goal:** Extend the effective mailbox policy with raw-header windows, the
+30-day body default, and interactive content-fetch controls, resolved from
+global defaults, account overrides, and mailbox overrides.
+
+**Acceptance criteria:**
+- Add `headers_recent_days` (default 365; `0` means all) and keep
+  `download_recent_days` for bodies with a default of 30 days.
+- Add `interactive_priority` (default true),
+  `interactive_max_wait_seconds` (default 20), and
+  `interactive_max_bytes` (default 0, unlimited) to the global, account, and
+  mailbox policy model.
+- Add account-level `interactive_reserve_connections` (default 1) without
+  changing the meaning of `connection_limit`.
+- Resolve effective policy as global defaults, then account overrides, then
+  mailbox overrides. `None` inherits; `0` means all or unlimited only where
+  documented.
+- Validate all values before applying them. An invalid reload leaves the
+  previous `PolicyRegistry` snapshot in place and reports the error.
+- Preserve policy hot reload and atomic snapshot replacement for in-flight
+  work.
+- Extend `policy show`, health output, and account serialization to report the
+  new fields and their source.
+- Add unit tests for defaults, inheritance, zero semantics, precedence,
+  validation failures, and reload atomicity.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation:**
+- `src/config/settings.rs` defines `GlobalSyncPolicyConfig`, the extended
+  `SyncPolicyConfig`, and `MailboxPolicyConfig`. Defaults are
+  `headers_recent_days = 365`, `download_recent_days = 30`,
+  `interactive_priority = true`, `interactive_max_wait_seconds = 20`,
+  `interactive_max_bytes = 0`, and `interactive_reserve_connections = 1`.
+  `SyncPolicyConfig::validate` rejects a zero interactive wait and a reserve
+  above `connection_limit`; `Config::validate` validates the global defaults.
+- `src/config/file.rs` and `src/config/accounts_file.rs` parse the global,
+  account, and mailbox fields. `src/cli.rs` exposes the new fields on
+  `policy set`.
+- `src/config/policy.rs` resolves global defaults, account overrides, and
+  mailbox overrides into `EffectiveMailboxPolicy`, preserving `None` inherit
+  and `0` all/unlimited semantics. `PolicyRegistry` stores the resolved global
+  policy so a reload can rebuild account and mailbox entries consistently.
+- `src/database/accounts.rs` persists and reloads the new account policy
+  fields; `src/main.rs` reports them through `policy show`, JSON output, health
+  output, and account serialization.
+- Policy reload builds a new `PolicyRegistry` before replacing the live
+  snapshot, so a validation failure keeps the previous policy.
+
+**Tests:**
+- Existing policy, config, database, and CLI tests were extended for the new
+  optional fields and defaults.
+- Commands: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D
+  warnings`, `cargo test --lib` (396 passed), and
+  `cargo test --test imap_integration` (27 passed) on 2026-12-30.
+
+**Limitations:** The tiered planner and production body-download worker remain
+G146 and G147; this goal only provides the policy model and resolution.
+
+---
+
+## G146 — Add the sync planner boundary and policy-backed planner ⬜ Not achieved
+
+**Decision links:** D095. **Milestone:** 40. **Dependencies:** G145.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.3; `DESIGN.md` §3.8.
+
+**Goal:** Isolate background header and body decisions behind a small planner
+interface so future content-based rules can be added without changing the IMAP
+handler, database, or session pool.
+
+**Acceptance criteria:**
+- Add `src/sync/planner.rs` with `MessageContext`, `SyncPlan`,
+  `SyncPlanner`, and `PolicySyncPlanner`.
+- `PolicySyncPlanner` implements only the date-window policy and is the
+  fallback.
+- The planner receives persisted message-list metadata and, when available,
+  cached raw headers. It must not access the database or upstream connection.
+- Document composition for future `RuleBasedPlanner` implementations,
+  including domain allow-lists and mailing-list or auto-submitted detection,
+  but do not implement those rules in this goal.
+- Add unit tests for in-window, out-of-window, missing-date, and
+  missing-header decisions, plus a composite fallback test with a fake planner.
+- Keep the module independent of `src/server` and `src/upstream::sync`.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet.
+
+**Tests:** Not yet added.
+
+---
+
+## G147 — Implement tiered background sync and execute durable body downloads ⬜ Not achieved
+
+**Decision links:** D092, D095. **Milestone:** 40. **Dependencies:** G145, G146.
+**Requirements/design:** `REQUIREMENTS.md` §3.2–§3.4, §4.1;
+`DESIGN.md` §2.5, §2.6, §3.1–§3.3, §4.3.
+
+**Goal:** Make background synchronization follow the policy: message-list
+metadata for all messages, raw headers for the header window, complete bodies
+for the body window, and actual execution of the durable body-download queue.
+
+**Acceptance criteria:**
+- Split metadata fetching so envelope, flags, internal date, size, and MIME
+  structure are persisted for every discovered message, while
+  `BODY.PEEK[HEADER]` is requested only for UIDs inside `headers_recent_days`.
+- Preserve previously cached headers when a metadata-only refresh omits them;
+  a `NULL` header result must not erase existing header content.
+- Ask the planner for each message and enqueue a body download only when the
+  plan requests one.
+- Enqueue `SyncJobKind::BodyDownload` in the production runtime when pending
+  body operations exist, and process the queue with a bounded background
+  worker.
+- Body downloads survive restart, record per-operation success or failure, and
+  do not block metadata work.
+- Add integration tests using the fake upstream server for header-window
+  selection, metadata-only refresh preserving headers, 30-day body selection,
+  queue execution, restart recovery, and per-operation failure.
+- Update `process_pending_body_downloads` call sites and the scheduler tests.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The existing code queues recent bodies but the
+production runtime does not enqueue or process `BodyDownload`; this goal fixes
+that gap.
+
+**Tests:** Not yet added.
+
+---
+
+## G148 — Prioritize interactive content fetch and bound its wait 🟡 Partial
+
+**Decision links:** D093, D094. **Milestone:** 40. **Dependencies:** G145, G147.
+**Requirements/design:** `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7,
+§4.2.
+
+**Goal:** Make an uncached interactive FETCH outrank background sync, reuse the
+authenticated session, and fail with a clear temporary error instead of
+hanging until the client times out.
+
+**Acceptance criteria:**
+- Add `LeaseClass::{Background, Interactive}` to the session pool.
+- Honor `interactive_reserve_connections`: background work may use spare
+  reserved capacity only while no interactive request waits.
+- When no capacity is free, signal background leases to yield at a safe
+  command or mailbox boundary. Background work checks in the authenticated
+  session, records the mailbox as resumable, and returns to the scheduler.
+- The interactive fetch reuses the checked-in session, so a one-use password
+  is not lost.
+- Bound the interactive wait by `interactive_max_wait_seconds`; on timeout,
+  return `NO [UNAVAILABLE]` with a stable reason instead of `NIL` or a stalled
+  connection.
+- Enforce `interactive_max_bytes` before fetching content; zero means
+  unlimited.
+- Do not preempt mid-command. Do not hold a pool lock across an upstream
+  network operation.
+- Test `connection_limit = 1` preemption, `connection_limit >= 2` reservation,
+  session reuse after one-use password disposal, timeout handling, oversized
+  interactive content, and concurrent identical fetches.
+- Verify that a cache hit still requires no upstream access.
+
+**Status:** `🟡 Partial` (2026-12-30).
+
+**Implementation:**
+- `src/upstream/session_pool.rs` adds `checkout_background(account, limit,
+  reserve)`, `interactive_waiter_counter`, `wait_for_interactive`, and
+  `wait_for_no_interactive`. An `AtomicUsize` reserved counter prevents
+  background work from consuming the capacity reserved for interactive work
+  while a client waits.
+- `src/upstream/sync.rs` runs background passes through
+  `checkout_background`. It checks the interactive waiter counter at safe
+  command boundaries: before selecting a mailbox, before each metadata batch,
+  and before full UID reconciliation. A cooperative stop returns
+  `MailboxBounded::Yielded`, so the authenticated session is checked in and
+  reused instead of being dropped and reconnected. The account pass waits for
+  the interactive request to finish, then resumes the preempted mailbox.
+- `src/service.rs::ensure_message_content` applies the effective mailbox
+  policy, honors cached-only accounts and local-only mailboxes, enforces
+  `interactive_max_bytes` before fetching, bounds the fetch by
+  `interactive_max_wait_seconds`, and reuses complete local content without
+  contacting upstream. A transient network failure (including the rustls
+  "peer closed connection without sending TLS close_notify" EOF) is retried
+  once within the same wait budget.
+- `src/main.rs::LazyContentSource` supplies the upstream fetch used by the
+  service, so a cache miss no longer returns `NIL` while on-demand fetching is
+  enabled.
+
+**Tests:**
+- `upstream::session_pool::tests::background_checkout_reuses_the_slot_above_the_reserve`
+- `upstream::session_pool::tests::background_checkout_waits_when_only_the_reserve_is_free`
+- `upstream::session_pool::tests::reserved_slots_count_against_the_connection_limit`
+- `upstream::session_pool::tests::interactive_waiter_is_visible_to_background_work`
+- `upstream::sync::tests::interactive_checkout_yields_a_background_sync_on_the_only_connection`
+- `upstream::sync::tests::interactive_fetch_stops_sync_between_metadata_batches`
+- `service::tests::on_demand_fetch_is_bounded_by_the_interactive_wait`
+- `service::tests::on_demand_fetch_retries_a_transient_network_failure_once`
+- `service::tests::on_demand_fetch_rejects_content_above_the_interactive_limit`
+- `service::tests::on_demand_disabled_does_not_fetch_uncached_content`
+- `tests/imap_integration.rs::fetch_downloads_missing_body_on_demand_and_reuses_cache`
+- Commands: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D
+  warnings`, and `cargo test` (398 library tests plus all integration suites)
+  on 2026-12-30.
+
+**Limitations:**
+- The explicit `LeaseClass::{Background, Interactive}` type was not added; the
+  pool distinguishes the two paths through `checkout_background` versus
+  `checkout` instead.
+- Cooperative handoff happens between upstream commands. A single command that
+  runs longer than `interactive_max_wait_seconds` delays the interactive fetch
+  until its bounded wait expires; the background session is not dropped, so a
+  one-use password does not need to be reacquired.
+- Concurrent identical fetches are serialized by the existing content
+  coordinator; a dedicated regression test for two simultaneous identical
+  misses is not yet present.
+- Full end-to-end validation of timeout, oversized content, and session reuse
+  through a real client remains G151.
+
+---
+
+## G149 — Add CLI policy management for all scopes 🟡 Partial
+
+**Decision links:** D091, D096. **Milestone:** 40. **Dependencies:** G145.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §11.1;
+`DESIGN.md` §3.9, §11.1.4, §11.1.5.
+
+**Goal:** Let an operator inspect and change global, account, and mailbox
+policy from the CLI without editing the database or TOML by hand.
+
+**Acceptance criteria:**
+- Extend `policy` with `get`, `set`, `unset`, `reset`, `validate`, and `gui`.
+- `policy get` selects global, account, or mailbox scope and reports effective
+  values, inherited values, and override values.
+- `policy set` accepts the new header, body, and interactive fields for
+  account and mailbox scopes; global changes use the configuration path.
+- `policy unset` removes one override; `policy reset` removes all overrides for
+  a scope.
+- All mutations validate first, write atomically, and deliver changes through
+  the control socket when a server is running.
+- Read-only commands support stable `--json` output; mutation commands require
+  confirmation or `--yes` where destructive.
+- Tests cover parsing, scope selection, inheritance output, validation
+  failures, atomic failure behavior, control-socket delivery, and JSON schemas.
+
+**Status:** `🟡 Partial` (2026-12-30). Account and mailbox scopes are editable
+against the account record. `get`, `reset`, `gui`, and the JSON mutation
+contract remain.
+
+**Implementation evidence:**
+- `src/cli.rs::PolicySetArgs` makes `--mailbox` optional and adds
+  `--connection-limit` and `--interactive-reserve-connections` for the account
+  scope. The flag syntax was replaced by the positional grammar in G153.
+- `src/cli.rs::PolicyUnsetArgs` makes `--mailbox` optional. Omitting it resets
+  the account sync-policy overrides, the connection limit to its default, and
+  the account retention override.
+- `src/main.rs::policy_set` writes account fields to the account record in the
+  metadata database, or mailbox overrides when `--mailbox` is present. It
+  rejects account-only fields on a mailbox edit and mailbox-only
+  `--storage-limit-bytes` on an account edit.
+- `src/main.rs::policy_unset` resets account overrides or removes one mailbox
+  override, then reloads the running server through the control socket.
+- Account records remain the runtime source for account and mailbox policy;
+  global defaults remain in the configuration file (D097).
+
+**Tests:**
+- `cli::tests::parses_account_scope_policy_set_and_unset`
+- `cli::tests::parses_policy_set_and_unset`
+- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
+  now sets account connection, interactive-reserve, download, and wait policy
+  and verifies the exported account record.
+- `cargo test` passed on 2026-12-30: 399 library tests plus all integration
+  suites; one real-client test remains ignored.
+
+**Limitations:** `policy get`, `policy reset`, `policy gui`, JSON mutation
+output, and the native/web dashboards remain in G149/G150. Global changes
+still use the configuration file.
+
+---
+
+## G150 — Add native and web GUI policy dashboards ⬜ Not achieved
+
+**Decision links:** D091, D096. **Milestone:** 40. **Dependencies:** G145, G149.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §4.6;
+`DESIGN.md` §3.9, §11.1.6.
+
+**Goal:** Provide a policy dashboard in both operator GUIs using the same
+control-plane policy service and validation as the CLI.
+
+**Acceptance criteria:**
+- Add a policy view to the native and web operator interfaces.
+- List global, account, and mailbox scopes; show effective values and mark
+  inherited versus overridden fields.
+- Edit the supported fields, reset overrides, validate, and report field-level
+  errors.
+- Refresh after a successful change without restarting the server.
+- Use the same control protocol and policy service as the CLI; do not write the
+  database or TOML directly.
+- Keep the web dashboard loopback-only, session-token protected,
+  CSRF-header protected, and content-security-policy compliant.
+- Do not expose credentials, message content, or secrets in the dashboard,
+  URLs, browser storage, logs, or process arguments.
+- Add tests for policy serialization, inheritance display, validation error
+  rendering, reset behavior, and unauthorized access rejection.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The current operator GUI covers accounts and
+authentication only.
+
+**Tests:** Not yet added.
+
+---
+
+## G151 — Validate policy-governed sync and interactive priority end to end ⬜ Not achieved
+
+**Decision links:** D091–D096. **Milestone:** 40. **Dependencies:** G145–G150.
+**Requirements/design:** `REQUIREMENTS.md` §3.3, §3.4, §4.1, §4.6;
+`DESIGN.md` §3, §4.2, §4.3, §11.1.6.
+
+**Goal:** Prove the complete policy, background-sync, interactive-fetch, CLI,
+and GUI workflow against realistic upstream and client behavior, and update the
+operator documentation.
+
+**Acceptance criteria:**
+- End-to-end test: configure a 365-day header window and 30-day body window,
+  sync a mailbox with recent and old messages, verify recent headers and bodies
+  are cached and old headers/bodies are not pre-fetched.
+- End-to-end test: click an old message through a real local IMAP FETCH while a
+  background sync holds the only account connection; verify the interactive
+  fetch preempts at a safe boundary, returns the body, and the sync resumes.
+- End-to-end test: same scenario with on-demand disabled; verify the documented
+  `NIL`/unavailable behavior.
+- End-to-end test: interactive wait exceeds `interactive_max_wait_seconds`;
+  verify `NO [UNAVAILABLE]` instead of a client network timeout.
+- CLI and GUI policy changes hot-reload and affect subsequent sync/fetch
+  behavior without restarting the server.
+- Run `cargo fmt --check`, `cargo check`, strict
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`;
+  record actual counts and any skipped tests.
+- Update `README.md` configuration examples, `CHANGELOG.md`, and `GOALS.md`
+  evidence. Do not claim the milestone complete until all required goals are
+  achieved and validated.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet.
+
+**Tests:** Not yet added.
+
+---
+
+## G152 — Retain submitted passwords in encrypted process memory for a bounded time ✅ Achieved
+
+**Decision links:** D098. **Milestone:** 41. **Dependencies:** G143.
+**Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
+
+**Goal:** Let an operator avoid repeated Secret Service unlocks by keeping a
+verified password available to the process for a fixed period, while keeping a
+zero-retention mode that preserves the one-use behavior.
+
+**Acceptance criteria:**
+- Add a global `secret_memory_ttl_seconds` setting with default `0`.
+- `0` keeps the D089 behavior: a verified password is removed after login.
+- A positive value retains the submitted password for that many seconds,
+  measured from submission, so a new upstream connection can use it without
+  asking Secret Service.
+- Stored credential material is encrypted with a random process-local key and
+  plaintext buffers are zeroized.
+- Expired entries are removed by a periodic reaper and are never returned by a
+  lookup, even if the reaper has not run.
+- Tests cover expiry, zero retention, encrypted round trips, wrong-key failure,
+  and control-plane retention.
+- Document the limitation that a full process-memory compromise exposes the
+  process key as well as the ciphertext.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/auth/secret_memory.rs` seals credential bytes with AES-256-GCM
+  (`ring`) under a random process key held in `Zeroizing`.
+- `src/auth.rs` stores `EncryptedCredential` entries, supports
+  `set_with_ttl`, purges expired entries on access and through
+  `purge_expired`, and keeps retained passwords available across lookups.
+- `src/control.rs` stores a verified password with the configured TTL after a
+  successful login; zero TTL keeps the one-use removal path.
+- `src/main.rs` starts a bounded reaper for positive TTLs and aborts it during
+  shutdown.
+- `src/config/settings.rs` and `src/config/file.rs` parse
+  `secret_memory_ttl_seconds`.
+- `README.md` and `DESIGN.md` §10.4.2 document the AES-256-GCM construction,
+  the process-local key, nonce generation, zeroization, persistence boundary,
+  and the full-process-memory limitation.
+
+**Tests:**
+- `auth::secret_memory::tests::sealed_values_round_trip_without_exposing_plaintext`
+- `auth::secret_memory::tests::a_different_process_key_cannot_open_the_value`
+- `auth::tests::retained_password_is_available_until_expiry`
+- `auth::tests::zero_retention_keeps_the_password_one_use`
+- `control::tests::verified_password_is_retained_only_for_the_configured_ttl`
+- `upstream::credentials::tests::retained_password_is_offered_to_multiple_connections`
+- `config::file::tests::loads_global_settings_and_accounts_from_one_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`, `cargo check`, and
+`cargo clippy --all-targets --all-features -- -D warnings` passed.
+`cargo test` passed with 405 library tests and 48 integration tests (453
+passed total); the opt-in real-client test remained ignored. An earlier full
+run hit the pre-existing timing-sensitive
+`startup_reports_auth_command_without_prompting` test before the server printed
+its authentication report; the test passed alone and in the final full run.
+
+**Limitations:** The setting applies to password and auto-password
+submissions. OAuth refresh tokens and client-certificate private keys keep
+their existing runtime storage. The TTL is fixed from submission, not sliding.
+A full memory dump can recover both the key and the plaintext.
+
+---
+
+## G153 — Add positional policy CLI and global configuration editing ✅ Achieved
+
+**Decision links:** D099. **Milestone:** 42. **Dependencies:** G149.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4,
+§11.1.5.
+
+**Goal:** Replace the old flag-heavy policy editor with one positional grammar
+and let global policy defaults be changed through the same configuration file
+that holds the other global settings.
+
+**Acceptance criteria:**
+- `policy set -g OPTION VALUE` writes a global default in the configuration
+  file selected by `--config-file` or the per-user configuration file.
+- `policy set ACCOUNT -a OPTION VALUE` writes the account scope.
+- `policy set ACCOUNT MAILBOX OPTION VALUE` writes one mailbox override.
+- `policy unset` accepts the same scope prefixes without a value and removes
+  one option.
+- Global edits preserve unrelated keys and comments, validate with the startup
+  loader, and replace the file atomically.
+- The running server reloads global defaults from the configuration source.
+- Tests cover parsing, scope validation, global file editing, and control-plane
+  reload.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` defines typed option names, values, scope
+  parsing, and account/mailbox application.
+- `src/config/policy_edit.rs` adds atomic `set_global_policy` and
+  `unset_global_policy` TOML edits.
+- `src/cli.rs` replaces `PolicySetArgs` and `PolicyUnsetArgs` with positional
+  arguments and `-g`/`-a` scope flags.
+- `src/main.rs` dispatches global edits to the configuration file and account
+  or mailbox edits to the account record.
+- `src/control.rs` and `src/main.rs` reload global defaults from the
+  configuration source instead of keeping the startup snapshot.
+
+**Tests:**
+- `config::policy_command::tests::parses_all_three_set_scopes`
+- `config::policy_command::tests::rejects_scope_mismatches`
+- `config::policy_edit::tests::sets_and_unsets_global_policy_in_the_same_config_file`
+- `config::policy_edit::tests::rejects_an_account_only_option_at_global_scope`
+- `config::policy_edit::tests::creates_a_sync_policy_table_when_the_config_file_has_none`
+- `cli::tests::parses_global_policy_set_and_unset`
+- `cli::tests::parses_account_all_mailboxes_policy_set_and_unset`
+- `cli::tests::parses_mailbox_policy_set_and_unset`
+- `control::tests::reload_reads_global_policy_from_the_config_source`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 466 passed, 0 failed, and 1 ignored; the
+ignored test is the opt-in real-client test.
+
+**Limitations:** `connection_limit` is account-only and
+`storage_limit_bytes` is global or mailbox-only. `policy unset` removes one
+option; `policy reset` remains a milestone 40 addition.
+
+---
+
+## G154 — Demand-driven sync yields to interactive content fetch ✅ Achieved
+
+**Decision links:** D100. **Milestone:** 43. **Dependencies:** G138, G148.
+**Requirements/design:** `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7.
+
+**Goal:** Stop a client-demanded mailbox synchronization from holding the
+account's only upstream connection while a client waits for an uncached message
+body, which Claws Mail reports as a network failure.
+
+**Acceptance criteria:**
+- Client-demanded synchronization uses only unreserved connection capacity.
+- It observes the interactive waiter signal between metadata batches and
+  returns a yielded result.
+- A yielded demand is requeued rather than cleared.
+- The interactive fetch can reuse the authenticated session and complete
+  within `interactive_max_wait_seconds`.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/upstream/session_pool.rs` adds `try_checkout_background`, which returns
+  `None` when only reserved capacity remains and still permits a one-connection
+  account to run background work.
+- `src/upstream/sync.rs::sync_demanded_mailbox_with_pool` uses the unreserved
+  checkout, passes the interactive waiter counter into `AccountSyncContext`, and
+  returns `false` for `Yielded` or `Preempted` so the worker requeues the demand.
+- `src/sync/runtime.rs` documents and logs the requeue path.
+
+**Tests:**
+- `upstream::session_pool::tests::try_background_checkout_leaves_the_reserve_free`
+- `upstream::sync::tests::demanded_sync_yields_to_an_interactive_fetch_and_is_requeued`
+- `upstream::sync::tests::pooled_demand_reuses_session_and_respects_connection_limit`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 466 passed, 0 failed, and 1 ignored. An earlier
+run hit the pre-existing timing-sensitive
+`startup_reports_auth_command_without_prompting` test once; the test passed on
+its own and in the full rerun.
+
+**Limitations:** The interactive wait remains bounded by
+`interactive_max_wait_seconds`; a single upstream command that itself exceeds
+that bound still returns `NO [UNAVAILABLE]`.
+
+---
+
+## G155 — Manage secret memory TTL through the policy CLI ✅ Achieved
+
+**Decision links:** D101. **Milestone:** 44. **Dependencies:** G152, G153.
+**Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
+
+**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with the
+same global policy command used for other configuration defaults, using a short
+option name.
+
+**Acceptance criteria:**
+- `policy set -g secret-ttl SECONDS` writes the top-level
+  `secret_memory_ttl_seconds` key in the selected configuration file.
+- `policy unset -g secret-ttl` removes the key.
+- `secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
+  `secret_memory_ttl_seconds` are accepted.
+- Account and mailbox scope reject the option.
+- A running server reloads the value and applies it to new credential
+  retention decisions.
+- The credential reaper runs after a reload from zero to a positive value.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` adds `PolicyOption::SecretMemoryTtlSeconds`
+  with aliases, global-only scope, and the top-level configuration key.
+- `src/control.rs` stores the runtime TTL in an atomic and updates it during
+  control-plane reload from the configuration source.
+- `src/main.rs` always starts the credential reaper, exposes the setting in
+  `config show`, and includes it in `policy show`.
+- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the CLI.
+
+**Tests:**
+- `config::policy_command::tests::parses_secret_ttl_aliases_at_global_scope_only`
+- `control::tests::reload_reads_global_policy_from_the_config_source`
+- `auth::tests::clear_expiring_keeps_non_expiring_credentials`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 468 passed, 0 failed, and 1 ignored.
+
+**Limitations:** The setting is global-only. It does not change the existing
+threat model: a full process-memory compromise still recovers the sealing key.
+
+---
+
+## G156 — Policy CLI discoverability and readable policy tables ✅ Achieved
+
+**Decision links:** D102. **Milestone:** 45. **Dependencies:** G153, G155.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4.
+
+**Goal:** Make the policy CLI self-explanatory and make `policy show` easy to
+read at a glance.
+
+**Acceptance criteria:**
+- `policy set -h` and `policy unset -h` list every option with its scope and
+  description.
+- CLI option names use hyphens, not underscores.
+- `policy show` prints aligned option/value tables for global, account, and
+  mailbox scope instead of raw JSON.
+- `policy show --json` keeps the existing machine-readable output.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/cli.rs` adds the shared `POLICY_OPTION_HELP` table and attaches it to
+  `policy set` and `policy unset`.
+- `src/config/policy_command.rs` makes hyphenated names canonical and keeps a
+  separate TOML key mapping, so configuration files still use underscores.
+- `src/main.rs` renders the effective policy as aligned tables and formats
+  values with units such as `365 days`, `20 s`, `4 KiB`, `unlimited`, and
+  `disabled`.
+- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the hyphenated CLI
+  spelling and the table output.
+
+**Tests:**
+- `tests::policy_table_uses_hyphenated_names_and_friendly_values`
+- `tests::policy_table_skips_fields_not_present_in_account_policy`
+- `tests/control_plane.rs::policy_set_help_lists_hyphenated_options_and_scopes`
+- `tests/control_plane.rs::policy_show_prints_readable_tables`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 472 passed, 0 failed, and 1 ignored.
+
+**Limitations:** `policy show --json` deliberately keeps underscore keys for
+backward compatibility with existing scripts.
+
+---
+
+## G157 — Scoped policy display and global config CLI ✅ Achieved
+
+**Decision links:** D103. **Milestone:** 46. **Dependencies:** G153, G155, G156.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9.
+
+**Goal:** Let operators narrow `policy show` to an account, mailbox, or option,
+and manage non-secret global startup settings through `config set` and
+`config unset`.
+
+**Acceptance criteria:**
+- `policy show` shows global policy and all accounts.
+- `policy show ACCOUNT` shows the account table and configured mailboxes.
+- `policy show ACCOUNT MAILBOX` shows that mailbox table.
+- `policy show ACCOUNT MAILBOX OPTION` prints one effective value.
+- `config show` prints startup settings and accounts as tables.
+- `config show OPTION` prints one value; `--json` keeps machine output.
+- `config set OPTION VALUE` and `config unset OPTION` edit and validate the
+  global configuration file.
+- `config set -h` lists every editable startup option.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` adds `PolicyShowTarget` and
+  `parse_show_arguments`.
+- `src/config/config_command.rs` defines the editable `ConfigOption` set and
+  typed values.
+- `src/config/config_edit.rs` performs atomic, validated configuration edits.
+- `src/cli.rs` adds scoped `policy show` arguments and `config set`, `unset`,
+  and scoped `show` commands with option help tables.
+- `src/main.rs` renders scoped policy tables, configuration tables, and the
+  `config set`/`unset` commands.
+
+**Tests:**
+- `config::policy_command::tests::parses_policy_show_scopes`
+- `config::config_command::tests::parses_hyphenated_names_and_values`
+- `config::config_edit::tests::sets_and_unsets_global_config_values`
+- `config::config_edit::tests::invalid_config_edit_leaves_the_file_unchanged`
+- `tests/control_plane.rs::policy_show_prints_readable_tables`
+- `tests/control_plane.rs::config_set_help_lists_hyphenated_options`
+- `tests/control_plane.rs::config_show_prints_tables_and_single_values`
+- `tests/control_plane.rs::config_set_and_unset_manage_startup_settings`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
+
+**Limitations:** `config set` manages non-secret startup settings only. It does
+not edit credentials, tokens, database paths, storage paths, TLS paths, or
+internal listener settings. Startup settings apply after restart; policy
+changes continue to reload through the control socket.
+
+---
 
 # 16. Completion criteria
 

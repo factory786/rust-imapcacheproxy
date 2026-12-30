@@ -80,7 +80,7 @@
           <label>OAuth client ID <input name="oauth_client_id" autocomplete="off"></label>
           <label>OAuth scope <input name="oauth_scope" autocomplete="off"></label>
         </div>
-        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database or runtime credential store. Passwords authenticate a reused IMAP session immediately and are not kept afterwards. After a successful login you are asked whether to save the password in the system keyring.</p>
+        <p class="hint">The server must be running. Secrets are sent over the local control socket and are never stored in the database. Passwords authenticate a reused IMAP session immediately and are not kept afterwards by default; if secret_memory_ttl_seconds is configured, they are sealed in process memory until they expire. After a successful login you are asked whether to save the password in the system keyring.</p>
         <button type="submit">Authenticate for this server run</button>
       </form>
 

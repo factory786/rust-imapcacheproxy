@@ -695,7 +695,7 @@ impl NativeApp {
             }
         }
         ui.label(
-            "The password is used once to verify this login and is not kept for later connections. After a successful login you can choose to save it in the system keyring.",
+            "By default the password is used once to verify this login and is not kept for later connections. If secret_memory_ttl_seconds is configured, it is sealed in process memory until it expires. After a successful login you can choose to save it in the system keyring.",
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -783,7 +783,7 @@ impl NativeApp {
                     text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
                 });
             ui.label(
-                "Passwords are used once to verify this login and adopt the session; they are not kept in server memory or the runtime credential store. After a successful login you are asked whether to save the password in the system keyring.",
+                "Passwords verify this login and adopt the session. By default they are not kept in server memory or the runtime credential store; if secret_memory_ttl_seconds is configured, they are sealed in process memory until they expire. After a successful login you are asked whether to save the password in the system keyring.",
             );
             ui.checkbox(
                 &mut self.auth_form.save_password,

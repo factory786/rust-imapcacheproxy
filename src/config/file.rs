@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 use super::accounts_file::{account_config, AccountEntry};
-use super::settings::{Config, RetentionConfig};
+use super::settings::{Config, GlobalSyncPolicyConfig, RetentionConfig};
 
 #[derive(Debug, Default, Deserialize)]
 struct ConfigFile {
@@ -34,6 +34,8 @@ struct ConfigFile {
     cached_only_serving: Option<bool>,
     #[serde(default)]
     log_level: Option<String>,
+    #[serde(default)]
+    secret_memory_ttl_seconds: Option<u64>,
     user: Option<String>,
     data: Option<PathBuf>,
     #[serde(alias = "database-path")]
@@ -44,6 +46,8 @@ struct ConfigFile {
     content_retention_days: Option<u64>,
     #[serde(default)]
     storage_limit_bytes: Option<u64>,
+    #[serde(default)]
+    sync_policy: GlobalSyncPolicyEntry,
     #[serde(default)]
     sync_listen: Option<std::net::SocketAddr>,
     #[serde(default)]
@@ -56,6 +60,24 @@ struct ConfigFile {
     rpc_max_frame_bytes: Option<u64>,
     #[serde(default)]
     accounts: Vec<AccountEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlobalSyncPolicyEntry {
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
+    download_recent_days: Option<u64>,
+    #[serde(default)]
+    download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
+    interactive_reserve_connections: Option<u16>,
 }
 
 fn expand_home(path: PathBuf) -> Result<PathBuf> {
@@ -125,6 +147,21 @@ pub(crate) fn load_config_file_with_paths(
         local_user: file.user,
         database_path,
         storage_path,
+        sync_policy: GlobalSyncPolicyConfig {
+            headers_recent_days: file.sync_policy.headers_recent_days,
+            download_recent_days: file.sync_policy.download_recent_days,
+            download_on_demand: file.sync_policy.download_on_demand.unwrap_or(true),
+            interactive_priority: file.sync_policy.interactive_priority.unwrap_or(true),
+            interactive_max_wait_seconds: file
+                .sync_policy
+                .interactive_max_wait_seconds
+                .unwrap_or(defaults.sync_policy.interactive_max_wait_seconds),
+            interactive_max_bytes: file.sync_policy.interactive_max_bytes.unwrap_or(0),
+            interactive_reserve_connections: file
+                .sync_policy
+                .interactive_reserve_connections
+                .unwrap_or(defaults.sync_policy.interactive_reserve_connections),
+        },
         retention: RetentionConfig {
             content_retention: file
                 .content_retention_days
@@ -155,6 +192,10 @@ pub(crate) fn load_config_file_with_paths(
             .unwrap_or(defaults.reload_interval)
             .max(Duration::from_secs(1)),
         log_level: file.log_level.unwrap_or(defaults.log_level),
+        secret_memory_ttl: file
+            .secret_memory_ttl_seconds
+            .map(Duration::from_secs)
+            .unwrap_or(defaults.secret_memory_ttl),
         sync_listen: file.sync_listen,
         sync_token: None,
         sync_max_literal_bytes: file
@@ -205,6 +246,7 @@ database_path = "data/test.db"
 storage_path = "data/test-messages"
 content_retention_days = 30
 storage_limit_bytes = 4096
+secret_memory_ttl_seconds = 3600
 
 [[accounts]]
 name = "work"
@@ -232,6 +274,7 @@ auth_reference = "work-credentials"
             Duration::from_secs(7200)
         );
         assert_eq!(config.log_level, "debug");
+        assert_eq!(config.secret_memory_ttl, Duration::from_secs(3600));
         assert_eq!(config.accounts.len(), 1);
         assert_eq!(config.accounts[0].name, "work");
         assert_eq!(
@@ -262,6 +305,7 @@ auth_reference = "work-credentials"
             defaults.full_reconciliation_interval
         );
         assert_eq!(config.log_level, defaults.log_level);
+        assert_eq!(config.secret_memory_ttl, Duration::ZERO);
     }
     #[test]
     fn local_tls_requires_both_certificate_and_key() {

@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::config::{load_config_file_with_paths, Config, SecurityMode, SyncToken};
+use crate::config::{
+    load_config_file_with_paths, parse_set_arguments, parse_show_arguments, parse_unset_arguments,
+    Config, PolicyOption, PolicyShowTarget, PolicyTarget, PolicyValue, SecurityMode, SyncToken,
+};
 use crate::error::Error;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -87,6 +90,14 @@ pub struct PolicyDatabaseArgs {
 }
 
 impl PolicyDatabaseArgs {
+    pub fn config_path(&self) -> Result<PathBuf> {
+        match &self.config_file {
+            Some(path) => Ok(path.clone()),
+            None => default_user_config(std::env::home_dir().as_deref())?
+                .context("no configuration file found; pass --config-file"),
+        }
+    }
+
     pub fn load(&self) -> Result<Config> {
         ConfigArgs {
             config_file: self.config_file.clone(),
@@ -500,12 +511,44 @@ pub struct AccountListArgs {
     pub output: OutputArgs,
 }
 
+const CONFIG_OPTION_HELP: &str = r#"Configuration options (global config file only):
+  OPTION                                  VALUE            DESCRIPTION
+  local-addr                              IP:PORT          Local IMAP listener address
+  allow-external-listener                 true/false       Permit a non-loopback listener
+  max-fetch-bytes                         BYTES            Largest FETCH section buffered
+  max-concurrent-fetches                  COUNT            Concurrent FETCH limit
+  polling-interval-seconds                SECONDS          Background poll interval
+  full-reconciliation-interval-seconds    SECONDS          Full reconciliation interval
+  reload-interval-seconds                 SECONDS          Configuration reload check interval
+  cached-only-serving                     true/false       Serve retained cached-only accounts
+  log-level                               FILTER           Default log filter
+  control-socket                          PATH             Unix control socket path
+
+Examples:
+  imapcacheproxy config set polling-interval-seconds 120 --yes
+  imapcacheproxy config set log-level debug --yes
+  imapcacheproxy config unset polling-interval-seconds --yes
+
+Run `imapcacheproxy config show` to see effective values. These are startup
+settings; restart the server after changing them.
+"#;
+
 #[derive(Args, Debug, Clone)]
 pub struct PolicyShowArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
+    /// Account, mailbox, and option to show: `ACCOUNT`, `ACCOUNT MAILBOX`, or
+    /// `ACCOUNT MAILBOX OPTION`.
+    #[arg(value_name = "ARG", num_args = 0..)]
+    pub arguments: Vec<String>,
     #[command(flatten)]
     pub output: OutputArgs,
+}
+
+impl PolicyShowArgs {
+    pub fn parse_target(&self) -> Result<PolicyShowTarget> {
+        Ok(parse_show_arguments(&self.arguments)?)
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -526,46 +569,93 @@ impl PolicyFileArgs {
     }
 }
 
+const POLICY_OPTION_HELP: &str = r#"Policy options (use hyphens, not underscores):
+  OPTION                            SCOPE                     DESCRIPTION
+  connection-limit                  account                   Maximum upstream connections (0-65535)
+  interactive-reserve-connections   global, account           Connections kept free for interactive work
+  headers-recent-days               global, account, mailbox  Days of raw headers to prefetch
+  download-recent-days              global, account, mailbox  Days of complete bodies to prefetch
+  download-on-demand                global, account, mailbox  Fetch a missing body on client demand (true/false)
+  interactive-priority              global, account, mailbox  Let interactive fetches preempt background sync (true/false)
+  interactive-max-wait-seconds      global, account, mailbox  Maximum seconds an interactive fetch waits
+  interactive-max-bytes             global, account, mailbox  Largest interactive body; 0 = unlimited
+  content-retention-days            global, account, mailbox  Evict content older than this many days; 0 = disabled
+  storage-limit-bytes               global, mailbox           Evict oldest content above this size; 0 = unlimited
+  secret-ttl                        global                    Retain submitted passwords in encrypted memory; 0 = disabled
+
+Scopes:
+  -g OPTION VALUE                  Update global defaults in the configuration file
+  ACCOUNT -a OPTION VALUE          Update the account and all its mailboxes
+  ACCOUNT MAILBOX OPTION VALUE     Update one mailbox override
+
+For `policy unset`, omit VALUE.
+
+Examples:
+  imapcacheproxy policy set -g headers-recent-days 365 --yes
+  imapcacheproxy policy set -g secret-ttl 3600 --yes
+  imapcacheproxy policy set work -a download-recent-days 14 --yes
+  imapcacheproxy policy set work INBOX download-on-demand false --yes
+  imapcacheproxy policy unset work INBOX storage-limit-bytes --yes
+"#;
+
 #[derive(Args, Debug, Clone)]
+#[command(after_help = POLICY_OPTION_HELP)]
 pub struct PolicySetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,
-    /// Account name containing the mailbox.
-    #[arg(long)]
-    pub account: String,
-    /// Mailbox name to override.
-    #[arg(long)]
-    pub mailbox: String,
-    /// Proactive download window in days; 0 means all messages.
-    #[arg(long)]
-    pub download_recent_days: Option<u64>,
-    /// Whether a cache miss may fetch content from upstream.
-    #[arg(long)]
-    pub download_on_demand: Option<bool>,
-    /// Age-based content retention in days; 0 disables retention.
-    #[arg(long, id = "policy_content_retention_days")]
-    pub content_retention_days: Option<u64>,
-    /// Complete-content byte limit for the mailbox; 0 disables it.
-    #[arg(long, id = "policy_storage_limit_bytes")]
-    pub storage_limit_bytes: Option<u64>,
-    /// Confirm updating the account record.
-    #[arg(long)]
+    /// Update global defaults in the configuration file.
+    #[arg(short = 'g', long = "global")]
+    pub global: bool,
+    /// Apply the option to the account and all its mailboxes.
+    #[arg(short = 'a', long = "all-mailboxes")]
+    pub all_mailboxes: bool,
+    /// Scope, option, and value: `-g OPTION VALUE`,
+    /// `ACCOUNT -a OPTION VALUE`, or `ACCOUNT MAILBOX OPTION VALUE`.
+    #[arg(value_name = "ARG", num_args = 1..)]
+    pub arguments: Vec<String>,
+    /// Confirm the policy change.
+    #[arg(short = 'y', long)]
     pub yes: bool,
 }
 
+impl PolicySetArgs {
+    pub fn parse_target(&self) -> Result<(PolicyTarget, PolicyOption, PolicyValue)> {
+        Ok(parse_set_arguments(
+            self.global,
+            self.all_mailboxes,
+            &self.arguments,
+        )?)
+    }
+}
+
 #[derive(Args, Debug, Clone)]
+#[command(after_help = POLICY_OPTION_HELP)]
 pub struct PolicyUnsetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,
-    /// Account name containing the mailbox.
-    #[arg(long)]
-    pub account: String,
-    /// Mailbox name whose override is removed.
-    #[arg(long)]
-    pub mailbox: String,
-    /// Confirm updating the account record.
-    #[arg(long)]
+    /// Update global defaults in the configuration file.
+    #[arg(short = 'g', long = "global")]
+    pub global: bool,
+    /// Remove the override for the account and all its mailboxes.
+    #[arg(short = 'a', long = "all-mailboxes")]
+    pub all_mailboxes: bool,
+    /// Scope and option: `-g OPTION`, `ACCOUNT -a OPTION`, or
+    /// `ACCOUNT MAILBOX OPTION`.
+    #[arg(value_name = "ARG", num_args = 1..)]
+    pub arguments: Vec<String>,
+    /// Confirm the policy change.
+    #[arg(short = 'y', long)]
     pub yes: bool,
+}
+
+impl PolicyUnsetArgs {
+    pub fn parse_target(&self) -> Result<(PolicyTarget, PolicyOption)> {
+        Ok(parse_unset_arguments(
+            self.global,
+            self.all_mailboxes,
+            &self.arguments,
+        )?)
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -639,10 +729,55 @@ pub enum ServerCommand {
     NotifyTest(HealthArgs),
 }
 
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigShowArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Show one configuration option instead of the full configuration.
+    #[arg(value_name = "OPTION")]
+    pub option: Option<String>,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigSetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Configuration option to set.
+    #[arg(value_name = "OPTION")]
+    pub option: String,
+    /// New value for the option.
+    #[arg(value_name = "VALUE")]
+    pub value: String,
+    /// Confirm the configuration change.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigUnsetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Configuration option to remove.
+    #[arg(value_name = "OPTION")]
+    pub option: String,
+    /// Confirm the configuration change.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ConfigCommand {
-    /// Print the resolved configuration with secrets omitted.
-    Show(HealthArgs),
+    /// Show the resolved configuration with secrets omitted.
+    Show(ConfigShowArgs),
+    /// Set one global configuration option in the configuration file.
+    Set(ConfigSetArgs),
+    /// Remove one global configuration option so its default applies.
+    Unset(ConfigUnsetArgs),
     /// Validate the resolved configuration.
     Validate(HealthArgs),
 }
@@ -679,9 +814,9 @@ pub enum AccountCommand {
 pub enum PolicyCommand {
     /// Show effective account and mailbox policy.
     Show(PolicyShowArgs),
-    /// Set or create a mailbox policy override.
+    /// Set one global, account, or mailbox policy option.
     Set(PolicySetArgs),
-    /// Remove a mailbox policy override.
+    /// Remove one global, account, or mailbox policy option.
     Unset(PolicyUnsetArgs),
     /// Validate a configuration file without writing.
     Validate(PolicyValidateArgs),
@@ -1060,39 +1195,31 @@ mod tests {
         .is_err());
     }
     #[test]
-    fn parses_policy_set_and_unset() {
+    fn parses_global_policy_set_and_unset() {
         let cli = Cli::try_parse_from([
             "imapcacheproxy",
             "policy",
             "set",
             "--config-file",
             "config.toml",
-            "--account",
-            "work",
-            "--mailbox",
-            "INBOX",
-            "--download-recent-days",
-            "7",
-            "--download-on-demand",
-            "false",
-            "--content-retention-days",
-            "90",
-            "--storage-limit-bytes",
-            "4096",
-            "--yes",
+            "-g",
+            "headers_recent_days",
+            "30",
+            "-y",
         ])
         .unwrap();
         match cli.command {
             Some(Command::Policy {
                 command: PolicyCommand::Set(args),
             }) => {
-                assert_eq!(args.account, "work");
-                assert_eq!(args.mailbox, "INBOX");
-                assert_eq!(args.download_recent_days, Some(7));
-                assert_eq!(args.download_on_demand, Some(false));
-                assert_eq!(args.content_retention_days, Some(90));
-                assert_eq!(args.storage_limit_bytes, Some(4096));
+                assert!(args.global);
+                assert!(!args.all_mailboxes);
+                assert_eq!(args.arguments, ["headers_recent_days", "30"]);
                 assert!(args.yes);
+                let (target, option, value) = args.parse_target().unwrap();
+                assert_eq!(target, PolicyTarget::Global);
+                assert_eq!(option, PolicyOption::HeadersRecentDays);
+                assert_eq!(value, PolicyValue::U64(30));
             }
             _ => panic!("unexpected command"),
         }
@@ -1103,19 +1230,140 @@ mod tests {
             "unset",
             "--config-file",
             "config.toml",
-            "--account",
-            "work",
-            "--mailbox",
-            "INBOX",
+            "-g",
+            "content_retention_days",
             "--yes",
         ])
         .unwrap();
-        assert!(matches!(
-            cli.command,
+        match cli.command {
             Some(Command::Policy {
-                command: PolicyCommand::Unset(_)
-            })
-        ));
+                command: PolicyCommand::Unset(args),
+            }) => {
+                assert!(args.global);
+                assert_eq!(args.arguments, ["content_retention_days"]);
+                let (target, option) = args.parse_target().unwrap();
+                assert_eq!(target, PolicyTarget::Global);
+                assert_eq!(option, PolicyOption::ContentRetentionDays);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn parses_account_all_mailboxes_policy_set_and_unset() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "set",
+            "work",
+            "-a",
+            "connection_limit",
+            "4",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Set(args),
+            }) => {
+                assert!(args.all_mailboxes);
+                let (target, option, value) = args.parse_target().unwrap();
+                assert_eq!(
+                    target,
+                    PolicyTarget::Account {
+                        account: "work".to_string()
+                    }
+                );
+                assert_eq!(option, PolicyOption::ConnectionLimit);
+                assert_eq!(value, PolicyValue::U16(4));
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "unset",
+            "work",
+            "-a",
+            "download_on_demand",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Unset(args),
+            }) => {
+                let (target, option) = args.parse_target().unwrap();
+                assert_eq!(
+                    target,
+                    PolicyTarget::Account {
+                        account: "work".to_string()
+                    }
+                );
+                assert_eq!(option, PolicyOption::DownloadOnDemand);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn parses_mailbox_policy_set_and_unset() {
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "set",
+            "work",
+            "INBOX/Archive",
+            "storage_limit_bytes",
+            "4096",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Set(args),
+            }) => {
+                let (target, option, value) = args.parse_target().unwrap();
+                assert_eq!(
+                    target,
+                    PolicyTarget::Mailbox {
+                        account: "work".to_string(),
+                        mailbox: "INBOX/Archive".to_string()
+                    }
+                );
+                assert_eq!(option, PolicyOption::StorageLimitBytes);
+                assert_eq!(value, PolicyValue::U64(4096));
+            }
+            _ => panic!("unexpected command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "imapcacheproxy",
+            "policy",
+            "unset",
+            "work",
+            "INBOX/Archive",
+            "storage_limit_bytes",
+            "--yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Policy {
+                command: PolicyCommand::Unset(args),
+            }) => {
+                let (target, option) = args.parse_target().unwrap();
+                assert_eq!(
+                    target,
+                    PolicyTarget::Mailbox {
+                        account: "work".to_string(),
+                        mailbox: "INBOX/Archive".to_string()
+                    }
+                );
+                assert_eq!(option, PolicyOption::StorageLimitBytes);
+            }
+            _ => panic!("unexpected command"),
+        }
     }
 
     #[test]

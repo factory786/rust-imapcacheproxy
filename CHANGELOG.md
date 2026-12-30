@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, and D080.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, D102, and D103.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,8 +11,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `policy show` now accepts positional scopes: `ACCOUNT`, `ACCOUNT MAILBOX`,
+  and `ACCOUNT MAILBOX OPTION`. `config show` prints startup settings and
+  accounts as aligned tables, `config show OPTION` prints one value, and
+  `--json` keeps machine-readable output. `config set OPTION VALUE` and
+  `config unset OPTION` edit a curated set of non-secret startup settings with
+  the same atomic validation as policy edits (G157; D103).
+- `policy set` and `policy unset` now use one positional scope grammar:
+  `-g OPTION VALUE`, `ACCOUNT -a OPTION VALUE`, and
+  `ACCOUNT MAILBOX OPTION VALUE` (or the same prefixes without a value for
+  `unset`). `-g` edits global defaults in the configuration file that holds
+  `user`, `data`, `database-path`, and `storage-path`; account and mailbox
+  forms continue to update the account record. The editor preserves unrelated
+  keys and comments, validates before replacing the file, and the running
+  server now re-reads global defaults from the configuration source on reload
+  (G153; D099).
+- Sync policy now exposes global, account, and mailbox header windows, a
+  30-day body default, and interactive controls (`interactive_priority`,
+  `interactive_max_wait_seconds`, `interactive_max_bytes`, and
+  `interactive_reserve_connections`). `policy set`, `policy show`, JSON
+  output, health output, and account serialization report the new fields
+  (G145; D091, D094).
+- Submitted passwords can now be retained in encrypted process memory for a
+  fixed period. `secret_memory_ttl_seconds = 0` keeps the one-use behavior; a
+  positive value seals the verified password with AES-256-GCM under a random
+  process key and lets new connections reuse it until expiry. A periodic reaper
+  removes expired entries. The key is memory-only, so this does not protect
+  against a full process-memory compromise (G152; D098).
+- Account and mailbox policy now live in the account record in the metadata
+  database, while global defaults stay in the configuration file. `policy set`
+  without `--mailbox` edits account fields, including `connection_limit` and
+  `interactive_reserve_connections`; `policy unset` without `--mailbox` resets
+  account overrides. The `[[accounts]]` TOML sections remain an import/export
+  and legacy bootstrap format (G149; D097).
+- An uncached interactive `FETCH BODY[]`/partial fetch now outranks a
+  background synchronization pass. The pool reserves connection capacity for
+  interactive work, the background pass yields at a mailbox boundary and
+  checks its authenticated session in, and a fetch that cannot complete
+  within `interactive_max_wait_seconds` returns a tagged temporary failure
+  instead of waiting for the client to time out (G148; D093, D094).
 - Upstream passwords submitted through `auth start` are used for one real IMAP
-  login and are never added to the runtime credential store. Scheduled sync,
+  login and, by default, are not added to the runtime credential store. With
+  `secret_memory_ttl_seconds` they are sealed there until expiry. Scheduled sync,
   client-demanded sync, and lazy content fetches reuse the adopted authenticated
   session after the password is gone. Secret Service persistence stays opt-in
   after successful login, `auth revoke` invalidates the session and reports a
@@ -34,11 +74,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime loading (G144; D087, D088).
 
 ### Fixed
-
+- `policy set -h` and `policy unset -h` now list every option with its scope
+  and description, using hyphenated names. `policy show` prints aligned
+  option/value tables with friendly units; `--json` keeps the existing
+  machine-readable output. Configuration files continue to use underscore
+  keys (G156; D102).
+- `policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl` now
+  manage `secret_memory_ttl_seconds` in the shared configuration file. The
+  aliases `secret_ttl`, `sttl`, `ttl`, and `secret_memory_ttl_seconds` are
+  accepted; account and mailbox scopes reject the option. A running server
+  reloads the value, reloading to zero clears retained finite-lifetime entries,
+  and the credential reaper now runs even when the startup value is zero
+  (G155; D101).
+- A client-demanded mailbox synchronization now counts as background work for
+  interactive priority. It uses only unreserved connection capacity, yields
+  between metadata batches when an interactive body fetch is waiting, and
+  requeues the demand instead of dropping it. This prevents a click on an
+  uncached message from waiting behind the demand worker until Claws Mail
+  reports a network failure (G154; D100).
+- Clicking an uncached message in Claws Mail no longer reports a network
+  failure while a background pass holds the account's only upstream
+  connection. The interactive `FETCH BODY[]` now stops the pass between
+  upstream commands, reuses the checked-in authenticated session, and is
+  bounded by the interactive wait instead of hanging until the client
+  disconnects. A transient rustls EOF (`peer closed connection without sending
+  TLS close_notify`) is retried once within the same wait budget instead of
+  failing the fetch immediately (G148; D093, D094).
 - The native authentication prompt no longer claims that secrets are held in
-  server memory. Both authentication views now state that a password is used
-  once for the login, is not retained, and can be saved in the system keyring
-  only if the operator approves (G143; D090).
+  server memory. Both authentication views state that a password is used for
+  the login, is not retained by default, can be retained only when
+  `secret_memory_ttl_seconds` is configured, and can be saved in the system
+  keyring only if the operator approves (G143, G152; D090, D098).
 - An unsynchronized mailbox no longer appears as a completed empty mailbox.
   `SELECT`/`EXAMINE` waits up to ten seconds for demand, then returns
   `NO [UNAVAILABLE]` with the last synchronization error. A mailbox that
@@ -124,6 +190,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The password-retention documentation now describes the AES-256-GCM
+  construction explicitly: a process-local 256-bit key from `OsRng`, a fresh
+  96-bit nonce per value, `ring` AEAD, zeroized key and buffers, no persistence,
+  and the fixed TTL. The limitation remains that a full process-memory
+  compromise recovers the key as well as the ciphertext (G152; D098).
 - A failed desktop notification no longer starts the deduplication cooldown,
   and startup notification attempts retry briefly while a notification daemon
   starts (G130; D068).
