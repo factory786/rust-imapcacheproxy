@@ -694,7 +694,9 @@ impl NativeApp {
                 }
             }
         }
-        ui.label("Secrets are held in server memory and are not written to disk.");
+        ui.label(
+            "The password is used once to verify this login and is not kept for later connections. After a successful login you can choose to save it in the system keyring.",
+        );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Sign in").clicked() {
@@ -780,7 +782,9 @@ impl NativeApp {
                     text_field(ui, "OAuth client ID", &mut self.auth_form.oauth_client_id);
                     text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
                 });
-            ui.label("Passwords are used only to verify and adopt the authenticated session; the in-memory credential store is not populated.");
+            ui.label(
+                "Passwords are used once to verify this login and adopt the session; they are not kept in server memory or the runtime credential store. After a successful login you are asked whether to save the password in the system keyring.",
+            );
             ui.checkbox(
                 &mut self.auth_form.save_password,
                 "Save the password without asking after verification",

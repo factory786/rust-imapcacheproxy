@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The native authentication prompt no longer claims that secrets are held in
+  server memory. Both authentication views now state that a password is used
+  once for the login, is not retained, and can be saved in the system keyring
+  only if the operator approves (G143; D090).
 - An unsynchronized mailbox no longer appears as a completed empty mailbox.
   `SELECT`/`EXAMINE` waits up to ten seconds for demand, then returns
   `NO [UNAVAILABLE]` with the last synchronization error. A mailbox that
