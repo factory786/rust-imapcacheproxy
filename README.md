@@ -273,18 +273,17 @@ pool. By default the password is not retained in the runtime `CredentialStore`.
 Set `secret_memory_ttl_seconds` to a positive value to keep the verified
 password in encrypted process memory for that many seconds from submission, so
 a later new connection can avoid another Secret Service unlock. `0` preserves
-the one-use behavior. Set it through the global policy CLI:
+the one-use behavior. Set it through the global configuration CLI:
 
 ```sh
-imapcacheproxy policy set -g secret-ttl 3600 --yes
-imapcacheproxy policy unset -g secret-ttl --yes
+imapcacheproxy config set secret-ttl 3600 --yes
+imapcacheproxy config unset secret-ttl --yes
 ```
 
 `secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
 `secret_memory_ttl_seconds` are accepted names. The running server reloads the
-value from the same configuration file as the other global policy defaults.
-Setting it to zero also removes any password currently retained under a finite
-TTL. The TTL is fixed, not sliding. Scheduled sync, client-demanded sync, and lazy
+value immediately. Setting it to zero also removes any password currently
+retained under a finite TTL. The TTL is fixed, not sliding. Scheduled sync, client-demanded sync, and lazy
 content fetches reuse the session. New
 connections consult the system Secret Service through
 `PromptCredentialProvider`. Secret Service is written only after successful
@@ -634,12 +633,14 @@ default output is an aligned table; `--json` keeps the machine-readable form.
 imapcacheproxy config set polling-interval-seconds 120 --yes
 imapcacheproxy config set max-fetch-bytes 134217728 --yes
 imapcacheproxy config set log-level debug --yes
+imapcacheproxy config set secret-ttl 3600 --yes
 imapcacheproxy config unset polling-interval-seconds --yes
 ```
 
-These are startup settings. Restart the server after changing them. The editor
-validates the whole configuration file before replacing it, preserving unrelated
-keys and comments.
+Most of these are startup settings, so restart the server after changing them.
+`secret-ttl` reloads the running server immediately. The editor validates the
+whole configuration file before replacing it, preserving unrelated keys and
+comments.
 
 ### Configuration options
 
@@ -653,7 +654,7 @@ keys and comments.
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
-| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it. Set with `policy set -g secret-ttl SECONDS` |
+| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it. Set with `config set secret-ttl SECONDS` |
 | `--config-file` | `~/.config/imapcacheproxy/config.toml` if present | TOML file defining global application settings |
 | `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
 | `--database-path` | See path precedence above | Path to the metadata database |
@@ -839,7 +840,6 @@ configuration file without writing. `policy get`, `policy reset`, and
 | `connection-limit` | no | yes | no |
 | `content-retention-days` | yes | yes | yes |
 | `storage-limit-bytes` | yes | no | yes |
-| `secret-ttl` | yes | no | no |
 
 Global edits preserve the other keys in the configuration file, including
 `user`, `data`, `database-path`, and `storage-path`. The editor writes a
@@ -848,10 +848,10 @@ only after validation succeeds. Account and mailbox edits validate before
 updating the account record in the database. `policy unset` removes one option
 override; account `connection-limit` resets to its default of one, and a
 mailbox override is removed entirely when its last option is unset. The running
-server reloads the policy through the control socket. `secret-ttl` is a
-global-only alias for `secret_memory_ttl_seconds`; it writes the top-level TOML
-key and updates the running server's credential retention window. The command
-never reads credentials or message content.
+server reloads the policy through the control socket. The policy command never
+reads credentials or message content. The credential retention window is a
+global configuration setting, not a policy field; manage it with
+`config set secret-ttl SECONDS`.
 
 `policy show` accepts positional scope arguments. With no arguments it shows
 global policy plus every account and configured mailbox. `ACCOUNT` shows the
@@ -866,7 +866,6 @@ imapcacheproxy policy show work INBOX
 imapcacheproxy policy show work INBOX headers-recent-days
 imapcacheproxy policy show --json
 imapcacheproxy policy set -g headers-recent-days 365 --yes
-imapcacheproxy policy set -g secret-ttl 3600 --yes
 imapcacheproxy policy set work -a connection-limit 3 --yes
 imapcacheproxy policy set work -a download-recent-days 14 --yes
 imapcacheproxy policy set work INBOX download-on-demand false --yes

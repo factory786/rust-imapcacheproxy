@@ -19,7 +19,6 @@ pub enum PolicyOption {
     InteractiveMaxBytes,
     ContentRetentionDays,
     StorageLimitBytes,
-    SecretMemoryTtlSeconds,
 }
 
 impl PolicyOption {
@@ -36,15 +35,12 @@ impl PolicyOption {
             "interactive_max_bytes" => Ok(Self::InteractiveMaxBytes),
             "content_retention_days" => Ok(Self::ContentRetentionDays),
             "storage_limit_bytes" => Ok(Self::StorageLimitBytes),
-            "secret_memory_ttl_seconds" | "secret_ttl" | "secret_ttl_seconds" | "ttl" | "sttl" => {
-                Ok(Self::SecretMemoryTtlSeconds)
-            }
             _ => Err(Error::Config(format!(
                 "unknown policy option {input}; expected connection-limit, \
                  interactive-reserve-connections, headers-recent-days, \
                  download-recent-days, download-on-demand, interactive-priority, \
                  interactive-max-wait-seconds, interactive-max-bytes, \
-                 content-retention-days, storage-limit-bytes, or secret-ttl"
+                 content-retention-days, or storage-limit-bytes"
             ))),
         }
     }
@@ -61,7 +57,6 @@ impl PolicyOption {
             Self::InteractiveMaxBytes => "interactive-max-bytes",
             Self::ContentRetentionDays => "content-retention-days",
             Self::StorageLimitBytes => "storage-limit-bytes",
-            Self::SecretMemoryTtlSeconds => "secret-ttl",
         }
     }
 
@@ -77,7 +72,6 @@ impl PolicyOption {
             Self::InteractiveMaxBytes => "interactive_max_bytes",
             Self::ContentRetentionDays => "content_retention_days",
             Self::StorageLimitBytes => "storage_limit_bytes",
-            Self::SecretMemoryTtlSeconds => "secret_memory_ttl_seconds",
         }
     }
 
@@ -102,8 +96,7 @@ impl PolicyOption {
             | Self::InteractiveMaxWaitSeconds
             | Self::InteractiveMaxBytes
             | Self::ContentRetentionDays
-            | Self::StorageLimitBytes
-            | Self::SecretMemoryTtlSeconds => input
+            | Self::StorageLimitBytes => input
                 .parse::<u64>()
                 .map(PolicyValue::U64)
                 .map_err(|_| self.invalid_value(input, "a non-negative integer")),
@@ -122,15 +115,13 @@ impl PolicyOption {
     }
 
     pub fn allowed_for_account(self) -> bool {
-        !matches!(self, Self::StorageLimitBytes | Self::SecretMemoryTtlSeconds)
+        !matches!(self, Self::StorageLimitBytes)
     }
 
     pub fn allowed_for_mailbox(self) -> bool {
         !matches!(
             self,
-            Self::ConnectionLimit
-                | Self::InteractiveReserveConnections
-                | Self::SecretMemoryTtlSeconds
+            Self::ConnectionLimit | Self::InteractiveReserveConnections
         )
     }
 
@@ -141,10 +132,7 @@ impl PolicyOption {
         }
         Some((
             self.config_key(),
-            !matches!(
-                self,
-                Self::ContentRetentionDays | Self::StorageLimitBytes | Self::SecretMemoryTtlSeconds
-            ),
+            !matches!(self, Self::ContentRetentionDays | Self::StorageLimitBytes),
         ))
     }
 }
@@ -400,9 +388,7 @@ pub fn apply_to_account(
         PolicyOption::ContentRetentionDays => {
             account.retention.content_retention_days = Some(value.as_u64()?)
         }
-        PolicyOption::StorageLimitBytes | PolicyOption::SecretMemoryTtlSeconds => {
-            unreachable!("rejected above")
-        }
+        PolicyOption::StorageLimitBytes => unreachable!("rejected above"),
     }
     Ok(())
 }
@@ -429,9 +415,7 @@ pub fn unset_from_account(account: &mut AccountConfig, option: PolicyOption) -> 
         }
         PolicyOption::InteractiveMaxBytes => account.sync_policy.interactive_max_bytes = None,
         PolicyOption::ContentRetentionDays => account.retention.content_retention_days = None,
-        PolicyOption::StorageLimitBytes | PolicyOption::SecretMemoryTtlSeconds => {
-            unreachable!("rejected above")
-        }
+        PolicyOption::StorageLimitBytes => unreachable!("rejected above"),
     }
     Ok(())
 }
@@ -461,9 +445,9 @@ pub fn apply_to_mailbox(
             mailbox.content_retention_days = Some(value.as_u64()?)
         }
         PolicyOption::StorageLimitBytes => mailbox.storage_limit_bytes = Some(value.as_u64()?),
-        PolicyOption::ConnectionLimit
-        | PolicyOption::InteractiveReserveConnections
-        | PolicyOption::SecretMemoryTtlSeconds => unreachable!("rejected above"),
+        PolicyOption::ConnectionLimit | PolicyOption::InteractiveReserveConnections => {
+            unreachable!("rejected above")
+        }
     }
     Ok(())
 }
@@ -485,9 +469,9 @@ pub fn unset_from_mailbox(mailbox: &mut MailboxPolicyConfig, option: PolicyOptio
         PolicyOption::InteractiveMaxBytes => mailbox.interactive_max_bytes = None,
         PolicyOption::ContentRetentionDays => mailbox.content_retention_days = None,
         PolicyOption::StorageLimitBytes => mailbox.storage_limit_bytes = None,
-        PolicyOption::ConnectionLimit
-        | PolicyOption::InteractiveReserveConnections
-        | PolicyOption::SecretMemoryTtlSeconds => unreachable!("rejected above"),
+        PolicyOption::ConnectionLimit | PolicyOption::InteractiveReserveConnections => {
+            unreachable!("rejected above")
+        }
     }
     Ok(mailbox_is_empty(mailbox))
 }
@@ -581,39 +565,6 @@ mod tests {
         assert!(
             parse_show_arguments(&args(&["work", "INBOX", "headers-recent-days", "x"])).is_err()
         );
-    }
-
-    #[test]
-    fn parses_secret_ttl_aliases_at_global_scope_only() {
-        for alias in [
-            "secret-ttl",
-            "secret_ttl",
-            "sttl",
-            "ttl",
-            "secret_memory_ttl_seconds",
-            "secret-memory-ttl-seconds",
-        ] {
-            let (target, option, value) =
-                parse_set_arguments(true, false, &args(&[alias, "3600"])).unwrap();
-            assert_eq!(target, PolicyTarget::Global);
-            assert_eq!(option, PolicyOption::SecretMemoryTtlSeconds);
-            assert_eq!(value, PolicyValue::U64(3600));
-        }
-        assert_eq!(
-            PolicyOption::SecretMemoryTtlSeconds.global_config_key(),
-            Some(("secret_memory_ttl_seconds", false))
-        );
-        assert_eq!(
-            PolicyOption::HeadersRecentDays.name(),
-            "headers-recent-days"
-        );
-        assert_eq!(
-            PolicyOption::HeadersRecentDays.global_config_key(),
-            Some(("headers_recent_days", true))
-        );
-        let error =
-            parse_set_arguments(false, true, &args(&["work", "secret-ttl", "60"])).unwrap_err();
-        assert!(error.to_string().contains("not valid at account scope"));
     }
 
     #[test]

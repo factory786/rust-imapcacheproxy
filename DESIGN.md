@@ -1298,17 +1298,16 @@ The CLI, native GUI, and web GUI use the same policy service:
 - All mutations validate before writing and deliver the change through the
   control socket when the server is running.
 - `policy validate` checks without writing.
-- `policy set -g secret-ttl SECONDS` manages the global credential retention
-  window described in §10.4.2. `policy set -h` lists every option with its
-  scope and description.
+- `policy set -h` lists every option with its scope and description.
 - `config show` prints an aligned table of resolved startup settings and
   accounts. `config show OPTION` prints one value; `--json` keeps the
   machine-readable form.
 - `config set OPTION VALUE` and `config unset OPTION` edit the global
   configuration file. They cover non-secret startup settings such as
   `local-addr`, `max-fetch-bytes`, `max-concurrent-fetches`, polling and
-  reconciliation intervals, `cached-only-serving`, `log-level`, and
-  `control-socket`. Startup settings apply after restart; policy changes reload
+  reconciliation intervals, `cached-only-serving`, `log-level`,
+  `control-socket`, and `secret-ttl`. Most settings apply after restart;
+  `secret-ttl` reloads the running server immediately. Policy changes reload
   through the control socket.
 - `config set -h` lists every startup option with its value type and
   description. The editor validates the whole configuration file before
@@ -2060,14 +2059,15 @@ connections may reuse it without unlocking Secret Service. A periodic reaper
 removes expired entries, and lookups also reject them. The TTL is fixed, not
 sliding. Zero is the default and preserves the one-use path.
 
-The setting is managed through the global policy CLI:
-`policy set -g secret-ttl SECONDS --yes` and
-`policy unset -g secret-ttl --yes`. `secret-ttl`, `secret_ttl`, `sttl`, `ttl`,
+The setting is managed through the global configuration CLI:
+`config set secret-ttl SECONDS --yes` and
+`config unset secret-ttl --yes`. `secret-ttl`, `secret_ttl`, `sttl`, `ttl`,
 and `secret_memory_ttl_seconds` are accepted aliases. The command edits the
-top-level TOML key in the same configuration file as the other global defaults,
-and the running control plane reloads it. Reloading to zero also removes every
-finite-lifetime credential entry. The reaper runs even when the startup value
-is zero so a reload from zero to positive is honored.
+top-level TOML key in the configuration file, and the running control plane
+reloads it immediately. Reloading to zero also removes every finite-lifetime
+credential entry. The reaper runs even when the startup value is zero so a
+reload from zero to positive is honored. This is a global configuration
+setting, not a policy field, so `policy set` rejects `secret-ttl`.
 
 The sealing construction is defined in `src/auth/secret_memory.rs`. A
 256-bit key is generated from `rand::rngs::OsRng` once per process and held in

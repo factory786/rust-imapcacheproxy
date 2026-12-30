@@ -526,9 +526,8 @@ fn policy_set_global_edits_the_shared_config_file() {
     assert!(set.status.success(), "{set:?}");
 
     let set = run(&[
-        "policy",
+        "config",
         "set",
-        "-g",
         "secret-ttl",
         "3600",
         "--yes",
@@ -570,9 +569,8 @@ fn policy_set_global_edits_the_shared_config_file() {
     ]);
     assert!(unset.status.success(), "{unset:?}");
     let unset = run(&[
-        "policy",
+        "config",
         "unset",
-        "-g",
         "secret-ttl",
         "--yes",
         "--config-file",
@@ -598,7 +596,7 @@ fn policy_set_help_lists_hyphenated_options_and_scopes() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Policy options"), "{stdout}");
     assert!(stdout.contains("headers-recent-days"), "{stdout}");
-    assert!(stdout.contains("secret-ttl"), "{stdout}");
+    assert!(!stdout.contains("secret-ttl"), "{stdout}");
     assert!(stdout.contains("global, account, mailbox"), "{stdout}");
     assert!(!stdout.contains("headers_recent_days"), "{stdout}");
 }
@@ -639,9 +637,14 @@ fn policy_show_prints_readable_tables() {
     assert!(stdout.contains("Account: work"), "{stdout}");
     assert!(stdout.contains("headers-recent-days"), "{stdout}");
     assert!(stdout.contains("365 days"), "{stdout}");
-    assert!(stdout.contains("secret-ttl"), "{stdout}");
+    assert!(!stdout.contains("secret-ttl"), "{stdout}");
     assert!(stdout.contains("+---"), "{stdout}");
     assert!(!stdout.contains("{\"global\""), "{stdout}");
+
+    let json = run(&["policy", "show", "--json", "--config-file", &config_arg]);
+    assert!(json.status.success(), "{json:?}");
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(json["global"].get("secret_memory_ttl_seconds").is_none());
 
     let account = run(&["policy", "show", "work", "--config-file", &config_arg]);
     assert!(account.status.success(), "{account:?}");
@@ -690,6 +693,7 @@ fn config_set_help_lists_hyphenated_options() {
     assert!(stdout.contains("Configuration options"), "{stdout}");
     assert!(stdout.contains("polling-interval-seconds"), "{stdout}");
     assert!(stdout.contains("cached-only-serving"), "{stdout}");
+    assert!(stdout.contains("secret-ttl"), "{stdout}");
     assert!(!stdout.contains("polling_interval_seconds"), "{stdout}");
 }
 
@@ -713,6 +717,7 @@ fn config_show_prints_tables_and_single_values() {
     let stdout = String::from_utf8(shown.stdout).unwrap();
     assert!(stdout.contains("Configuration"), "{stdout}");
     assert!(stdout.contains("polling-interval-seconds"), "{stdout}");
+    assert!(stdout.contains("secret-ttl"), "{stdout}");
     assert!(stdout.contains("+---"), "{stdout}");
     assert!(!stdout.trim_start().starts_with('{'), "{stdout}");
 
@@ -726,6 +731,18 @@ fn config_show_prints_tables_and_single_values() {
     assert!(single.status.success(), "{single:?}");
     let single = String::from_utf8(single.stdout).unwrap();
     assert!(single.contains("max-concurrent-fetches"), "{single}");
+
+    let secret = run(&[
+        "config",
+        "show",
+        "secret-ttl",
+        "--json",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(secret.status.success(), "{secret:?}");
+    let secret: serde_json::Value = serde_json::from_slice(&secret.stdout).unwrap();
+    assert_eq!(secret["value"], 0);
 }
 
 #[test]
@@ -781,6 +798,21 @@ fn config_set_and_unset_manage_startup_settings() {
     assert!(unset.status.success(), "{unset:?}");
     let contents = std::fs::read_to_string(&config).unwrap();
     assert!(!contents.contains("polling_interval_seconds"), "{contents}");
+
+    let rejected = run(&[
+        "policy",
+        "set",
+        "-g",
+        "secret-ttl",
+        "60",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8(rejected.stderr)
+        .unwrap()
+        .contains("unknown policy option"));
 }
 
 #[test]
