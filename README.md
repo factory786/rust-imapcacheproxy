@@ -257,6 +257,7 @@ cargo run -- server run
 cargo run -- auth start work --secret-prompt
 cargo run -- auth start work --secret-file ./upstream.pass
 cargo run -- auth list
+cargo run -- auth save-password work --secret-prompt
 cargo run -- auth revoke work
 ```
 
@@ -271,10 +272,14 @@ one real upstream login and adopt that authenticated session into the shared
 pool; the password is not retained in the runtime `CredentialStore`. Scheduled
 sync, client-demanded sync, and lazy content fetches reuse the session. New
 connections consult the system Secret Service through
-`PromptCredentialProvider`. `--save-password` and the GUI keyring consent
-checkbox write to Secret Service only after successful login. `auth revoke`
-invalidates the pooled session, removes the runtime credential, and requests
-Secret Service deletion. Cached mail remains readable without upstream access.
+`PromptCredentialProvider`. Secret Service is written only after successful
+login: `auth start` asks `Save this password in the system keyring for account
+<name>? [y/N]` on a terminal and both GUIs ask in a dialog, while
+`--save-password` saves without asking and `--no-save-password` suppresses the
+offer. `auth save-password <account>` stores a verified password later without
+another login. `auth revoke` invalidates the pooled session, removes the
+runtime credential, and requests Secret Service deletion. Cached mail remains
+readable without upstream access.
 
 ### Dynamic authentication attention
 
@@ -376,9 +381,11 @@ protected PEM file and kept in memory only.
 ### Secret Service password persistence
 
 Saved Secret Service passwords are read on demand for new connections through
-`PromptCredentialProvider::with_vault`. `auth start ACCOUNT --secret-prompt
---save-password` and the unchecked **Save password in system keyring after
-verification** GUI choice store the password after successful login, and
+`PromptCredentialProvider::with_vault`. After a verified login, `auth start
+ACCOUNT --secret-prompt` asks whether to save the password, and the native and
+web GUIs ask the same question in a dialog; `--save-password` saves without
+asking, `--no-save-password` suppresses the offer, and `auth save-password
+ACCOUNT --secret-prompt` stores a verified password without another login.
 `auth revoke` requests keyring deletion. Save or deletion failures are reported
 as warnings without exposing the password. A locked, unavailable, or missing
 keyring leaves cached-mail access intact; the next new upstream connection may

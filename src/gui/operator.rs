@@ -85,6 +85,19 @@ pub struct RevokeRequest {
     pub account: String,
 }
 
+/// Store an already verified password in the system keyring.
+#[derive(Deserialize)]
+pub struct SavePasswordRequest {
+    pub account: String,
+    pub secret: String,
+}
+
+impl Drop for SavePasswordRequest {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
 fn zeroize_option(value: &mut Option<String>) {
     if let Some(value) = value {
         value.zeroize();
@@ -249,6 +262,18 @@ impl Operator {
 
     pub fn revoke(&self, request: RevokeRequest) -> Result<Value> {
         self.json(&["auth", "revoke", &request.account, "--json"], Vec::new())
+    }
+
+    /// Save a verified password without running another login.
+    pub fn save_password(&self, request: SavePasswordRequest) -> Result<Value> {
+        let command = vec![
+            "auth".to_string(),
+            "save-password".to_string(),
+            request.account.clone(),
+            "--json".to_string(),
+        ];
+        let secrets = vec![("--secret-fd", SecretString::from(request.secret.as_str()))];
+        self.json(&command, secrets)
     }
 
     fn json(

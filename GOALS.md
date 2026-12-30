@@ -4926,7 +4926,7 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 
 ## G143 — Use upstream passwords without a runtime cache ✅ Achieved
 
-**Decision links:** D085, D086, D089. **Milestone:** 38.
+**Decision links:** D085, D086, D089, D090. **Milestone:** 38.
 
 **Status:** ✅ Achieved (2026-12-28). The foundations below were merged
 earlier; the one-use submission, Secret Service write and revoke paths, pooled
@@ -4981,13 +4981,38 @@ passing tests, including the new `auth_result_reports_saved_password_state`).
 warning, so a checked save option that fails is visible instead of being
 reported as plain success.
 
+**Save question after verification (D090, 2026-12-29):** the save decision is
+asked after the login instead of in advance. `ControlStatus.save_password_offer`
+is set when a verified password is not stored yet, and
+`AccountStatus.password_stored` reports the keyring state.
+`ControlRequest::SavePassword` writes an already verified password, refusing
+methods without a password and accounts without a verified login, and keeps the
+adopted session. `auth start` asks
+`Save this password in the system keyring for account <name>? [y/N]` on a
+terminal, `--save-password` saves without asking, `--no-save-password`
+suppresses the offer, and JSON output reports `save_password_offer` instead of
+prompting. `auth save-password <account>` stores a verified password without
+another login. The native GUI shows the question inline after verification and
+the web GUI uses a confirmation dialog; both then call `auth save-password` and
+report the outcome. Tests: `verified_password_can_be_saved_after_login`,
+`save_password_requires_a_verified_login`,
+`save_password_reports_keyring_failure`, `save_result_reports_keyring_outcome`,
+and a `/api/auth/save-password` route check in `tests/gui.rs`.
+
+**Validation (2026-12-29):** `cargo fmt --check`, strict
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed (438 passed; one opt-in real-client test ignored). The sandbox still has
+no live desktop Secret Service, so the keyring paths remain covered by the
+in-memory vault used in `src/control.rs` tests.
+
 **Security review:** the change introduces no new cryptographic construction or
 on-disk credential format. Password material stays transient, Secret Service is
 written only after explicit consent and upstream acceptance, and logs, status,
 and errors omit secrets, consistent with `AGENTS.md` §8.
 
-**Branch:** `feature/G143-no-cache-credentials`.
-**Implementation commit:** `1b68a6d`.
+**Branch:** `feature/G143-no-cache-credentials`, `feature/G143-one-use-passwords`.
+**Implementation commit:** `1b68a6d`; post-verification save offer added on
+`agent/master` after `50405a3`.
 
 ## G144 — Guix-compatible native GUI library discovery ✅ Achieved
 

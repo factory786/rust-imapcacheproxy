@@ -1797,11 +1797,30 @@ client-certificate, Kerberos, and environment behavior remain unchanged.
 
 Passwords must not be cached in the runtime credential store. An upstream
 password may exist transiently while supplied to a connection attempt and, on
-success, while the operator resolves the existing GUI's one-time save offer.
-Secret Service owns any explicitly saved password; the proxy does not copy
-it into SQLite or TOML. A connection that is already authenticated never
-requires the password again. For new connections, the password path uses
+success, in the client that asked for it while the operator answers the save
+offer (D090). Secret Service owns any explicitly saved password; the proxy does
+not copy it into SQLite or TOML. A connection that is already authenticated
+never requires the password again. For new connections, the password path uses
 Secret Service or the existing prompt, subject to the account's prompt policy.
+
+The save offer is resolved after verification:
+
+```text
+auth start <account>            (CLI: prompt on a terminal)
+GUI authentication form         (native window or web dialog)
+  -> control SetCredential { ... }
+  -> one real upstream login, session adopted
+  -> status: saved_password = null, save_password_offer = true
+  -> client asks "save this password in the system keyring?"
+  -> on approval: control SavePassword { name, secret } -> keyring write
+```
+
+The server keeps no password after the login, so the client that still holds
+the submitted value asks the question and, if the operator approves, sends it
+once more for the keyring write. `SavePassword` refuses an account whose
+method does not use a password and an account without a verified login.
+`--save-password` saves without asking; `--no-save-password` suppresses the
+offer; JSON output never prompts and reports `save_password_offer` instead.
 
 The implementation must reuse an authenticated session across synchronization
 jobs while respecting the per-account connection limit (D086). Revoke,
@@ -1843,15 +1862,24 @@ prompt if Secret Service cannot provide the password.
   secret material.
 - `src/gui/native.rs` and `src/gui/assets/app.js` read the `auth start` result
   and report verification, whether the password was saved, and any save
-  warning, instead of assuming the password was stored (D089).
+  warning, instead of assuming the password was stored (D089). Both ask the
+  save question after success: the native window shows an inline decision and
+  the web GUI a confirmation dialog, then call `auth save-password` (D090).
+- `src/control.rs` adds `ControlRequest::SavePassword`, `save_password_offer`,
+  and `AccountStatus::password_stored`. Saving after the fact keeps the adopted
+  session, because the stored password is the one just verified.
+- `src/cli.rs`/`src/main.rs` add `auth save-password` and the interactive
+  `[y/N]` offer on `auth start`, with `--save-password` for an unprompted save
+  and `--no-save-password` to suppress the offer.
 
 **Verification:** loopback tests cover acceptance, rejection, one-use
 consumption, session adoption, scheduler registration, revocation, endpoint
 invalidation, and auxiliary connection accounting. `cargo fmt --check`,
 `cargo check --all-targets`, strict Clippy, and `cargo test` passed
-(434 passed; one opt-in real-client test ignored). A live desktop Secret
-Service instance was not available; loopback provider and consent/failure tests
-supplement that environment verification.
+(438 passed; one opt-in real-client test ignored), including the
+post-verification save offer. A live desktop Secret Service instance was not
+available; loopback provider and consent/failure tests supplement that
+environment verification.
 
 ## 10.5 Operator GUI
 
