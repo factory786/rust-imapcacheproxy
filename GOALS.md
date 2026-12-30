@@ -5278,16 +5278,19 @@ hanging until the client times out.
   background work from consuming the capacity reserved for interactive work
   while a client waits.
 - `src/upstream/sync.rs` runs background passes through
-  `checkout_background`. It polls the interactive waiter counter before each
-  mailbox, checks the session in, records the mailbox in
-  `preempted_mailboxes`, and retries after the interactive request finishes.
-  If a single upstream command exceeds the one-second grace period, the
-  background session is cancelled and dropped rather than reused.
+  `checkout_background`. It checks the interactive waiter counter at safe
+  command boundaries: before selecting a mailbox, before each metadata batch,
+  and before full UID reconciliation. A cooperative stop returns
+  `MailboxBounded::Yielded`, so the authenticated session is checked in and
+  reused instead of being dropped and reconnected. The account pass waits for
+  the interactive request to finish, then resumes the preempted mailbox.
 - `src/service.rs::ensure_message_content` applies the effective mailbox
   policy, honors cached-only accounts and local-only mailboxes, enforces
   `interactive_max_bytes` before fetching, bounds the fetch by
   `interactive_max_wait_seconds`, and reuses complete local content without
-  contacting upstream.
+  contacting upstream. A transient network failure (including the rustls
+  "peer closed connection without sending TLS close_notify" EOF) is retried
+  once within the same wait budget.
 - `src/main.rs::LazyContentSource` supplies the upstream fetch used by the
   service, so a cache miss no longer returns `NIL` while on-demand fetching is
   enabled.
@@ -5298,22 +5301,24 @@ hanging until the client times out.
 - `upstream::session_pool::tests::reserved_slots_count_against_the_connection_limit`
 - `upstream::session_pool::tests::interactive_waiter_is_visible_to_background_work`
 - `upstream::sync::tests::interactive_checkout_yields_a_background_sync_on_the_only_connection`
+- `upstream::sync::tests::interactive_fetch_stops_sync_between_metadata_batches`
 - `service::tests::on_demand_fetch_is_bounded_by_the_interactive_wait`
+- `service::tests::on_demand_fetch_retries_a_transient_network_failure_once`
 - `service::tests::on_demand_fetch_rejects_content_above_the_interactive_limit`
 - `service::tests::on_demand_disabled_does_not_fetch_uncached_content`
 - `tests/imap_integration.rs::fetch_downloads_missing_body_on_demand_and_reuses_cache`
 - Commands: `cargo fmt`, `cargo clippy --all-targets --all-features -- -D
-  warnings`, `cargo test --lib` (396 passed), and
-  `cargo test --test imap_integration` (27 passed) on 2026-12-30.
+  warnings`, and `cargo test` (398 library tests plus all integration suites)
+  on 2026-12-30.
 
 **Limitations:**
 - The explicit `LeaseClass::{Background, Interactive}` type was not added; the
   pool distinguishes the two paths through `checkout_background` versus
   `checkout` instead.
-- Cooperative handoff happens at mailbox boundaries. A long single command
-  that exceeds the one-second grace period is cancelled, so that session is
-  dropped and the interactive fetch opens a fresh connection. The common
-  boundary case checks the authenticated session in and reuses it.
+- Cooperative handoff happens between upstream commands. A single command that
+  runs longer than `interactive_max_wait_seconds` delays the interactive fetch
+  until its bounded wait expires; the background session is not dropped, so a
+  one-use password does not need to be reacquired.
 - Concurrent identical fetches are serialized by the existing content
   coordinator; a dedicated regression test for two simultaneous identical
   misses is not yet present.

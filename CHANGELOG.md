@@ -49,10 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clicking an uncached message in Claws Mail no longer reports a network
   failure while a background pass holds the account's only upstream
-  connection. The interactive `FETCH BODY[]` now preempts the pass at a
-  mailbox boundary, reuses the checked-in authenticated session, and is bounded
-  by the interactive wait instead of hanging until the client disconnects
-  (G148; D093, D094).
+  connection. The interactive `FETCH BODY[]` now stops the pass between
+  upstream commands, reuses the checked-in authenticated session, and is
+  bounded by the interactive wait instead of hanging until the client
+  disconnects. A transient rustls EOF (`peer closed connection without sending
+  TLS close_notify`) is retried once within the same wait budget instead of
+  failing the fetch immediately (G148; D093, D094).
 - The native authentication prompt no longer claims that secrets are held in
   server memory. Both authentication views now state that a password is used
   once for the login, is not retained, and can be saved in the system keyring
