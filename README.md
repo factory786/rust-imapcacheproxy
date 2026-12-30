@@ -273,8 +273,19 @@ pool. By default the password is not retained in the runtime `CredentialStore`.
 Set `secret_memory_ttl_seconds` to a positive value to keep the verified
 password in encrypted process memory for that many seconds from submission, so
 a later new connection can avoid another Secret Service unlock. `0` preserves
-the one-use behavior. The TTL is fixed, not sliding. Scheduled sync,
-client-demanded sync, and lazy content fetches reuse the session. New
+the one-use behavior. Set it through the global policy CLI:
+
+```sh
+imapcacheproxy policy set -g secret-ttl 3600 --yes
+imapcacheproxy policy unset -g secret-ttl --yes
+```
+
+`secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
+`secret_memory_ttl_seconds` are accepted names. The running server reloads the
+value from the same configuration file as the other global policy defaults.
+Setting it to zero also removes any password currently retained under a finite
+TTL. The TTL is fixed, not sliding. Scheduled sync, client-demanded sync, and lazy
+content fetches reuse the session. New
 connections consult the system Secret Service through
 `PromptCredentialProvider`. Secret Service is written only after successful
 login: `auth start` asks `Save this password in the system keyring for account
@@ -618,7 +629,7 @@ Use `imapcacheproxy config show` to check which paths a command will use.
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
-| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it |
+| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it. Set with `policy set -g secret-ttl SECONDS` |
 | `--config-file` | `~/.config/imapcacheproxy/config.toml` if present | TOML file defining global application settings |
 | `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
 | `--database-path` | See path precedence above | Path to the metadata database |
@@ -769,8 +780,8 @@ by `--health` and `policy show`.
 ### Policy overrides
 
 `policy show` prints the effective global, account, and mailbox download,
-header, interactive, and retention policy, including inheritance. `policy set`
-and `policy unset` use one positional grammar:
+header, interactive, retention, and credential-memory policy, including
+inheritance. `policy set` and `policy unset` use one positional grammar:
 
 ```text
 policy set -g OPTION VALUE
@@ -802,6 +813,7 @@ additions.
 | `connection_limit` | no | yes | no |
 | `content_retention_days` | yes | yes | yes |
 | `storage_limit_bytes` | yes | no | yes |
+| `secret-ttl` | yes | no | no |
 
 Global edits preserve the other keys in the configuration file, including
 `user`, `data`, `database-path`, and `storage-path`. The editor writes a
@@ -810,12 +822,15 @@ only after validation succeeds. Account and mailbox edits validate before
 updating the account record in the database. `policy unset` removes one option
 override; account `connection_limit` resets to its default of one, and a
 mailbox override is removed entirely when its last option is unset. The running
-server reloads the policy through the control socket. The command never reads
-credentials or message content.
+server reloads the policy through the control socket. `secret-ttl` is a
+global-only alias for `secret_memory_ttl_seconds`; it writes the top-level TOML
+key and updates the running server's credential retention window. The command
+never reads credentials or message content.
 
 ```sh
 imapcacheproxy policy show --json
 imapcacheproxy policy set -g headers_recent_days 365 --yes
+imapcacheproxy policy set -g secret-ttl 3600 --yes
 imapcacheproxy policy set work -a connection_limit 3 --yes
 imapcacheproxy policy set work -a download_recent_days 14 --yes
 imapcacheproxy policy set work INBOX download_on_demand false --yes

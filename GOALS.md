@@ -5631,6 +5631,52 @@ that bound still returns `NO [UNAVAILABLE]`.
 
 ---
 
+## G155 — Manage secret memory TTL through the policy CLI ✅ Achieved
+
+**Decision links:** D101. **Milestone:** 44. **Dependencies:** G152, G153.
+**Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
+
+**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with the
+same global policy command used for other configuration defaults, using a short
+option name.
+
+**Acceptance criteria:**
+- `policy set -g secret-ttl SECONDS` writes the top-level
+  `secret_memory_ttl_seconds` key in the selected configuration file.
+- `policy unset -g secret-ttl` removes the key.
+- `secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
+  `secret_memory_ttl_seconds` are accepted.
+- Account and mailbox scope reject the option.
+- A running server reloads the value and applies it to new credential
+  retention decisions.
+- The credential reaper runs after a reload from zero to a positive value.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` adds `PolicyOption::SecretMemoryTtlSeconds`
+  with aliases, global-only scope, and the top-level configuration key.
+- `src/control.rs` stores the runtime TTL in an atomic and updates it during
+  control-plane reload from the configuration source.
+- `src/main.rs` always starts the credential reaper, exposes the setting in
+  `config show`, and includes it in `policy show`.
+- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the CLI.
+
+**Tests:**
+- `config::policy_command::tests::parses_secret_ttl_aliases_at_global_scope_only`
+- `control::tests::reload_reads_global_policy_from_the_config_source`
+- `auth::tests::clear_expiring_keeps_non_expiring_credentials`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 468 passed, 0 failed, and 1 ignored.
+
+**Limitations:** The setting is global-only. It does not change the existing
+threat model: a full process-memory compromise still recovers the sealing key.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

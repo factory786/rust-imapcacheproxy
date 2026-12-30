@@ -1295,6 +1295,8 @@ The CLI, native GUI, and web GUI use the same policy service:
 - All mutations validate before writing and deliver the change through the
   control socket when the server is running.
 - `policy validate` checks without writing.
+- `policy set -g secret-ttl SECONDS` manages the global credential retention
+  window described in §10.4.2.
 - `policy gui` opens the policy dashboard.
 - The GUI dashboard supports listing global, account, and mailbox policy,
   showing inherited versus overridden values, editing fields, resetting
@@ -2042,6 +2044,15 @@ connections may reuse it without unlocking Secret Service. A periodic reaper
 removes expired entries, and lookups also reject them. The TTL is fixed, not
 sliding. Zero is the default and preserves the one-use path.
 
+The setting is managed through the global policy CLI:
+`policy set -g secret-ttl SECONDS --yes` and
+`policy unset -g secret-ttl --yes`. `secret-ttl`, `secret_ttl`, `sttl`, `ttl`,
+and `secret_memory_ttl_seconds` are accepted aliases. The command edits the
+top-level TOML key in the same configuration file as the other global defaults,
+and the running control plane reloads it. Reloading to zero also removes every
+finite-lifetime credential entry. The reaper runs even when the startup value
+is zero so a reload from zero to positive is honored.
+
 The sealing construction is defined in `src/auth/secret_memory.rs`. A
 256-bit key is generated from `rand::rngs::OsRng` once per process and held in
 `Zeroizing<[u8; 32]>`. Each value gets a fresh 96-bit nonce from `OsRng` and is
@@ -2309,7 +2320,7 @@ The native and web GUI dashboards call the same policy service. They do not
 write the database or TOML directly, and they do not implement a second
 validation path.
 
-**Decision references:** D017, D019, D091, D096.
+**Decision references:** D017, D019, D091, D096, D101.
 
 ## 11.1.5 Command-line interface architecture
 

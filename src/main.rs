@@ -672,6 +672,7 @@ fn config_json(config: &Config) -> serde_json::Value {
         },
         "max_fetch_bytes": config.max_fetch_bytes,
         "max_concurrent_fetches": config.max_concurrent_fetches,
+        "secret_memory_ttl_seconds": config.secret_memory_ttl.as_secs(),
         "polling_interval_seconds": config.polling_interval.as_secs(),
         "full_reconciliation_interval_seconds": config.full_reconciliation_interval.as_secs(),
         "sync_listen": config.sync_listen.map(|value| value.to_string()),
@@ -1604,7 +1605,13 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
             })
         })
         .collect::<Vec<_>>();
-    let global = policy_json(policies.global_policy());
+    let mut global = policy_json(policies.global_policy());
+    if let Some(object) = global.as_object_mut() {
+        object.insert(
+            "secret_memory_ttl_seconds".to_string(),
+            serde_json::json!(config.secret_memory_ttl.as_secs()),
+        );
+    }
     if args.output.json {
         println!(
             "{}",
@@ -2570,15 +2577,12 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
 
     let database = Arc::new(database);
     let credential_store = Arc::new(CredentialStore::new());
-    let credential_reaper = if config.secret_memory_ttl.is_zero() {
-        None
-    } else {
+    // The TTL is reloadable, so the reaper must run even when the startup
+    // value is zero.
+    let credential_reaper = {
         let store = Arc::clone(&credential_store);
-        let interval = config
-            .secret_memory_ttl
-            .clamp(Duration::from_millis(50), Duration::from_secs(1));
         Some(tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
             loop {
                 ticker.tick().await;
                 store.purge_expired();

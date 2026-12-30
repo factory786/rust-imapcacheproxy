@@ -248,6 +248,7 @@ in locked mode and does not start upstream synchronization.
 | D098 | Submitted password and auto-password secrets may be retained in process memory for a configured fixed lifetime. `secret_memory_ttl_seconds = 0` is the default and keeps the D089 one-use behavior. A positive value seals the password in the credential map with AES-256-GCM under a random process-local key, reuses it for new connections until the submission time plus the TTL, and removes it through access checks plus a periodic reaper. The key and plaintext buffers are zeroized. Non-password credentials keep their existing runtime storage. | The operator reported frequent Secret Service unlock prompts and asked for an optional memory window while preserving a strict no-retention choice. Encryption limits incidental exposure of the credential map, but a full process-memory compromise also exposes the process key, so this is not a boundary against that attacker. | **Decided**; G152, milestone 41; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2; D089 |
 | D099 | The `policy` CLI uses one positional scope grammar. `-g OPTION VALUE` edits global defaults in the configuration file that also holds `user`, `data`, `database-path`, and `storage-path`; `ACCOUNT -a OPTION VALUE` edits the account scope; `ACCOUNT MAILBOX OPTION VALUE` edits one mailbox override. `policy unset` uses the same scope prefix without a value and removes one option. Global edits preserve unrelated keys and comments, validate with the startup loader, and replace the file atomically. Control-plane and file-watcher reloads read global defaults from the configuration source. | The operator asked to abandon the old `--account/--mailbox/--option` form for a compact positional grammar and to keep global policy in the same configuration file as the other global settings. One grammar avoids ambiguous scope flags, makes `-g` and `-a` explicit, and keeps global edits declarative. Re-reading the configuration source on reload fixes the previous behavior where a running server kept the startup global policy. | **Decided**; G153, milestone 42; `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4, §11.1.5; `README.md` policy overrides; D096, D097 |
 | D100 | Client-demanded mailbox synchronization is background work for interactive priority. It uses `try_checkout_background` with the policy reserve, passes the account's interactive waiter counter into its `AccountSyncContext`, yields between metadata batches when a client is waiting for content, checks its authenticated session back into the pool, and requeues a `Yielded` or `Preempted` demand instead of clearing it. | The operator reported that clicking an uncached message produced a Claws Mail network failure. The demand worker could hold the account's only connection while the interactive `FETCH BODY[]` waited; the fetch then returned `NO [UNAVAILABLE]` after `interactive_max_wait_seconds`. G148 covered the scheduled pass but not the demand worker. Requeueing preserves the demand after the interactive fetch finishes. | **Decided**; G154, milestone 43; `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7; D093, D094 |
+| D101 | `secret_memory_ttl_seconds` is managed through the global policy CLI as `secret-ttl`. `policy set -g secret-ttl SECONDS` writes the top-level TOML key; `policy unset -g secret-ttl` removes it. `secret_ttl`, `sttl`, `ttl`, and `secret_memory_ttl_seconds` are accepted aliases. Account and mailbox scopes reject the option. The running control plane reloads the value, a reload to zero clears currently retained finite-lifetime entries, and the credential reaper runs even when the startup value is zero. | The operator asked whether the TTL could be managed like policy and asked for a shorter option name. The value is a global security setting, not a per-account or per-mailbox sync field, so global-only scope avoids implying that retention can vary by mailbox. Reusing the policy editor keeps atomic validation and the shared configuration source. The always-running reaper is required because a zero startup value otherwise leaves no task to purge entries created after a reload. | **Decided**; G155, milestone 44; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2; D098, D099 |
 
 ## 10. Open questions for the operator
 
@@ -295,7 +296,7 @@ plan, and process documents.
 | §10 process and module architecture | D013, D014, D058 |
 | §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
 | §11.1 CLI structure | D019, D055 |
-| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071, D085, D086, D089, D090 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071, D085, D086, D089, D090, D098, D101 |
 | §12 reliability and performance | D013, D014, D017, D026 |
 
 ### 11.2 DESIGN.md
@@ -328,8 +329,8 @@ plan, and process documents.
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019, D097, D099 |
-| §11.1.5 CLI architecture | D019, D055, D084, D099 |
-| §12 architectural decisions | D001–D100 |
+| §11.1.5 CLI architecture | D019, D055, D084, D099, D101 |
+| §12 architectural decisions | D001–D101 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
@@ -397,6 +398,7 @@ plan, and process documents.
 | G152 optional encrypted password retention | D098 |
 | G153 positional policy CLI and global configuration editing | D099 |
 | G154 demand-driven sync yields to interactive content fetch | D100 |
+| G155 manage secret memory TTL through the policy CLI | D101 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 

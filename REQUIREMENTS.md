@@ -548,7 +548,9 @@ The CLI must select the policy scope with one positional grammar:
 `policy set` changes one option at a time. `policy unset` removes one option
 override; an empty mailbox override is removed. Option names may use underscores
 or hyphens. Global edits must preserve unrelated configuration keys and
-comments and must be validated before the file is replaced.
+comments and must be validated before the file is replaced. The global-only
+`secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
+account and mailbox scope must reject it.
 
 #### 4.1.3 Future content-based policy
 
@@ -1214,13 +1216,18 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, G152, D085, D089, D090, D098):** Obtain
-upstream passwords from Secret Service or the existing prompt and use them for
-a real login. The default `secret_memory_ttl_seconds = 0` keeps no reusable
-in-memory password. A positive value may retain the submitted password in the
-process credential map for that many seconds from submission, sealed with a
-random process-local key, so a new connection does not have to unlock Secret
-Service again. Expired entries must not be returned. After a successful login
+**Password behavior target (G143, G152, G155, D085, D089, D090, D098, D101):**
+Obtain upstream passwords from Secret Service or the existing prompt and use
+them for a real login. The default `secret_memory_ttl_seconds = 0` keeps no
+reusable in-memory password. A positive value may retain the submitted password
+in the process credential map for that many seconds from submission, sealed
+with a random process-local key, so a new connection does not have to unlock
+Secret Service again. The setting is global-only and can be managed through
+`policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl`; aliases
+`secret_ttl`, `sttl`, and `ttl` are accepted. The running server reloads the
+value from the same configuration source as the other global policy defaults;
+reloading to zero removes currently retained finite-lifetime entries. Expired
+entries must not be returned. After a successful login
 the operator must be asked whether to save the password in Secret Service; the
 answer decides the keyring write. A rejected password is never saved, and an
 account whose password is already saved is not asked again.

@@ -1643,6 +1643,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 41 | Optional encrypted password retention in process memory | G152 | ✅ Complete | D098 |
 | 42 | Positional policy CLI and global configuration editing | G153 | ✅ Complete | D099 |
 | 43 | Demand-driven sync yields to interactive content fetch | G154 | ✅ Complete | D100 |
+| 44 | Manage secret memory TTL through the policy CLI | G155 | ✅ Complete | D101 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1676,6 +1677,13 @@ into the pool, and requeues the demand. The interactive fetch reuses the
 session within `interactive_max_wait_seconds` instead of failing with
 `NO [UNAVAILABLE]`. G154 is implemented and validated.
 
+Milestone 44 exit condition: `policy set -g secret-ttl SECONDS` and
+`policy unset -g secret-ttl` edit the top-level `secret_memory_ttl_seconds`
+key in the shared configuration file, accept the documented aliases, reject
+account and mailbox scope, and update a running server's retention window on
+reload. The credential reaper runs even when the startup value is zero. G155 is
+implemented and validated.
+
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata
 for all messages, raw headers for the 365-day default window, and complete
@@ -1688,7 +1696,7 @@ reset, and validate all policy scopes; the native and web GUI policy dashboards
 use the same policy service; and the planner boundary is documented and tested
 without implementing content-based rules.
 
-Milestones 10–39, 41, 42, and 43 are complete. Milestone 40 remains open for its
+Milestones 10–39, 41, 42, 43, and 44 are complete. Milestone 40 remains open for its
 GUI and end-to-end validation goals. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
