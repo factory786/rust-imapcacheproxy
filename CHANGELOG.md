@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, and D101.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, and D102.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime loading (G144; D087, D088).
 
 ### Fixed
+- `policy set -h` and `policy unset -h` now list every option with its scope
+  and description, using hyphenated names. `policy show` prints aligned
+  option/value tables with friendly units; `--json` keeps the existing
+  machine-readable output. Configuration files continue to use underscore
+  keys (G156; D102).
 - `policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl` now
   manage `secret_memory_ttl_seconds` in the shared configuration file. The
   aliases `secret_ttl`, `sttl`, `ttl`, and `secret_memory_ttl_seconds` are

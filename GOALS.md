@@ -5677,6 +5677,50 @@ threat model: a full process-memory compromise still recovers the sealing key.
 
 ---
 
+## G156 — Policy CLI discoverability and readable policy tables ✅ Achieved
+
+**Decision links:** D102. **Milestone:** 45. **Dependencies:** G153, G155.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4.
+
+**Goal:** Make the policy CLI self-explanatory and make `policy show` easy to
+read at a glance.
+
+**Acceptance criteria:**
+- `policy set -h` and `policy unset -h` list every option with its scope and
+  description.
+- CLI option names use hyphens, not underscores.
+- `policy show` prints aligned option/value tables for global, account, and
+  mailbox scope instead of raw JSON.
+- `policy show --json` keeps the existing machine-readable output.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/cli.rs` adds the shared `POLICY_OPTION_HELP` table and attaches it to
+  `policy set` and `policy unset`.
+- `src/config/policy_command.rs` makes hyphenated names canonical and keeps a
+  separate TOML key mapping, so configuration files still use underscores.
+- `src/main.rs` renders the effective policy as aligned tables and formats
+  values with units such as `365 days`, `20 s`, `4 KiB`, `unlimited`, and
+  `disabled`.
+- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the hyphenated CLI
+  spelling and the table output.
+
+**Tests:**
+- `tests::policy_table_uses_hyphenated_names_and_friendly_values`
+- `tests::policy_table_skips_fields_not_present_in_account_policy`
+- `tests/control_plane.rs::policy_set_help_lists_hyphenated_options_and_scopes`
+- `tests/control_plane.rs::policy_show_prints_readable_tables`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 472 passed, 0 failed, and 1 ignored.
+
+**Limitations:** `policy show --json` deliberately keeps underscore keys for
+backward compatibility with existing scripts.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

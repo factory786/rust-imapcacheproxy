@@ -796,23 +796,25 @@ policy unset ACCOUNT MAILBOX OPTION
 `--config-file`, or to `~/.config/imapcacheproxy/config.toml` when that file
 exists. `ACCOUNT -a` selects the account scope; all mailboxes inherit the
 account value unless they have their own override. `ACCOUNT MAILBOX` selects
-one mailbox override. Option names accept either `download_recent_days` or
-`download-recent-days`. `policy validate` checks a configuration file without
-writing. `policy get`, `policy reset`, and `policy gui` are milestone 40
-additions.
+one mailbox override. Option names use hyphens; underscore spelling remains
+accepted for compatibility. Run `imapcacheproxy policy set -h` for the full
+option table, scope rules, and examples. `policy validate` checks a
+configuration file without writing. `policy get`, `policy reset`, and
+`policy gui` are milestone 40 additions. `policy show` prints aligned tables;
+`--json` keeps the machine-readable form.
 
 | Option | Global | Account | Mailbox |
 |---|---|---|---|
-| `headers_recent_days` | yes | yes | yes |
-| `download_recent_days` | yes | yes | yes |
-| `download_on_demand` | yes | yes | yes |
-| `interactive_priority` | yes | yes | yes |
-| `interactive_max_wait_seconds` | yes | yes | yes |
-| `interactive_max_bytes` | yes | yes | yes |
-| `interactive_reserve_connections` | yes | yes | no |
-| `connection_limit` | no | yes | no |
-| `content_retention_days` | yes | yes | yes |
-| `storage_limit_bytes` | yes | no | yes |
+| `headers-recent-days` | yes | yes | yes |
+| `download-recent-days` | yes | yes | yes |
+| `download-on-demand` | yes | yes | yes |
+| `interactive-priority` | yes | yes | yes |
+| `interactive-max-wait-seconds` | yes | yes | yes |
+| `interactive-max-bytes` | yes | yes | yes |
+| `interactive-reserve-connections` | yes | yes | no |
+| `connection-limit` | no | yes | no |
+| `content-retention-days` | yes | yes | yes |
+| `storage-limit-bytes` | yes | no | yes |
 | `secret-ttl` | yes | no | no |
 
 Global edits preserve the other keys in the configuration file, including
@@ -820,7 +822,7 @@ Global edits preserve the other keys in the configuration file, including
 temporary file, validates it with the startup loader, and replaces the original
 only after validation succeeds. Account and mailbox edits validate before
 updating the account record in the database. `policy unset` removes one option
-override; account `connection_limit` resets to its default of one, and a
+override; account `connection-limit` resets to its default of one, and a
 mailbox override is removed entirely when its last option is unset. The running
 server reloads the policy through the control socket. `secret-ttl` is a
 global-only alias for `secret_memory_ttl_seconds`; it writes the top-level TOML
@@ -828,16 +830,17 @@ key and updates the running server's credential retention window. The command
 never reads credentials or message content.
 
 ```sh
+imapcacheproxy policy show
 imapcacheproxy policy show --json
-imapcacheproxy policy set -g headers_recent_days 365 --yes
+imapcacheproxy policy set -g headers-recent-days 365 --yes
 imapcacheproxy policy set -g secret-ttl 3600 --yes
-imapcacheproxy policy set work -a connection_limit 3 --yes
-imapcacheproxy policy set work -a download_recent_days 14 --yes
-imapcacheproxy policy set work INBOX download_on_demand false --yes
-imapcacheproxy policy set work INBOX interactive_max_wait_seconds 20 --yes
-imapcacheproxy policy unset work INBOX storage_limit_bytes --yes
-imapcacheproxy policy unset work -a download_on_demand --yes
-imapcacheproxy policy unset -g content_retention_days --yes
+imapcacheproxy policy set work -a connection-limit 3 --yes
+imapcacheproxy policy set work -a download-recent-days 14 --yes
+imapcacheproxy policy set work INBOX download-on-demand false --yes
+imapcacheproxy policy set work INBOX interactive-max-wait-seconds 20 --yes
+imapcacheproxy policy unset work INBOX storage-limit-bytes --yes
+imapcacheproxy policy unset work -a download-on-demand --yes
+imapcacheproxy policy unset -g content-retention-days --yes
 imapcacheproxy policy validate --config-file config.toml
 ```
 

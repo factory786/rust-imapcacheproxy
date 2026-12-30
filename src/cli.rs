@@ -537,7 +537,37 @@ impl PolicyFileArgs {
     }
 }
 
+const POLICY_OPTION_HELP: &str = r#"Policy options (use hyphens, not underscores):
+  OPTION                            SCOPE                     DESCRIPTION
+  connection-limit                  account                   Maximum upstream connections (0-65535)
+  interactive-reserve-connections   global, account           Connections kept free for interactive work
+  headers-recent-days               global, account, mailbox  Days of raw headers to prefetch
+  download-recent-days              global, account, mailbox  Days of complete bodies to prefetch
+  download-on-demand                global, account, mailbox  Fetch a missing body on client demand (true/false)
+  interactive-priority              global, account, mailbox  Let interactive fetches preempt background sync (true/false)
+  interactive-max-wait-seconds      global, account, mailbox  Maximum seconds an interactive fetch waits
+  interactive-max-bytes             global, account, mailbox  Largest interactive body; 0 = unlimited
+  content-retention-days            global, account, mailbox  Evict content older than this many days; 0 = disabled
+  storage-limit-bytes               global, mailbox           Evict oldest content above this size; 0 = unlimited
+  secret-ttl                        global                    Retain submitted passwords in encrypted memory; 0 = disabled
+
+Scopes:
+  -g OPTION VALUE                  Update global defaults in the configuration file
+  ACCOUNT -a OPTION VALUE          Update the account and all its mailboxes
+  ACCOUNT MAILBOX OPTION VALUE     Update one mailbox override
+
+For `policy unset`, omit VALUE.
+
+Examples:
+  imapcacheproxy policy set -g headers-recent-days 365 --yes
+  imapcacheproxy policy set -g secret-ttl 3600 --yes
+  imapcacheproxy policy set work -a download-recent-days 14 --yes
+  imapcacheproxy policy set work INBOX download-on-demand false --yes
+  imapcacheproxy policy unset work INBOX storage-limit-bytes --yes
+"#;
+
 #[derive(Args, Debug, Clone)]
+#[command(after_help = POLICY_OPTION_HELP)]
 pub struct PolicySetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,
@@ -567,6 +597,7 @@ impl PolicySetArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+#[command(after_help = POLICY_OPTION_HELP)]
 pub struct PolicyUnsetArgs {
     #[command(flatten)]
     pub config: PolicyDatabaseArgs,

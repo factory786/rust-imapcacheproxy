@@ -40,16 +40,32 @@ impl PolicyOption {
                 Ok(Self::SecretMemoryTtlSeconds)
             }
             _ => Err(Error::Config(format!(
-                "unknown policy option {input}; expected connection_limit, \
-                 interactive_reserve_connections, headers_recent_days, \
-                 download_recent_days, download_on_demand, interactive_priority, \
-                 interactive_max_wait_seconds, interactive_max_bytes, \
-                 content_retention_days, storage_limit_bytes, or secret-ttl"
+                "unknown policy option {input}; expected connection-limit, \
+                 interactive-reserve-connections, headers-recent-days, \
+                 download-recent-days, download-on-demand, interactive-priority, \
+                 interactive-max-wait-seconds, interactive-max-bytes, \
+                 content-retention-days, storage-limit-bytes, or secret-ttl"
             ))),
         }
     }
 
     pub fn name(self) -> &'static str {
+        match self {
+            Self::ConnectionLimit => "connection-limit",
+            Self::InteractiveReserveConnections => "interactive-reserve-connections",
+            Self::HeadersRecentDays => "headers-recent-days",
+            Self::DownloadRecentDays => "download-recent-days",
+            Self::DownloadOnDemand => "download-on-demand",
+            Self::InteractivePriority => "interactive-priority",
+            Self::InteractiveMaxWaitSeconds => "interactive-max-wait-seconds",
+            Self::InteractiveMaxBytes => "interactive-max-bytes",
+            Self::ContentRetentionDays => "content-retention-days",
+            Self::StorageLimitBytes => "storage-limit-bytes",
+            Self::SecretMemoryTtlSeconds => "secret-ttl",
+        }
+    }
+
+    fn config_key(self) -> &'static str {
         match self {
             Self::ConnectionLimit => "connection_limit",
             Self::InteractiveReserveConnections => "interactive_reserve_connections",
@@ -61,7 +77,7 @@ impl PolicyOption {
             Self::InteractiveMaxBytes => "interactive_max_bytes",
             Self::ContentRetentionDays => "content_retention_days",
             Self::StorageLimitBytes => "storage_limit_bytes",
-            Self::SecretMemoryTtlSeconds => "secret-ttl",
+            Self::SecretMemoryTtlSeconds => "secret_memory_ttl_seconds",
         }
     }
 
@@ -123,12 +139,13 @@ impl PolicyOption {
         if !self.allowed_for_global() {
             return None;
         }
-        Some(match self {
-            Self::ContentRetentionDays => ("content_retention_days", false),
-            Self::StorageLimitBytes => ("storage_limit_bytes", false),
-            Self::SecretMemoryTtlSeconds => ("secret_memory_ttl_seconds", false),
-            _ => (self.name(), true),
-        })
+        Some((
+            self.config_key(),
+            !matches!(
+                self,
+                Self::ContentRetentionDays | Self::StorageLimitBytes | Self::SecretMemoryTtlSeconds
+            ),
+        ))
     }
 }
 
@@ -521,6 +538,14 @@ mod tests {
         assert_eq!(
             PolicyOption::SecretMemoryTtlSeconds.global_config_key(),
             Some(("secret_memory_ttl_seconds", false))
+        );
+        assert_eq!(
+            PolicyOption::HeadersRecentDays.name(),
+            "headers-recent-days"
+        );
+        assert_eq!(
+            PolicyOption::HeadersRecentDays.global_config_key(),
+            Some(("headers_recent_days", true))
         );
         let error =
             parse_set_arguments(false, true, &args(&["work", "secret-ttl", "60"])).unwrap_err();
