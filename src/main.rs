@@ -953,7 +953,8 @@ async fn start_account_auth_from_add(args: &imapcacheproxy::cli::AccountAddArgs)
         oauth_token_endpoint: args.oauth_token_endpoint.clone(),
         oauth_client_id: args.oauth_client_id.clone(),
         oauth_scope: args.oauth_scope.clone(),
-        save_password: false,
+        save_password: args.save_password,
+        no_save_password: !args.save_password,
         output: args.output.clone(),
     })
     .await
@@ -1814,6 +1815,7 @@ async fn main() -> Result<()> {
             AuthCommand::List(args) => auth_list(&args).await,
             AuthCommand::Start(args) => auth_start(&args).await,
             AuthCommand::Revoke(args) => auth_revoke(&args).await,
+            AuthCommand::SavePassword(args) => auth_save_password(&args).await,
             AuthCommand::Gui(args) => gui::run(GuiPage::Auth, &args).await,
             AuthCommand::Prompt(args) => gui::run_prompt(&args).await,
         },
@@ -2006,6 +2008,9 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             )
         };
 
+    let save_candidate = secret
+        .as_ref()
+        .map(|value| secrecy::SecretString::from(value.as_str()));
     let response = control_request(
         &config,
         &ControlRequest::SetCredential {
@@ -2033,7 +2038,8 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
-    let password_saved = status.and_then(|status| status.saved_password);
+    let mut password_saved = status.and_then(|status| status.saved_password);
+    let save_password_offer = status.is_some_and(|status| status.save_password_offer);
     if args.save_password && password_saved == Some(false) {
         anyhow::bail!(
             "upstream authentication succeeded, but the password was not saved in the system keyring"
@@ -2048,21 +2054,117 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
                 "state": "authenticated",
                 "upstream_verification": "succeeded",
                 "password_saved": password_saved,
+                "save_password_offer": save_password_offer,
                 "warnings": warnings,
             })
         );
-    } else {
-        println!(
-            "account {} upstream authentication succeeded ({}){}",
-            args.name,
-            method.as_str(),
-            if password_saved == Some(true) {
-                "; password saved in the system keyring"
-            } else {
-                ""
-            }
-        );
+        return Ok(());
     }
+    println!(
+        "account {} upstream authentication succeeded ({})",
+        args.name,
+        method.as_str()
+    );
+    if save_password_offer
+        && !args.save_password
+        && !args.no_save_password
+        && confirm_prompt(&format!(
+            "Save this password in the system keyring for account {}?",
+            args.name
+        ))?
+    {
+        if let Some(secret) = save_candidate {
+            let saved = send_save_password(&config, &args.name, secret).await?;
+            for warning in &saved.warnings {
+                eprintln!("warning: {warning}");
+            }
+            password_saved = saved.saved_password;
+        }
+    }
+    match password_saved {
+        Some(true) => println!("password saved in the system keyring"),
+        Some(false) => eprintln!("warning: the password was not saved in the system keyring"),
+        None if args.no_save_password => {}
+        None => eprintln!(
+            "hint: run `auth save-password {}` to store this password in the system keyring",
+            args.name
+        ),
+    }
+    Ok(())
+}
+
+/// Ask a yes/no question on the terminal.
+///
+/// A non-interactive stdin answers no, so scripts never block on the prompt.
+fn confirm_prompt(question: &str) -> Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+async fn send_save_password(
+    config: &imapcacheproxy::config::Config,
+    name: &str,
+    secret: secrecy::SecretString,
+) -> Result<imapcacheproxy::control::ControlStatus> {
+    use secrecy::ExposeSecret;
+    let response = control_request(
+        config,
+        &ControlRequest::SavePassword {
+            name: name.to_string(),
+            secret: secret.expose_secret().to_string(),
+        },
+    )
+    .await?
+    .ok_or_else(|| {
+        anyhow::anyhow!("no running server control socket was found; start `server run` first")
+    })?;
+    ensure_control_ok(&response)?;
+    response
+        .status
+        .ok_or_else(|| anyhow::anyhow!("control response omitted status"))
+}
+
+async fn auth_save_password(args: &imapcacheproxy::cli::AuthSavePasswordArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let secret = auth_secret_input(
+        &args.secret_file,
+        args.secret_fd,
+        args.secret_prompt,
+        "upstream secret",
+    )?
+    .read_labeled(&format!("Upstream secret for {}", args.name))?;
+    let status = send_save_password(&config, &args.name, secret).await?;
+    for warning in &status.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "account": args.name,
+                "password_saved": status.saved_password,
+                "warnings": status.warnings,
+            })
+        );
+        return Ok(());
+    }
+    if status.saved_password != Some(true) {
+        anyhow::bail!("the password was not saved in the system keyring");
+    }
+    println!(
+        "password saved in the system keyring for account {}",
+        args.name
+    );
     Ok(())
 }
 

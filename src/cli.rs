@@ -281,6 +281,8 @@ pub enum AuthCommand {
     Start(AuthStartArgs),
     /// Revoke one account's runtime credential.
     Revoke(AuthRevokeArgs),
+    /// Save a verified password in the system keyring.
+    SavePassword(AuthSavePasswordArgs),
     /// Open the authentication GUI.
     Gui(GuiArgs),
     /// Open a one-shot native authentication prompt.
@@ -360,9 +362,13 @@ pub struct AuthStartArgs {
     /// Protected PEM file containing the client certificate.
     #[arg(long)]
     pub certificate_file: Option<PathBuf>,
-    /// Save a password in the system Secret Service after successful login.
-    #[arg(long)]
+    /// Save a password in the system Secret Service after successful login
+    /// without asking.
+    #[arg(long, conflicts_with = "no_save_password")]
     pub save_password: bool,
+    /// Never save the password and never offer to save it.
+    #[arg(long)]
+    pub no_save_password: bool,
     /// OAuth device authorization endpoint.
     #[arg(long)]
     pub oauth_device_endpoint: Option<String>,
@@ -375,6 +381,25 @@ pub struct AuthStartArgs {
     /// OAuth scope.
     #[arg(long)]
     pub oauth_scope: Option<String>,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AuthSavePasswordArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Local account name.
+    pub name: String,
+    /// Protected file containing the secret.
+    #[arg(long)]
+    pub secret_file: Option<PathBuf>,
+    /// File descriptor that supplies the secret.
+    #[arg(long)]
+    pub secret_fd: Option<i32>,
+    /// Prompt on the terminal for the secret.
+    #[arg(long)]
+    pub secret_prompt: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }

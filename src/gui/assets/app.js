@@ -219,6 +219,26 @@ function authResultMessage(result) {
   return message;
 }
 
+function saveResultMessage(result) {
+  let message =
+    result && result.password_saved === true
+      ? "Password saved in the system keyring."
+      : "The password was not saved in the system keyring.";
+  const warnings = (result && result.warnings) || [];
+  if (warnings.length) message = `${message} ${warnings.join(" ")}`;
+  return message;
+}
+
+async function offerPasswordSave(values) {
+  const prompt = `Save the verified password for ${values.account} in the system keyring?`;
+  if (!window.confirm(prompt)) return;
+  const result = await api("/api/auth/save-password", {
+    method: "POST",
+    body: JSON.stringify({ account: values.account, secret: values.secret }),
+  });
+  notice(saveResultMessage(result), result.password_saved !== true);
+}
+
 function optional(value) {
   return value && value.trim() ? value.trim() : null;
 }
@@ -319,6 +339,9 @@ $("#start-auth-form").addEventListener("submit", async (event) => {
       body: JSON.stringify(values),
     });
     notice(authResultMessage(result));
+    if (result && result.save_password_offer === true && values.secret) {
+      await offerPasswordSave(values);
+    }
     clearSecrets(form);
     await refreshAll();
   } catch (error) {

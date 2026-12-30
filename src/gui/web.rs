@@ -18,7 +18,9 @@ use tokio::net::TcpListener;
 
 use crate::cli::GuiArgs;
 
-use super::operator::{AddAccountRequest, Operator, RevokeRequest, StartAuthRequest};
+use super::operator::{
+    AddAccountRequest, Operator, RevokeRequest, SavePasswordRequest, StartAuthRequest,
+};
 use super::GuiPage;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
@@ -66,6 +68,7 @@ fn router(state: WebState) -> Router {
         .route("/auth/accounts", get(auth_accounts))
         .route("/auth/start", post(start_auth))
         .route("/auth/revoke", post(revoke))
+        .route("/auth/save-password", post(save_password))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -291,6 +294,14 @@ async fn start_auth(
 ) -> ApiResult {
     let operator = state.operator.clone();
     ok(blocking(move || operator.start_auth(request)).await?)
+}
+
+async fn save_password(
+    State(state): State<WebState>,
+    Json(request): Json<SavePasswordRequest>,
+) -> ApiResult {
+    let operator = state.operator.clone();
+    ok(blocking(move || operator.save_password(request)).await?)
 }
 
 async fn revoke(State(state): State<WebState>, Json(request): Json<RevokeRequest>) -> ApiResult {

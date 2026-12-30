@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after successful login, `auth revoke` invalidates the session and reports a
   failed keyring deletion, and a rejected saved password is not retried until
   new credentials are supplied (G143; D085, D086).
+- The save question is now asked after a successful login instead of being
+  answered in advance. `auth start` prompts `Save this password in the system
+  keyring? [y/N]` on a terminal, both GUIs ask in a dialog, and `auth
+  save-password` stores an already verified password without another login.
+  `--save-password` saves without asking, `--no-save-password` suppresses the
+  offer, JSON output reports `save_password_offer`, and a stored password is
+  not offered again (G143; D090).
 - Native GUI libraries are pinned at build time by default on Linux. A Linux
   build links every X11, Wayland, keyboard, and GL library that
   eframe/winit/glutin load with `dlopen` and embeds the build-time library
