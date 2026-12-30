@@ -206,7 +206,7 @@ impl PromptCredentialProvider {
         if let Some(rotated) = access.refresh_token {
             let mut updated = credential.clone();
             updated.secret = rotated;
-            self.store.set(key.clone(), updated);
+            self.store.set(key.clone(), updated)?;
         }
         let ttl = access
             .expires_in
@@ -476,10 +476,12 @@ mod tests {
     #[tokio::test]
     async fn memory_credentials_take_precedence_over_environment() {
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            "memory",
-            StoredCredential::password(AuthMethod::Password, SecretString::from("memory")),
-        );
+        store
+            .set(
+                "memory",
+                StoredCredential::password(AuthMethod::Password, SecretString::from("memory")),
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(store);
         let reference = AuthReference::new("memory").unwrap();
         let credential = provider.credential(&reference).await.unwrap();
@@ -524,12 +526,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retained_password_is_offered_to_multiple_connections() {
+        let store = Arc::new(CredentialStore::new());
+        store
+            .set_with_ttl(
+                "retained",
+                StoredCredential::password(AuthMethod::Password, SecretString::from("kept")),
+                Some(Duration::from_secs(60)),
+            )
+            .unwrap();
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let reference = AuthReference::new("retained").unwrap();
+        for _ in 0..2 {
+            let credential = provider.credential(&reference).await.unwrap();
+            let UpstreamCredential::Password(password) = credential else {
+                panic!("expected a password");
+            };
+            assert_eq!(password.expose_secret(), "kept");
+        }
+        assert!(store.get("retained").is_some());
+    }
+
+    #[tokio::test]
     async fn one_use_password_is_consumed_by_the_first_lookup() {
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            "one-use-test",
-            StoredCredential::password(AuthMethod::Password, SecretString::from("one-use")),
-        );
+        store
+            .set(
+                "one-use-test",
+                StoredCredential::password(AuthMethod::Password, SecretString::from("one-use")),
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(Arc::clone(&store));
         let reference = AuthReference::new("one-use-test").unwrap();
         assert!(provider.is_available(&reference).await);
@@ -547,10 +573,12 @@ mod tests {
     #[tokio::test]
     async fn rejected_credential_is_not_offered_again_until_invalidated() {
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            "rejected-test",
-            StoredCredential::password(AuthMethod::Password, SecretString::from("stale")),
-        );
+        store
+            .set(
+                "rejected-test",
+                StoredCredential::password(AuthMethod::Password, SecretString::from("stale")),
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(Arc::clone(&store));
         let reference = AuthReference::new("rejected-test").unwrap();
         provider.note_authentication_failure(&reference).await;
@@ -567,16 +595,18 @@ mod tests {
     #[tokio::test]
     async fn client_certificate_credentials_round_trip_from_memory() {
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            "cert",
-            StoredCredential {
-                method: AuthMethod::ClientCertificate,
-                kind: CredentialKind::ClientCertificatePrivateKey,
-                secret: SecretString::from("private-key"),
-                certificate: Some(SecretString::from("certificate")),
-                oauth: None,
-            },
-        );
+        store
+            .set(
+                "cert",
+                StoredCredential {
+                    method: AuthMethod::ClientCertificate,
+                    kind: CredentialKind::ClientCertificatePrivateKey,
+                    secret: SecretString::from("private-key"),
+                    certificate: Some(SecretString::from("certificate")),
+                    oauth: None,
+                },
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(store);
         let credential = provider
             .credential(&AuthReference::new("cert").unwrap())

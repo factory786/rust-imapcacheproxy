@@ -567,13 +567,15 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(path);
 
-        store.set(
-            "work-credentials",
-            crate::auth::StoredCredential::password(
-                AuthMethod::Password,
-                secrecy::SecretString::from("secret"),
-            ),
-        );
+        store
+            .set(
+                "work-credentials",
+                crate::auth::StoredCredential::password(
+                    AuthMethod::Password,
+                    secrecy::SecretString::from("secret"),
+                ),
+            )
+            .unwrap();
         let provider = Arc::new(crate::upstream::PromptCredentialProvider::new(store));
         let (available, count, path) =
             attention_with_provider(AuthPromptMode::Notify, provider).await;

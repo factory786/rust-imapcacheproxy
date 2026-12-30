@@ -574,6 +574,9 @@ pub struct Config {
     pub reload_interval: Duration,
     /// Default logging filter when `RUST_LOG` is not set.
     pub log_level: String,
+    /// How long a submitted upstream password stays sealed in process memory.
+    /// Zero disables retention.
+    pub secret_memory_ttl: Duration,
     /// Optional dedicated internal synchronization listener.
     pub sync_listen: Option<SocketAddr>,
     /// Token required by the internal synchronization listener.
@@ -614,6 +617,7 @@ impl Default for Config {
             cached_only_serving: false,
             reload_interval: Duration::from_secs(30),
             log_level: "info".to_string(),
+            secret_memory_ttl: Duration::ZERO,
             sync_listen: None,
             sync_token: None,
             sync_max_literal_bytes: DEFAULT_SYNC_MAX_LITERAL_BYTES,

@@ -2252,10 +2252,12 @@ mod tests {
         let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, server.addr.port(), 993).await;
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            account.auth.as_str(),
-            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
-        );
+        store
+            .set(
+                account.auth.as_str(),
+                StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(Arc::clone(&store));
         let tls =
             TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
@@ -2301,10 +2303,12 @@ mod tests {
         let service = make_service(&database, &dir);
         let (account, _) = accounts(&database, server.addr.port(), 993).await;
         let store = Arc::new(CredentialStore::new());
-        store.set(
-            account.auth.as_str(),
-            StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
-        );
+        store
+            .set(
+                account.auth.as_str(),
+                StoredCredential::password(AuthMethod::Password, SecretString::from("secret")),
+            )
+            .unwrap();
         let provider = PromptCredentialProvider::new(Arc::clone(&store));
         let tls =
             TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
