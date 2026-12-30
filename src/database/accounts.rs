@@ -425,8 +425,13 @@ impl StoredSettings {
     fn from_config(config: &AccountConfig) -> Self {
         Self {
             sync_policy: StoredSyncPolicy {
+                headers_recent_days: config.sync_policy.headers_recent_days,
                 download_recent_days: config.sync_policy.download_recent_days,
                 download_on_demand: config.sync_policy.download_on_demand,
+                interactive_priority: config.sync_policy.interactive_priority,
+                interactive_max_wait_seconds: config.sync_policy.interactive_max_wait_seconds,
+                interactive_max_bytes: config.sync_policy.interactive_max_bytes,
+                interactive_reserve_connections: config.sync_policy.interactive_reserve_connections,
             },
             local_move_policy: config.local_move_policy.as_str().to_string(),
             auth_prompt: config.auth_prompt.as_str().to_string(),
@@ -436,8 +441,12 @@ impl StoredSettings {
                 .iter()
                 .map(|mailbox| StoredMailboxPolicy {
                     name: mailbox.name.clone(),
+                    headers_recent_days: mailbox.headers_recent_days,
                     download_recent_days: mailbox.download_recent_days,
                     download_on_demand: mailbox.download_on_demand,
+                    interactive_priority: mailbox.interactive_priority,
+                    interactive_max_wait_seconds: mailbox.interactive_max_wait_seconds,
+                    interactive_max_bytes: mailbox.interactive_max_bytes,
                     content_retention_days: mailbox.content_retention_days,
                     storage_limit_bytes: mailbox.storage_limit_bytes,
                 })
@@ -468,8 +477,13 @@ impl StoredSettings {
         Option<SmtpConfig>,
     ) {
         let sync_policy = SyncPolicyConfig {
+            headers_recent_days: self.sync_policy.headers_recent_days,
             download_recent_days: self.sync_policy.download_recent_days,
             download_on_demand: self.sync_policy.download_on_demand,
+            interactive_priority: self.sync_policy.interactive_priority,
+            interactive_max_wait_seconds: self.sync_policy.interactive_max_wait_seconds,
+            interactive_max_bytes: self.sync_policy.interactive_max_bytes,
+            interactive_reserve_connections: self.sync_policy.interactive_reserve_connections,
         };
         let local_move_policy = self
             .local_move_policy
@@ -484,8 +498,12 @@ impl StoredSettings {
             .into_iter()
             .map(|mailbox| MailboxPolicyConfig {
                 name: mailbox.name,
+                headers_recent_days: mailbox.headers_recent_days,
                 download_recent_days: mailbox.download_recent_days,
                 download_on_demand: mailbox.download_on_demand,
+                interactive_priority: mailbox.interactive_priority,
+                interactive_max_wait_seconds: mailbox.interactive_max_wait_seconds,
+                interactive_max_bytes: mailbox.interactive_max_bytes,
                 content_retention_days: mailbox.content_retention_days,
                 storage_limit_bytes: mailbox.storage_limit_bytes,
             })
@@ -513,27 +531,42 @@ impl StoredSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredSyncPolicy {
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
     download_recent_days: Option<u64>,
-    download_on_demand: bool,
-}
-
-impl Default for StoredSyncPolicy {
-    fn default() -> Self {
-        Self {
-            download_recent_days: None,
-            download_on_demand: true,
-        }
-    }
+    #[serde(default)]
+    download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
+    interactive_reserve_connections: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredMailboxPolicy {
     name: String,
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
     download_recent_days: Option<u64>,
+    #[serde(default)]
     download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
     content_retention_days: Option<u64>,
+    #[serde(default)]
     storage_limit_bytes: Option<u64>,
 }
 
@@ -808,6 +841,7 @@ mod tests {
             download_on_demand: Some(false),
             content_retention_days: Some(1),
             storage_limit_bytes: Some(1024),
+            ..MailboxPolicyConfig::default()
         });
         database.sync_accounts(&[config]).await.unwrap();
 

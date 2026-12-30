@@ -17,6 +17,10 @@ pub const DEFAULT_MAX_FETCH_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_CONCURRENT_FETCHES: usize = 8;
 pub const DEFAULT_SYNC_MAX_LITERAL_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_RPC_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_HEADER_WINDOW_DAYS: u64 = 365;
+pub const DEFAULT_DOWNLOAD_WINDOW_DAYS: u64 = 30;
+pub const DEFAULT_INTERACTIVE_MAX_WAIT_SECONDS: u64 = 20;
+pub const DEFAULT_INTERACTIVE_RESERVE_CONNECTIONS: u16 = 1;
 
 /// Policy for moving messages from an upstream mailbox to a local-only mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -257,19 +261,74 @@ impl SmtpConfig {
     }
 }
 
-/// Per-account synchronization policy overrides.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncPolicyConfig {
+/// Global synchronization policy defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalSyncPolicyConfig {
+    /// Raw-header window in days; `0` means all messages.
+    pub headers_recent_days: Option<u64>,
+    /// Complete-body window in days; `0` means all messages.
     pub download_recent_days: Option<u64>,
     pub download_on_demand: bool,
+    pub interactive_priority: bool,
+    pub interactive_max_wait_seconds: u64,
+    pub interactive_max_bytes: u64,
+    pub interactive_reserve_connections: u16,
 }
 
-impl Default for SyncPolicyConfig {
+impl Default for GlobalSyncPolicyConfig {
     fn default() -> Self {
         Self {
+            headers_recent_days: None,
             download_recent_days: None,
             download_on_demand: true,
+            interactive_priority: true,
+            interactive_max_wait_seconds: DEFAULT_INTERACTIVE_MAX_WAIT_SECONDS,
+            interactive_max_bytes: 0,
+            interactive_reserve_connections: DEFAULT_INTERACTIVE_RESERVE_CONNECTIONS,
         }
+    }
+}
+
+/// Per-account synchronization policy overrides.
+///
+/// `None` inherits the corresponding global default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncPolicyConfig {
+    pub headers_recent_days: Option<u64>,
+    pub download_recent_days: Option<u64>,
+    pub download_on_demand: Option<bool>,
+    pub interactive_priority: Option<bool>,
+    pub interactive_max_wait_seconds: Option<u64>,
+    pub interactive_max_bytes: Option<u64>,
+    pub interactive_reserve_connections: Option<u16>,
+}
+
+impl SyncPolicyConfig {
+    pub fn validate(&self, account_name: &str, connection_limit: u16) -> Result<()> {
+        if self.interactive_max_wait_seconds == Some(0) {
+            return Err(Error::Config(format!(
+                "account {account_name} interactive_max_wait_seconds must be greater than zero"
+            )));
+        }
+        if let Some(reserve) = self.interactive_reserve_connections {
+            if reserve > connection_limit {
+                return Err(Error::Config(format!(
+                    "account {account_name} interactive_reserve_connections must not exceed connection_limit"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GlobalSyncPolicyConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.interactive_max_wait_seconds == 0 {
+            return Err(Error::Config(
+                "interactive_max_wait_seconds must be greater than zero".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -284,8 +343,12 @@ pub struct AccountRetentionConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MailboxPolicyConfig {
     pub name: String,
+    pub headers_recent_days: Option<u64>,
     pub download_recent_days: Option<u64>,
     pub download_on_demand: Option<bool>,
+    pub interactive_priority: Option<bool>,
+    pub interactive_max_wait_seconds: Option<u64>,
+    pub interactive_max_bytes: Option<u64>,
     /// `0` disables retention for this mailbox.
     pub content_retention_days: Option<u64>,
     /// Complete-content byte limit for this mailbox. Zero disables it.
@@ -388,6 +451,8 @@ impl AccountConfig {
                 "connection_limit must be greater than zero".to_string(),
             ));
         }
+        self.sync_policy
+            .validate(&self.name, self.connection_limit)?;
         if self.backoff.is_zero() {
             return Err(Error::Config(
                 "backoff must be greater than zero".to_string(),
@@ -489,6 +554,7 @@ pub struct Config {
     pub local_user: Option<String>,
     pub database_path: PathBuf,
     pub storage_path: PathBuf,
+    pub sync_policy: GlobalSyncPolicyConfig,
     pub retention: RetentionConfig,
     /// Largest section that may be buffered for one FETCH item.
     pub max_fetch_bytes: u64,
@@ -537,6 +603,7 @@ impl Default for Config {
             local_user: None,
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
             storage_path: PathBuf::from(DEFAULT_STORAGE_PATH),
+            sync_policy: GlobalSyncPolicyConfig::default(),
             retention: RetentionConfig::default(),
             max_fetch_bytes: DEFAULT_MAX_FETCH_BYTES,
             max_concurrent_fetches: DEFAULT_MAX_CONCURRENT_FETCHES,
@@ -576,6 +643,7 @@ impl Config {
                 "local_tls_cert and local_tls_key must be configured together".to_string(),
             ));
         }
+        self.sync_policy.validate()?;
         if self.max_fetch_bytes == 0 {
             return Err(Error::Config(
                 "max_fetch_bytes must be greater than zero".to_string(),

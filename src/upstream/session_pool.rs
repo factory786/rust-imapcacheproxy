@@ -1,7 +1,7 @@
 //! Account-scoped authenticated IMAP sessions.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,6 +49,28 @@ struct AccountPool {
     authenticated: AtomicBool,
     changed: Notify,
     invalidated: watch::Sender<u64>,
+    interactive_waiters: Arc<AtomicUsize>,
+    interactive_notify: Notify,
+}
+
+struct InteractiveWaiter {
+    pool: Arc<AccountPool>,
+}
+
+impl InteractiveWaiter {
+    fn new(pool: &Arc<AccountPool>) -> Self {
+        pool.interactive_waiters.fetch_add(1, Ordering::SeqCst);
+        pool.interactive_notify.notify_waiters();
+        Self {
+            pool: Arc::clone(pool),
+        }
+    }
+}
+
+impl Drop for InteractiveWaiter {
+    fn drop(&mut self) {
+        self.pool.interactive_waiters.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct IdleSession {
@@ -118,6 +140,8 @@ impl SessionPool {
                     authenticated: AtomicBool::new(false),
                     changed: Notify::new(),
                     invalidated,
+                    interactive_waiters: Arc::new(AtomicUsize::new(0)),
+                    interactive_notify: Notify::new(),
                 })
             },
         )))
@@ -126,6 +150,7 @@ impl SessionPool {
     /// Wait for an idle authenticated session or a new connection slot.
     pub async fn checkout(&self, account: AccountId, limit: u16) -> Result<SessionLease> {
         let pool = self.account(account, limit)?;
+        let _waiter = InteractiveWaiter::new(&pool);
         loop {
             let notified = pool.changed.notified();
             tokio::pin!(notified);
@@ -143,6 +168,89 @@ impl SessionPool {
                 }
                 _ = &mut notified => {}
             }
+        }
+    }
+
+    /// Wait for a connection while leaving `reserve` permits available for
+    /// interactive work.
+    ///
+    /// Idle sessions are reused first, so an already open background session
+    /// does not consume an extra permit. When no permit is free above the
+    /// reserve, the caller waits until an interactive user releases one.
+    pub async fn checkout_background(
+        &self,
+        account: AccountId,
+        limit: u16,
+        reserve: u16,
+    ) -> Result<SessionLease> {
+        let pool = self.account(account, limit)?;
+        let reserve = reserve.min(limit.saturating_sub(1));
+        loop {
+            let notified = pool.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(lease) = Self::take_idle(&pool) {
+                return Ok(lease);
+            }
+            if pool.semaphore.available_permits() > usize::from(reserve) {
+                if let Ok(permit) = Arc::clone(&pool.semaphore).try_acquire_owned() {
+                    let receiver = pool.invalidated.subscribe();
+                    let generation = *receiver.borrow();
+                    return Ok(SessionLease {
+                        pool: Arc::clone(&pool),
+                        permit: Some(permit),
+                        generation,
+                        invalidated: receiver,
+                        session: None,
+                    });
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// Resolve when an interactive client is waiting for a connection.
+    ///
+    /// A background pass selects on this to yield its session so the client
+    /// can proceed instead of waiting for the whole synchronization pass.
+    pub async fn wait_for_interactive(&self, account: AccountId, limit: u16) -> Result<()> {
+        let pool = self.account(account, limit)?;
+        loop {
+            let notified = pool.interactive_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if pool.interactive_waiters.load(Ordering::SeqCst) > 0 {
+                return Ok(());
+            }
+            notified.await;
+        }
+    }
+
+    /// Shared counter of interactive clients waiting for this account.
+    ///
+    /// Background work polls it at command boundaries so it can check its
+    /// session in cleanly instead of being cancelled mid-command.
+    pub fn interactive_waiter_counter(
+        &self,
+        account: AccountId,
+        limit: u16,
+    ) -> Result<Arc<AtomicUsize>> {
+        Ok(Arc::clone(
+            &self.account(account, limit)?.interactive_waiters,
+        ))
+    }
+
+    /// Resolve when no interactive client is waiting for a connection.
+    pub async fn wait_for_no_interactive(&self, account: AccountId, limit: u16) -> Result<()> {
+        let pool = self.account(account, limit)?;
+        loop {
+            let notified = pool.interactive_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if pool.interactive_waiters.load(Ordering::SeqCst) == 0 {
+                return Ok(());
+            }
+            notified.await;
         }
     }
 
@@ -581,6 +689,66 @@ mod tests {
         assert!(pool.try_checkout(account, 1).unwrap().is_none());
         drop(slot);
         assert!(pool.try_reserve(account, 1).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn background_checkout_reuses_the_slot_above_the_reserve() {
+        let pool = SessionPool::new();
+        let account = AccountId::new(1);
+        let background = pool.checkout_background(account, 2, 1).await.unwrap();
+        let interactive =
+            tokio::time::timeout(Duration::from_millis(200), pool.checkout(account, 2))
+                .await
+                .expect("interactive checkout must use the reserved slot")
+                .unwrap();
+        assert!(pool.try_checkout(account, 2).unwrap().is_none());
+        drop(interactive);
+        drop(background);
+        assert!(pool.try_checkout(account, 2).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn background_checkout_waits_when_only_the_reserve_is_free() {
+        let pool = Arc::new(SessionPool::new());
+        let account = AccountId::new(1);
+        let first = pool.checkout_background(account, 2, 1).await.unwrap();
+        let waiter = {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move { pool.checkout_background(account, 2, 1).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        assert!(pool.try_checkout(account, 2).unwrap().is_some());
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("background checkout resumes after a slot is released")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn interactive_waiter_is_visible_to_background_work() {
+        let pool = Arc::new(SessionPool::new());
+        let account = AccountId::new(1);
+        let background = pool.checkout_background(account, 1, 0).await.unwrap();
+        let waiter = {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move { pool.checkout(account, 1).await })
+        };
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.wait_for_interactive(account, 1),
+        )
+        .await
+        .expect("background work observes the interactive waiter")
+        .unwrap();
+        drop(background);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("interactive checkout proceeds after the background session is released")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

@@ -66,6 +66,9 @@ pub struct AccountSyncContext<'a> {
     /// Fetch newest UIDs first. Client-demand uses this so a large backlog
     /// shows recent messages before older ones when a slice expires.
     newest_first: bool,
+    /// Interactive clients waiting for this account's connection. Set only on
+    /// the pooled background path.
+    interactive_waiters: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl<'a> AccountSyncContext<'a> {
@@ -78,7 +81,22 @@ impl<'a> AccountSyncContext<'a> {
             scheduler: None,
             demand_receiver: None,
             newest_first: false,
+            interactive_waiters: None,
         }
+    }
+
+    fn with_interactive_waiters(
+        mut self,
+        waiters: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.interactive_waiters = Some(waiters);
+        self
+    }
+
+    fn interactive_requested(&self) -> bool {
+        self.interactive_waiters
+            .as_ref()
+            .is_some_and(|waiters| waiters.load(std::sync::atomic::Ordering::SeqCst) > 0)
     }
 
     /// Enable client-demand ordering and preemption for this pass.
@@ -445,6 +463,14 @@ fn connection_config(account: &Account) -> UpstreamConnectionConfig {
     }
 }
 
+/// Caller-provided scheduling and handoff signals for one account pass.
+#[derive(Default)]
+pub struct SyncSignals<'a> {
+    pub scheduler: Option<&'a SyncScheduler>,
+    /// Interactive clients waiting for this account's connection.
+    pub interactive_waiters: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
+
 /// Synchronize with a reusable authenticated session. A canceled or failed job
 /// drops its checked-out session rather than returning an uncertain protocol stream.
 pub async fn sync_account_reusing_session(
@@ -453,8 +479,8 @@ pub async fn sync_account_reusing_session(
     credentials: &dyn CredentialProvider,
     tls: &TlsConnectorFactory,
     account: &Account,
-    scheduler: Option<&SyncScheduler>,
     pool: Option<&SessionPool>,
+    signals: SyncSignals<'_>,
 ) -> Result<AccountSyncReport> {
     let config = connection_config(account);
     let mut source = match session.take() {
@@ -465,8 +491,11 @@ pub async fn sync_account_reusing_session(
         }
     };
     let mut context = AccountSyncContext::new(service);
-    if let Some(scheduler) = scheduler {
+    if let Some(scheduler) = signals.scheduler {
         context = context.with_scheduler(scheduler);
+    }
+    if let Some(waiters) = signals.interactive_waiters {
+        context = context.with_interactive_waiters(waiters);
     }
     let access = QresyncAccess {
         config: &config,
@@ -526,21 +555,59 @@ pub async fn sync_account_with_pool(
 ) -> Result<AccountSyncReport> {
     let endpoint = AccountEndpointConfig::for_account(account);
     pool.ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
-    let mut lease = pool.checkout(account.id, account.connection_limit).await?;
-    let cancellation = lease.cancellation();
-    let result = tokio::select! {
-        biased;
-        _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
-        result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, scheduler, Some(pool)) => result,
+    let policy = service.account_policy(account.id);
+    let reserve = if policy.interactive_priority {
+        policy.interactive_reserve_connections
+    } else {
+        0
     };
-    if result.is_ok() {
-        lease.checkin();
+    let interactive_waiters =
+        pool.interactive_waiter_counter(account.id, account.connection_limit)?;
+    loop {
+        let mut lease = pool
+            .checkout_background(account.id, account.connection_limit, reserve)
+            .await?;
+        let cancellation = lease.cancellation();
+        // Give the mailbox loop a chance to check the session in at a command
+        // boundary before cancelling a long upstream command.
+        let interactive = async {
+            pool.wait_for_interactive(account.id, account.connection_limit)
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            Ok::<(), Error>(())
+        };
+        tokio::pin!(interactive);
+        let outcome = tokio::select! {
+            biased;
+            _ = cancellation => Some(Err(Error::Unavailable("upstream session invalidated".into()))),
+            _ = &mut interactive => None,
+            result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, Some(pool), SyncSignals {
+                scheduler,
+                interactive_waiters: Some(std::sync::Arc::clone(&interactive_waiters)),
+            }) => Some(result),
+        };
+        match outcome {
+            Some(result) => {
+                if result.is_ok() {
+                    lease.checkin();
+                }
+                if matches!(&result, Err(Error::Authentication(_))) {
+                    credentials.note_authentication_failure(&account.auth).await;
+                    pool.invalidate(account.id);
+                }
+                return result;
+            }
+            None => {
+                log::debug!(
+                    "account {} background sync yielded its session to an interactive fetch",
+                    account.id.get()
+                );
+                drop(lease);
+                pool.wait_for_no_interactive(account.id, account.connection_limit)
+                    .await?;
+            }
+        }
     }
-    if matches!(&result, Err(Error::Authentication(_))) {
-        credentials.note_authentication_failure(&account.auth).await;
-        pool.invalidate(account.id);
-    }
-    result
 }
 
 /// Run a demanded mailbox using a free connection or an idle pooled session.
@@ -697,6 +764,16 @@ async fn sync_account_with_qresync(
     let mut attempted: std::collections::HashSet<crate::mailbox::MailboxId> =
         std::collections::HashSet::new();
     while let Some(mailbox) = queue.pop_front() {
+        if context.interactive_requested() {
+            log::debug!(
+                "account {}: background pass yields before mailbox {} for an interactive fetch",
+                account.id.get(),
+                mailbox.remote_name
+            );
+            preempted.push(mailbox.remote_name.clone());
+            queue.push_back(mailbox);
+            break;
+        }
         // Newest demand first: if a client asked for a mailbox still queued
         // behind this one, run that mailbox now instead.
         if context.scheduler.is_some() {
@@ -2175,7 +2252,7 @@ mod tests {
             &tls,
             &account,
             None,
-            None,
+            SyncSignals::default(),
         )
         .await
         .unwrap();
@@ -2188,7 +2265,7 @@ mod tests {
             &tls,
             &account,
             None,
-            None,
+            SyncSignals::default(),
         )
         .await
         .unwrap();
@@ -2286,6 +2363,43 @@ mod tests {
         )
         .await
         .unwrap());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn interactive_checkout_yields_a_background_sync_on_the_only_connection() {
+        let server = spawn_tls(TestServerOptions {
+            fetch_delay_mailboxes: vec![("INBOX".to_string(), 5000)],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (mut account, _) = accounts(&database, server.addr.port(), 993).await;
+        account.connection_limit = 1;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = Arc::new(SessionPool::new());
+        let account_id = account.id;
+        let interactive_pool = Arc::clone(&pool);
+        let interactive = async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                interactive_pool.checkout(account_id, 1),
+            )
+            .await
+            .expect("interactive checkout must not wait for the delayed background sync")
+            .unwrap()
+        };
+        let synchronization =
+            sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None);
+        let (report, lease) = tokio::join!(synchronization, interactive);
+        let report = report.unwrap();
+        assert_eq!(report.preempted_mailboxes, vec!["INBOX".to_string()]);
+        drop(lease);
         database.close().await.unwrap();
     }
 

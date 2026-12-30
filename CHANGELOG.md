@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sync policy now exposes global, account, and mailbox header windows, a
+  30-day body default, and interactive controls (`interactive_priority`,
+  `interactive_max_wait_seconds`, `interactive_max_bytes`, and
+  `interactive_reserve_connections`). `policy set`, `policy show`, JSON
+  output, health output, and account serialization report the new fields
+  (G145; D091, D094).
+- An uncached interactive `FETCH BODY[]`/partial fetch now outranks a
+  background synchronization pass. The pool reserves connection capacity for
+  interactive work, the background pass yields at a mailbox boundary and
+  checks its authenticated session in, and a fetch that cannot complete
+  within `interactive_max_wait_seconds` returns a tagged temporary failure
+  instead of waiting for the client to time out (G148; D093, D094).
 - Upstream passwords submitted through `auth start` are used for one real IMAP
   login and are never added to the runtime credential store. Scheduled sync,
   client-demanded sync, and lazy content fetches reuse the adopted authenticated
@@ -35,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clicking an uncached message in Claws Mail no longer reports a network
+  failure while a background pass holds the account's only upstream
+  connection. The interactive `FETCH BODY[]` now preempts the pass at a
+  mailbox boundary, reuses the checked-in authenticated session, and is bounded
+  by the interactive wait instead of hanging until the client disconnects
+  (G148; D093, D094).
 - The native authentication prompt no longer claims that secrets are held in
   server memory. Both authentication views now state that a password is used
   once for the login, is not retained, and can be saved in the system keyring

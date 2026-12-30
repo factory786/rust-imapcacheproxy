@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 use super::accounts_file::{account_config, AccountEntry};
-use super::settings::{Config, RetentionConfig};
+use super::settings::{Config, GlobalSyncPolicyConfig, RetentionConfig};
 
 #[derive(Debug, Default, Deserialize)]
 struct ConfigFile {
@@ -45,6 +45,8 @@ struct ConfigFile {
     #[serde(default)]
     storage_limit_bytes: Option<u64>,
     #[serde(default)]
+    sync_policy: GlobalSyncPolicyEntry,
+    #[serde(default)]
     sync_listen: Option<std::net::SocketAddr>,
     #[serde(default)]
     sync_max_literal_bytes: Option<u64>,
@@ -56,6 +58,24 @@ struct ConfigFile {
     rpc_max_frame_bytes: Option<u64>,
     #[serde(default)]
     accounts: Vec<AccountEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlobalSyncPolicyEntry {
+    #[serde(default)]
+    headers_recent_days: Option<u64>,
+    #[serde(default)]
+    download_recent_days: Option<u64>,
+    #[serde(default)]
+    download_on_demand: Option<bool>,
+    #[serde(default)]
+    interactive_priority: Option<bool>,
+    #[serde(default)]
+    interactive_max_wait_seconds: Option<u64>,
+    #[serde(default)]
+    interactive_max_bytes: Option<u64>,
+    #[serde(default)]
+    interactive_reserve_connections: Option<u16>,
 }
 
 fn expand_home(path: PathBuf) -> Result<PathBuf> {
@@ -125,6 +145,21 @@ pub(crate) fn load_config_file_with_paths(
         local_user: file.user,
         database_path,
         storage_path,
+        sync_policy: GlobalSyncPolicyConfig {
+            headers_recent_days: file.sync_policy.headers_recent_days,
+            download_recent_days: file.sync_policy.download_recent_days,
+            download_on_demand: file.sync_policy.download_on_demand.unwrap_or(true),
+            interactive_priority: file.sync_policy.interactive_priority.unwrap_or(true),
+            interactive_max_wait_seconds: file
+                .sync_policy
+                .interactive_max_wait_seconds
+                .unwrap_or(defaults.sync_policy.interactive_max_wait_seconds),
+            interactive_max_bytes: file.sync_policy.interactive_max_bytes.unwrap_or(0),
+            interactive_reserve_connections: file
+                .sync_policy
+                .interactive_reserve_connections
+                .unwrap_or(defaults.sync_policy.interactive_reserve_connections),
+        },
         retention: RetentionConfig {
             content_retention: file
                 .content_retention_days
