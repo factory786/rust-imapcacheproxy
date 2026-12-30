@@ -1645,6 +1645,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 43 | Demand-driven sync yields to interactive content fetch | G154 | ✅ Complete | D100 |
 | 44 | Manage secret memory TTL through the policy CLI | G155 | ✅ Complete | D101 |
 | 45 | Policy CLI discoverability and readable policy tables | G156 | ✅ Complete | D102 |
+| 46 | Scoped policy display and global config CLI | G157 | ✅ Complete | D103 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1691,6 +1692,12 @@ show` prints aligned option/value tables for global, account, and mailbox
 scope, while `--json` keeps the machine-readable form. G156 is implemented and
 validated.
 
+Milestone 46 exit condition: `policy show` accepts account, mailbox, and option
+scope arguments and prints each as a table. `config show` prints startup
+settings and accounts as tables, `config show OPTION` prints one value, and
+`config set`/`config unset` edit and validate non-secret global startup
+settings. G157 is implemented and validated.
+
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata
 for all messages, raw headers for the 365-day default window, and complete
@@ -1703,7 +1710,7 @@ reset, and validate all policy scopes; the native and web GUI policy dashboards
 use the same policy service; and the planner boundary is documented and tested
 without implementing content-based rules.
 
-Milestones 10–39, 41, 42, 43, 44, and 45 are complete. Milestone 40 remains open for its
+Milestones 10–39, 41, 42, 43, 44, 45, and 46 are complete. Milestone 40 remains open for its
 GUI and end-to-end validation goals. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces

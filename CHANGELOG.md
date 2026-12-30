@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, and D102.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, D102, and D103.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `policy show` now accepts positional scopes: `ACCOUNT`, `ACCOUNT MAILBOX`,
+  and `ACCOUNT MAILBOX OPTION`. `config show` prints startup settings and
+  accounts as aligned tables, `config show OPTION` prints one value, and
+  `--json` keeps machine-readable output. `config set OPTION VALUE` and
+  `config unset OPTION` edit a curated set of non-secret startup settings with
+  the same atomic validation as policy edits (G157; D103).
 - `policy set` and `policy unset` now use one positional scope grammar:
   `-g OPTION VALUE`, `ACCOUNT -a OPTION VALUE`, and
   `ACCOUNT MAILBOX OPTION VALUE` (or the same prefixes without a value for

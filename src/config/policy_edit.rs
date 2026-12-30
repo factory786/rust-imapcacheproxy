@@ -242,7 +242,7 @@ fn not_found(mailbox: &str) -> Error {
     Error::Config(format!("mailbox policy for {mailbox} does not exist"))
 }
 
-fn edit_file<F>(path: &Path, is_config: bool, edit: F) -> Result<()>
+pub(crate) fn edit_file<F>(path: &Path, is_config: bool, edit: F) -> Result<()>
 where
     F: FnOnce(&mut DocumentMut) -> Result<()>,
 {
