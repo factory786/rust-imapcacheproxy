@@ -1021,11 +1021,9 @@ into a Sent mailbox is not required.
 
 **Decision references:** D020, D034, D063, D105.
 
-### 9.1 SMTP submission multiplexer listener (proposed)
+### 9.1 SMTP submission multiplexer listener
 
-**Status:** Proposed requirement. Not implemented. The authentication and
-authorization model is unresolved (D105). Implementation must not begin until
-the operator answers the security questions in `DECISIONS.md` §10.
+**Status:** Requirement recorded (D105). Not implemented; tracked by G159.
 
 The project shall provide an optional SMTP submission listener that accepts
 messages from submission clients and routes each message to a configured
@@ -1040,8 +1038,9 @@ local mailbox.
 - The listen address and SMTP port must be explicit. The listener must bind to
   loopback only and must reject a non-loopback listen address.
 - Plaintext and TLS are both permitted on the loopback listener. TLS uses a
-  configured certificate and key. The supported modes are plaintext, STARTTLS,
-  or implicit TLS, selected explicitly.
+  configured certificate and key. The listener selects exactly one mode:
+  plaintext, STARTTLS, or implicit TLS. Multiple simultaneous modes require
+  separate listener configurations.
 - Clients must authenticate with SMTP AUTH before the listener accepts a
   sender. Authentication uses the same local credentials as the IMAP listener:
   `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`. Anonymous
@@ -1060,16 +1059,32 @@ falls back to the account's IMAP username. The SMTP credential reference is
 account's IMAP credential reference. Passwords are resolved through the existing
 credential provider and are never persisted or logged.
 
+**Address normalization and identity validation**
+
+- Each `[accounts.smtp].from` must parse to exactly one mailbox. Display names
+  are removed. Groups and multiple addresses are rejected at configuration
+  load.
+- Normalized account identities must be unique. A duplicate identity is a
+  configuration error, not a runtime ambiguity.
+- Inbound `From` must contain exactly one mailbox. A missing, malformed, group,
+  or multi-address `From` is rejected.
+- Matching uses the address without its display name, trimmed and ASCII
+  lowercased. Local-part matching is therefore case-insensitive.
+- `MAIL FROM` must be present and must normalize to the same mailbox as `From`.
+  A mismatch is rejected for account routing.
+- Plus-address, alias, domain-wildcard, and fuzzy matching are not supported in
+  the first version.
+
 For each accepted message:
 
-1. Parse the message headers and extract the `From` mailbox, removing any
-   display name.
+1. Parse the message headers and extract the single `From` mailbox, removing
+   any display name.
 2. Normalize the address for comparison.
 3. If exactly one account's SMTP identity email matches, durably queue the
    message in that account's Outbox and submit it through that account's SMTP
-   profile.
-4. If no account matches and a global fallback SMTP profile (proposed
-   `[smtp_fallback]`) is configured, durably queue the message for submission
+   profile. The envelope sender must match the same identity.
+4. If no account matches and a global fallback SMTP profile
+   (`[smtp_fallback]`) is configured, durably queue the message for submission
    through the global profile and emit a warning-level operator notification.
 5. If no account matches and no global fallback is configured, reject the
    message with a permanent SMTP error.
@@ -1091,6 +1106,11 @@ per-account profiles. It has its own host, port, security mode, username,
 credential reference, and envelope sender. It is used only when no account
 identity matches and the operator has explicitly enabled fallback.
 
+The global fallback preserves the message's `From` header but uses the fallback
+profile's `from` address as the SMTP envelope sender. An authenticated local
+user may send to any recipient through the fallback in the first version; no
+recipient allowlist is required. Recipient-count and rate limits still apply.
+
 Every fallback submission must produce an operator-visible warning
 notification. The notification must identify that the global fallback was used
 and the sender address; it must not include message content or credentials.
@@ -1101,12 +1121,12 @@ and the sender address; it must not include message content or credentials.
   not operate as an open relay.
 - The listener must authenticate every submission client with the local
   credentials before accepting `MAIL FROM`. The listener is loopback-only.
-- The SMTP envelope sender and the `From` header must identify the same
-  mailbox. A mismatch must be rejected unless an authenticated rewrite policy
-  explicitly allows it.
-- The global fallback must be explicitly enabled and restricted to authorized
-  clients or recipient domains. A warning notification does not make an
-  unrestricted relay safe.
+- For account routing, the SMTP envelope sender and the `From` header must
+  identify the same mailbox. A mismatch is rejected.
+- For global fallback, the listener preserves the `From` header and rewrites
+  the envelope sender to the fallback profile's `from` address.
+- Global fallback is available only to authenticated local users and may send
+  to any recipient in the first version. The listener remains loopback-only.
 - The listener must enforce a maximum message size, a maximum recipient count,
   and a submission rate limit.
 - The listener must reject messages that would cause a submission loop back to

@@ -1786,8 +1786,8 @@ Required handling:
 6. Accept the residual risk that a compromised service account or root can read
    cached mail and queued Outbox messages. The application does not defend
    against a compromised host.
-7. The proposed SMTP submission multiplexer (§11.1.6) adds an inbound SMTP
-   trust boundary. It must not be enabled as an unauthenticated relay. Its
+7. The SMTP submission multiplexer (§11.1.6) adds an inbound SMTP trust
+   boundary. It must not be enabled as an unauthenticated relay. Its
    client authentication, fallback authorization, bind defaults, and recipient
    restrictions must be resolved under D105 before implementation.
 
@@ -2399,12 +2399,12 @@ session-token, CSRF-header, and content-security-policy protections.
 
 **Decision references:** D091, D096.
 
-## 11.1.6 SMTP submission multiplexer listener (proposed)
+## 11.1.6 SMTP submission multiplexer listener
 
-This component is not implemented. It is recorded so the security review and
-implementation plan can proceed after D105 is resolved.
+This component is not implemented. D105 is decided; implementation is tracked
+by G159.
 
-The proposed listener is a separate inbound SMTP submission endpoint. It
+The listener is a separate inbound SMTP submission endpoint. It
 accepts SMTP envelopes, parses the message headers, selects an outbound route,
 and durably queues the message through the M1-service. It must not write
 mailbox tables or message files directly, and it must not share mutable mailbox
@@ -2425,10 +2425,23 @@ SMTP `auth_reference` wins, otherwise the account IMAP reference is used. The
 SMTP username falls back to the IMAP username when the SMTP username is empty.
 
 The listener is disabled unless `[smtp_listener].enabled = true`. It binds to
-loopback only and supports plaintext, STARTTLS, or implicit TLS with a
-configured certificate and key. It requires `AUTH PLAIN` or `AUTH LOGIN` using
-the same local credentials as the IMAP listener (`IMAPCACHEPROXY_LOCAL_USER`
-and `IMAPCACHEPROXY_LOCAL_PASSWORD`) and rejects anonymous submission.
+loopback only and selects exactly one transport mode: plaintext, STARTTLS, or
+implicit TLS with a configured certificate and key. It requires `AUTH PLAIN` or
+`AUTH LOGIN` using the same local credentials as the IMAP listener
+(`IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`) and rejects
+anonymous submission.
+
+Account SMTP identities are parsed and normalized at configuration load. Each
+`[accounts.smtp].from` must contain exactly one mailbox, and normalized
+identities must be unique across accounts. Runtime matching strips the display
+name, trims, ASCII-lowercases the address, and requires exactly one `From`
+mailbox. `MAIL FROM` must normalize to the same mailbox for account routing.
+Alias, plus-address, domain-wildcard, and fuzzy matching are not supported.
+
+The global fallback preserves the `From` header and sets the envelope sender to
+the fallback profile's `from` address. The authenticated local user may send to
+any recipient through the fallback in the first version; recipient-count and
+rate limits still apply. No recipient allowlist is required initially.
 
 The existing `append_local_message` path derives recipients from message
 headers. The listener needs a distinct M1-service operation that accepts the
@@ -2438,10 +2451,11 @@ queue is a dedicated M1-owned global Outbox; it must not be represented as an
 arbitrary account's Outbox.
 
 The listener introduces an inbound SMTP trust boundary. It must not be an open
-relay. Client authentication, loopback binding, TLS modes, and global Outbox
-ownership are decided. D105 still leaves global fallback recipient policy and
-address-normalization rules open. The requirement is in `REQUIREMENTS.md`
-§9.1.
+relay. D105 is decided: explicit activation, local-credential authentication,
+loopback binding, one selected transport mode, a dedicated global Outbox,
+exact normalized `From` matching, and global fallback envelope rewriting are
+recorded. Implementation is tracked by G159. The requirement is in
+`REQUIREMENTS.md` §9.1.
 
 **Decision references:** D020, D034, D063, D105.
 

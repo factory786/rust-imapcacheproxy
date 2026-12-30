@@ -252,7 +252,7 @@ in locked mode and does not start upstream synchronization.
 | D102 | Policy CLI option names use hyphens as their canonical spelling. The CLI keeps a separate TOML key mapping so configuration files continue to use underscores, and underscore option spelling remains accepted for compatibility. `policy set -h` and `policy unset -h` print a table of every option with its scope and description. `policy show` prints aligned option/value tables with friendly units; `--json` keeps the machine-readable underscore-key form. | The operator could not discover the available policy options from the short help and found the raw JSON dump difficult to read. Hyphens match normal command-line spelling, while the separate TOML mapping avoids changing the persistent configuration format. Keeping JSON unchanged protects existing automation. | **Decided**; G156, milestone 45; `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4; D096, D099, D101 |
 | D103 | `policy show` accepts positional scopes: no argument for global plus all accounts, `ACCOUNT` for the account and its configured mailboxes, `ACCOUNT MAILBOX` for one mailbox, and `ACCOUNT MAILBOX OPTION` for one value. `config show` prints startup settings and accounts as tables, with `--json` for machine output and `config show OPTION` for one value. `config set`/`config unset` manage a curated, non-secret set of startup settings in the configuration file. | Operators need the same scoped inspection that `policy set` already provides and a discoverable way to manage global settings without hand-editing TOML. Scoped output avoids dumping every account. Curating the config set avoids exposing credentials, tokens, data paths, or TLS material through a generic editor. Startup settings cannot be reloaded live without a broader control-plane change, so they apply on restart. | **Decided**; G157, milestone 46; `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9; D099, D101, D102 |
 | D104 | `secret_memory_ttl_seconds` is managed through the global configuration CLI as `secret-ttl`. `config set secret-ttl SECONDS` writes the top-level TOML key, `config unset secret-ttl` removes it, and `config show` lists and prints it. `policy set`, `policy unset`, and `policy show` reject or omit it. The running control plane reloads the value immediately; zero clears retained finite-lifetime entries. | The operator rejected the D101 placement: the TTL is a process-global security setting, not an account or mailbox policy field, so exposing it through the policy CLI implied the wrong scope. Moving it to `config set` matches the other global configuration settings and keeps atomic validation. The live reload path is retained because the server already reloads the configuration source. | **Decided**; G158, milestone 47; `REQUIREMENTS.md` §4.1.2, §11.2; `DESIGN.md` §3.9, §10.4.2; D098, D101, D103 |
-| D105 | The proposed SMTP submission multiplexer accepts messages on an optional global listener, routes a normalized `From` mailbox to the account whose `[accounts.smtp].from` matches, and otherwise uses an explicitly enabled global fallback SMTP profile with a warning notification. The listener starts only with `enabled = true`, binds to loopback only, requires SMTP AUTH using `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`, and supports plaintext, STARTTLS, or implicit TLS. The global fallback uses a dedicated M1-owned global Outbox. Matching the `From` header is routing, not authentication. Global fallback recipient policy and address normalization remain unresolved. | The operator requested this routing model and confirmed explicit activation, local-credential authentication, loopback binding, plaintext/TLS support, and a global Outbox. It still creates an inbound SMTP trust boundary and could become a sender-spoofing or relay path if recipient policy or address matching is left ambiguous. Implementation is blocked on the remaining two questions. | **Partially decided**; G159, milestone 48; `REQUIREMENTS.md` §9.1; `DESIGN.md` §10.1, §11.1.6; D020, D034, D063 |
+| D105 | The SMTP submission multiplexer accepts messages on an optional global listener, routes a normalized `From` mailbox to the account whose `[accounts.smtp].from` matches, and otherwise uses an explicitly enabled global fallback SMTP profile with a warning notification. The listener starts only with `enabled = true`, binds to loopback only, selects exactly one of plaintext/STARTTLS/implicit TLS, and requires SMTP AUTH using `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`. Account identities are parsed, normalized, and unique at configuration load. Inbound `From` must contain one mailbox; `MAIL FROM` must normalize to the same mailbox for account routing. Matching strips display names, trims, and ASCII-lowercases; alias, plus-address, wildcard, and fuzzy matching are excluded. Global fallback uses a dedicated M1-owned Outbox, preserves the `From` header, sets the envelope sender to the fallback `from`, and may send to any recipient for the authenticated local user. | The operator confirmed explicit activation, local-credential authentication, loopback binding, one transport mode, a global Outbox, allow-all recipients for the authenticated local user, and the normalization scheme. The From match is routing, not authentication; SMTP AUTH and loopback binding provide the authorization boundary. Unique account identities and envelope/header equality prevent cross-account spoofing. Fallback envelope rewriting keeps the visible sender while making the global profile own the envelope. | **Decided**; G159, milestone 48; `REQUIREMENTS.md` §9.1; `DESIGN.md` §10.1, §11.1.6; D020, D034, D063 |
 
 ## 10. Open questions for the operator
 
@@ -266,10 +266,6 @@ in locked mode and does not start upstream synchronization.
 7. Should `--security auto` and `--auth-method auto` be added together, or
    should mechanism selection wait until explicit security modes are settled?
    (D039, D040)
-8. For the proposed SMTP submission multiplexer (D105): may the authenticated
-   local user send to any recipient through the global fallback, or must
-   recipients be restricted by an allowlist? How should `From` matching handle
-   display names, multiple addresses, case, and an envelope/header mismatch?
 
 ## 11. Document cross-reference
 
@@ -300,7 +296,7 @@ plan, and process documents.
 | §6 IMAP protocol requirements | D003, D028, D059, D071 |
 | §7 synchronization consistency | D015, D028, D072 |
 | §8 offline changes | D001, D018 |
-| §9 SMTP and Outbox; §9.1 proposed SMTP submission multiplexer | D020, D034, D063, D105 |
+| §9 SMTP and Outbox; §9.1 SMTP submission multiplexer | D020, D034, D063, D105 |
 | §10 process and module architecture | D013, D014, D058 |
 | §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
 | §11.1 CLI structure | D019, D055 |
@@ -338,7 +334,7 @@ plan, and process documents.
 | §11.1.3 local-destination move policy | D018 |
 | §11.1.4 policy editing | D017, D019, D097, D099, D102, D103 |
 | §11.1.5 CLI architecture | D019, D055, D084, D099, D101, D102, D103, D104 |
-| §11.1.6 SMTP submission multiplexer listener (proposed) | D105 |
+| §11.1.6 SMTP submission multiplexer listener | D105 |
 | §12 architectural decisions | D001–D105 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
@@ -411,7 +407,7 @@ plan, and process documents.
 | G156 policy CLI discoverability and readable tables | D102 |
 | G157 scoped policy show and global config CLI | D103 |
 | G158 move secret TTL management to the global config CLI | D104 |
-| G159 SMTP submission multiplexer listener (proposed) | D105 |
+| G159 SMTP submission multiplexer listener | D105 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 

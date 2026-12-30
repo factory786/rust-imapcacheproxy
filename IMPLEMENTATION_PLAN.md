@@ -1712,9 +1712,11 @@ global fallback only with a warning notification. The listener is loopback-only,
 starts only with `enabled = true`, requires SMTP AUTH using the local IMAP
 credentials, never acts as an open relay, enforces message and recipient limits,
 and returns success only after durable queueing. The global fallback uses a
-dedicated M1-owned global Outbox. Remaining D105 questions about recipient
-policy and address normalization must be decided before implementation. G159 is
-implemented and validated.
+dedicated M1-owned global Outbox. D105 is decided: global fallback may send to
+any recipient for the authenticated local user, account identities must be
+unique, `From` and `MAIL FROM` must normalize to the same mailbox for account
+routing, and fallback rewrites the envelope sender to the fallback `from`.
+G159 is implemented and validated.
 
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata
@@ -1992,6 +1994,15 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-30: D105 decided for G159. The listener uses exactly one selected
+transport mode, explicit `enabled = true`, loopback binding, and SMTP AUTH with
+`IMAPCACHEPROXY_LOCAL_USER`/`IMAPCACHEPROXY_LOCAL_PASSWORD`. Account SMTP
+identities are normalized and unique; `From` and `MAIL FROM` must match for
+account routing. Global fallback uses a dedicated M1-owned Outbox, may send to
+any recipient for the authenticated local user, preserves the `From` header,
+and sets the envelope sender to the fallback `from`. No implementation code has
+been written.
 
 2026-12-30: Interactive requirement capture for the proposed SMTP submission
 multiplexer (operator request). Append milestone 48 and G159 after milestone

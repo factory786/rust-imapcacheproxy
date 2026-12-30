@@ -5819,15 +5819,25 @@ notification when no account matches.
   a non-loopback address.
 - The listener requires SMTP AUTH with `IMAPCACHEPROXY_LOCAL_USER` and
   `IMAPCACHEPROXY_LOCAL_PASSWORD`; anonymous submission is rejected.
-- Plaintext, STARTTLS, and implicit TLS modes are supported; TLS requires a
-  configured certificate and key.
-- A message whose normalized `From` mailbox matches one account's
+- Exactly one transport mode is selected: plaintext, STARTTLS, or implicit TLS.
+  TLS requires a configured certificate and key.
+- Account SMTP identities are parsed, normalized, and required to be unique at
+  configuration load; duplicate identities fail validation.
+- A message whose single normalized `From` mailbox matches one account's
   `[accounts.smtp].from` is durably queued in that account's Outbox and
   submitted through that account's SMTP profile.
+- `MAIL FROM` must normalize to the same mailbox as `From` for account routing;
+  a mismatch is rejected.
+- Matching strips display names, trims, and ASCII-lowercases the address. Alias,
+  plus-address, wildcard, and fuzzy matching are not supported.
 - SMTP username and credential reference fall back to the account IMAP values
   when the SMTP-specific values are empty.
 - A message with no matching account uses the global fallback profile only when
   it is configured and enabled, and emits a warning notification.
+- Global fallback preserves the `From` header and uses the fallback profile's
+  `from` address as the envelope sender.
+- An authenticated local user may send to any recipient through the global
+  fallback; no recipient allowlist is required in the first version.
 - A message with no matching account and no global fallback is rejected with a
   permanent SMTP error.
 - Multiple account matches are rejected as ambiguous.
@@ -5841,13 +5851,14 @@ notification when no account matches.
   Outbox.
 - The listener is not an open relay. SMTP AUTH with the local credentials is
   required; loopback binding alone is not authorization. Global fallback is
-  restricted to authorized clients or recipient domains.
+  available only to authenticated local users and keeps recipient and rate
+  limits.
 - Message size, recipient count, rate, and submission-loop limits are enforced.
 - Fallback warnings contain the sender address and no message content or
   credentials.
 
-**Status:** `⬜ Not achieved` (2026-12-30). Documentation capture only. The
-security and activation questions in D105 must be decided before implementation.
+**Status:** `⬜ Not achieved` (2026-12-30). D105 is decided; implementation is
+ready to start.
 
 **Implementation evidence:** None. No listener, global fallback queue, or
 routing code exists yet.
@@ -5856,9 +5867,8 @@ routing code exists yet.
 
 **Validation:** Not applicable; no implementation.
 
-**Limitations:** The request defines the routing intent but leaves client
-authentication, listener defaults, global fallback authorization, queue
-ownership, and address normalization unresolved.
+**Limitations:** Not implemented. The design is decided but no listener, global
+Outbox, or routing code exists yet.
 
 ---
 
