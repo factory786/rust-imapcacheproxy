@@ -19,6 +19,7 @@ pub enum PolicyOption {
     InteractiveMaxBytes,
     ContentRetentionDays,
     StorageLimitBytes,
+    SecretMemoryTtlSeconds,
 }
 
 impl PolicyOption {
@@ -35,12 +36,15 @@ impl PolicyOption {
             "interactive_max_bytes" => Ok(Self::InteractiveMaxBytes),
             "content_retention_days" => Ok(Self::ContentRetentionDays),
             "storage_limit_bytes" => Ok(Self::StorageLimitBytes),
+            "secret_memory_ttl_seconds" | "secret_ttl" | "secret_ttl_seconds" | "ttl" | "sttl" => {
+                Ok(Self::SecretMemoryTtlSeconds)
+            }
             _ => Err(Error::Config(format!(
                 "unknown policy option {input}; expected connection_limit, \
                  interactive_reserve_connections, headers_recent_days, \
                  download_recent_days, download_on_demand, interactive_priority, \
                  interactive_max_wait_seconds, interactive_max_bytes, \
-                 content_retention_days, or storage_limit_bytes"
+                 content_retention_days, storage_limit_bytes, or secret-ttl"
             ))),
         }
     }
@@ -57,6 +61,7 @@ impl PolicyOption {
             Self::InteractiveMaxBytes => "interactive_max_bytes",
             Self::ContentRetentionDays => "content_retention_days",
             Self::StorageLimitBytes => "storage_limit_bytes",
+            Self::SecretMemoryTtlSeconds => "secret-ttl",
         }
     }
 
@@ -81,7 +86,8 @@ impl PolicyOption {
             | Self::InteractiveMaxWaitSeconds
             | Self::InteractiveMaxBytes
             | Self::ContentRetentionDays
-            | Self::StorageLimitBytes => input
+            | Self::StorageLimitBytes
+            | Self::SecretMemoryTtlSeconds => input
                 .parse::<u64>()
                 .map(PolicyValue::U64)
                 .map_err(|_| self.invalid_value(input, "a non-negative integer")),
@@ -100,13 +106,15 @@ impl PolicyOption {
     }
 
     pub fn allowed_for_account(self) -> bool {
-        !matches!(self, Self::StorageLimitBytes)
+        !matches!(self, Self::StorageLimitBytes | Self::SecretMemoryTtlSeconds)
     }
 
     pub fn allowed_for_mailbox(self) -> bool {
         !matches!(
             self,
-            Self::ConnectionLimit | Self::InteractiveReserveConnections
+            Self::ConnectionLimit
+                | Self::InteractiveReserveConnections
+                | Self::SecretMemoryTtlSeconds
         )
     }
 
@@ -118,6 +126,7 @@ impl PolicyOption {
         Some(match self {
             Self::ContentRetentionDays => ("content_retention_days", false),
             Self::StorageLimitBytes => ("storage_limit_bytes", false),
+            Self::SecretMemoryTtlSeconds => ("secret_memory_ttl_seconds", false),
             _ => (self.name(), true),
         })
     }
@@ -338,7 +347,9 @@ pub fn apply_to_account(
         PolicyOption::ContentRetentionDays => {
             account.retention.content_retention_days = Some(value.as_u64()?)
         }
-        PolicyOption::StorageLimitBytes => unreachable!("rejected above"),
+        PolicyOption::StorageLimitBytes | PolicyOption::SecretMemoryTtlSeconds => {
+            unreachable!("rejected above")
+        }
     }
     Ok(())
 }
@@ -365,7 +376,9 @@ pub fn unset_from_account(account: &mut AccountConfig, option: PolicyOption) -> 
         }
         PolicyOption::InteractiveMaxBytes => account.sync_policy.interactive_max_bytes = None,
         PolicyOption::ContentRetentionDays => account.retention.content_retention_days = None,
-        PolicyOption::StorageLimitBytes => unreachable!("rejected above"),
+        PolicyOption::StorageLimitBytes | PolicyOption::SecretMemoryTtlSeconds => {
+            unreachable!("rejected above")
+        }
     }
     Ok(())
 }
@@ -395,9 +408,9 @@ pub fn apply_to_mailbox(
             mailbox.content_retention_days = Some(value.as_u64()?)
         }
         PolicyOption::StorageLimitBytes => mailbox.storage_limit_bytes = Some(value.as_u64()?),
-        PolicyOption::ConnectionLimit | PolicyOption::InteractiveReserveConnections => {
-            unreachable!("rejected above")
-        }
+        PolicyOption::ConnectionLimit
+        | PolicyOption::InteractiveReserveConnections
+        | PolicyOption::SecretMemoryTtlSeconds => unreachable!("rejected above"),
     }
     Ok(())
 }
@@ -419,9 +432,9 @@ pub fn unset_from_mailbox(mailbox: &mut MailboxPolicyConfig, option: PolicyOptio
         PolicyOption::InteractiveMaxBytes => mailbox.interactive_max_bytes = None,
         PolicyOption::ContentRetentionDays => mailbox.content_retention_days = None,
         PolicyOption::StorageLimitBytes => mailbox.storage_limit_bytes = None,
-        PolicyOption::ConnectionLimit | PolicyOption::InteractiveReserveConnections => {
-            unreachable!("rejected above")
-        }
+        PolicyOption::ConnectionLimit
+        | PolicyOption::InteractiveReserveConnections
+        | PolicyOption::SecretMemoryTtlSeconds => unreachable!("rejected above"),
     }
     Ok(mailbox_is_empty(mailbox))
 }
@@ -487,6 +500,31 @@ mod tests {
         );
         assert_eq!(option, PolicyOption::StorageLimitBytes);
         assert_eq!(value, PolicyValue::U64(4096));
+    }
+
+    #[test]
+    fn parses_secret_ttl_aliases_at_global_scope_only() {
+        for alias in [
+            "secret-ttl",
+            "secret_ttl",
+            "sttl",
+            "ttl",
+            "secret_memory_ttl_seconds",
+            "secret-memory-ttl-seconds",
+        ] {
+            let (target, option, value) =
+                parse_set_arguments(true, false, &args(&[alias, "3600"])).unwrap();
+            assert_eq!(target, PolicyTarget::Global);
+            assert_eq!(option, PolicyOption::SecretMemoryTtlSeconds);
+            assert_eq!(value, PolicyValue::U64(3600));
+        }
+        assert_eq!(
+            PolicyOption::SecretMemoryTtlSeconds.global_config_key(),
+            Some(("secret_memory_ttl_seconds", false))
+        );
+        let error =
+            parse_set_arguments(false, true, &args(&["work", "secret-ttl", "60"])).unwrap_err();
+        assert!(error.to_string().contains("not valid at account scope"));
     }
 
     #[test]

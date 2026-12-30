@@ -279,6 +279,14 @@ impl CredentialStore {
             .is_some()
     }
 
+    /// Remove every credential that has a finite retention period.
+    pub fn clear_expiring(&self) {
+        self.credentials
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, credential| credential.expires_at.is_none());
+    }
+
     /// Remove and return a password credential. A retained password stays
     /// available until its retention period ends; a one-use password is
     /// removed on the first lookup.
@@ -417,6 +425,22 @@ mod tests {
             .unwrap();
         assert!(store.take_one_use_password("work").is_some());
         assert!(store.get("work").is_none());
+    }
+
+    #[test]
+    fn clear_expiring_keeps_non_expiring_credentials() {
+        let store = CredentialStore::new();
+        store
+            .set_with_ttl(
+                "retained",
+                password("secret"),
+                Some(Duration::from_secs(60)),
+            )
+            .unwrap();
+        store.set("permanent", password("other")).unwrap();
+        store.clear_expiring();
+        assert!(store.get("retained").is_none());
+        assert!(store.get("permanent").is_some());
     }
 
     #[test]

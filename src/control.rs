@@ -1,6 +1,7 @@
 //! Local Unix-domain control plane for runtime account management.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -304,7 +305,7 @@ pub struct ControlRuntime {
     tls: Arc<TlsConnectorFactory>,
     password_vault: Arc<dyn PasswordVault>,
     attention: Option<Arc<AuthAttention>>,
-    secret_memory_ttl: Duration,
+    secret_memory_ttl: AtomicU64,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -348,8 +349,12 @@ impl ControlRuntime {
             tls: config.tls,
             password_vault: config.password_vault,
             attention: config.attention,
-            secret_memory_ttl: config.secret_memory_ttl,
+            secret_memory_ttl: AtomicU64::new(config.secret_memory_ttl.as_secs()),
         }
+    }
+
+    pub fn secret_memory_ttl(&self) -> Duration {
+        Duration::from_secs(self.secret_memory_ttl.load(Ordering::SeqCst))
     }
 
     pub async fn handle(&self, request: ControlRequest) -> ControlResponse {
@@ -736,12 +741,13 @@ impl ControlRuntime {
         } else {
             None
         };
-        if self.secret_memory_ttl.is_zero() {
+        let secret_memory_ttl = self.secret_memory_ttl();
+        if secret_memory_ttl.is_zero() {
             self.credential_store.remove(reference.as_str());
         } else if let Err(error) = self.credential_store.set_with_ttl(
             reference.as_str(),
             StoredCredential::password(method, secret),
-            Some(self.secret_memory_ttl),
+            Some(secret_memory_ttl),
         ) {
             warnings.push(format!(
                 "authentication succeeded, but the password could not be retained in memory: {error}"
@@ -882,7 +888,14 @@ impl ControlRuntime {
             }
         }
 
-        let (global_sync_policy, global_retention) = self.global_policy_defaults()?;
+        let (global_sync_policy, global_retention, secret_memory_ttl) = self.global_defaults()?;
+        if let Some(ttl) = secret_memory_ttl {
+            self.secret_memory_ttl
+                .store(ttl.as_secs(), Ordering::SeqCst);
+            if ttl.is_zero() {
+                self.credential_store.clear_expiring();
+            }
+        }
         let updated = PolicyRegistry::from_account_configs_with_policy(
             &configs,
             &account_ids,
@@ -896,11 +909,17 @@ impl ControlRuntime {
         self.status().await
     }
 
-    fn global_policy_defaults(&self) -> Result<(GlobalSyncPolicyConfig, Option<Duration>)> {
+    fn global_defaults(
+        &self,
+    ) -> Result<(GlobalSyncPolicyConfig, Option<Duration>, Option<Duration>)> {
         if self.reload_source_is_config {
             if let Some(source) = &self.reload_source {
                 let config = crate::config::load_config_file(source)?;
-                return Ok((config.sync_policy, config.retention.content_retention));
+                return Ok((
+                    config.sync_policy,
+                    config.retention.content_retention,
+                    Some(config.secret_memory_ttl),
+                ));
             }
         }
         let sync_policy = self
@@ -908,7 +927,7 @@ impl ControlRuntime {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .global_sync_policy();
-        Ok((sync_policy, self.global_retention))
+        Ok((sync_policy, self.global_retention, None))
     }
 }
 
@@ -1241,6 +1260,7 @@ mod tests {
             &config_path,
             format!(
                 "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 120\n\
                  [sync_policy]\nheaders_recent_days = 7\n",
                 dir.0.join("metadata.db").display(),
                 dir.0.join("messages").display()
@@ -1257,11 +1277,13 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .global_policy();
         assert_eq!(policy.header_window_days(), Some(7));
+        assert_eq!(runtime.secret_memory_ttl(), Duration::from_secs(120));
 
         std::fs::write(
             &config_path,
             format!(
                 "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 300\n\
                  [sync_policy]\nheaders_recent_days = 11\n",
                 dir.0.join("metadata.db").display(),
                 dir.0.join("messages").display()
@@ -1276,6 +1298,32 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .global_policy();
         assert_eq!(policy.header_window_days(), Some(11));
+        assert_eq!(runtime.secret_memory_ttl(), Duration::from_secs(300));
+
+        runtime
+            .credential_store
+            .set_with_ttl(
+                "retained",
+                StoredCredential::password(AuthMethod::Password, "kept".into()),
+                Some(Duration::from_secs(60)),
+            )
+            .unwrap();
+        assert!(runtime.credential_store.get("retained").is_some());
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 secret_memory_ttl_seconds = 0\n\
+                 [sync_policy]\nheaders_recent_days = 11\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        assert_eq!(runtime.secret_memory_ttl(), Duration::ZERO);
+        assert!(runtime.credential_store.get("retained").is_none());
     }
 
     #[tokio::test]

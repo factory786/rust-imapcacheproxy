@@ -525,6 +525,18 @@ fn policy_set_global_edits_the_shared_config_file() {
     ]);
     assert!(set.status.success(), "{set:?}");
 
+    let set = run(&[
+        "policy",
+        "set",
+        "-g",
+        "secret-ttl",
+        "3600",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(set.status.success(), "{set:?}");
+
     let contents = std::fs::read_to_string(&config).unwrap();
     assert!(contents.contains("user = 'alice'"), "{contents}");
     assert!(
@@ -537,10 +549,15 @@ fn policy_set_global_edits_the_shared_config_file() {
         contents.contains("content_retention_days = 30"),
         "{contents}"
     );
+    assert!(
+        contents.contains("secret_memory_ttl_seconds = 3600"),
+        "{contents}"
+    );
 
     let shown = run(&["config", "show", "--config-file", &config_arg]);
     let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(shown["retention"]["content_retention_days"], 30);
+    assert_eq!(shown["secret_memory_ttl_seconds"], 3600);
 
     let unset = run(&[
         "policy",
@@ -552,8 +569,22 @@ fn policy_set_global_edits_the_shared_config_file() {
         &config_arg,
     ]);
     assert!(unset.status.success(), "{unset:?}");
+    let unset = run(&[
+        "policy",
+        "unset",
+        "-g",
+        "secret-ttl",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(unset.status.success(), "{unset:?}");
     let contents = std::fs::read_to_string(&config).unwrap();
     assert!(!contents.contains("headers_recent_days"), "{contents}");
+    assert!(
+        !contents.contains("secret_memory_ttl_seconds"),
+        "{contents}"
+    );
     assert!(
         contents.contains("content_retention_days = 30"),
         "{contents}"
