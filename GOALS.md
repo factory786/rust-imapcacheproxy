@@ -5802,6 +5802,60 @@ passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
 
 ---
 
+## G159 — SMTP submission multiplexer listener ⬜ Not achieved
+
+**Decision links:** D105. **Milestone:** 48. **Dependencies:** G93, G152, G158.
+**Requirements/design:** `REQUIREMENTS.md` §9.1; `DESIGN.md` §10.1, §11.1.6.
+
+**Goal:** Accept messages on an optional SMTP submission listener, route each
+message by its normalized `From` address to the matching account SMTP profile,
+and use an explicitly enabled global fallback profile with a warning
+notification when no account matches.
+
+**Acceptance criteria:**
+- A global `[smtp_listener]` block configures the listener; when present and
+  `enabled` is omitted, the listener is enabled.
+- The listener binds only to the configured address and port and does not start
+  without listener configuration.
+- A message whose normalized `From` mailbox matches one account's
+  `[accounts.smtp].from` is durably queued in that account's Outbox and
+  submitted through that account's SMTP profile.
+- SMTP username and credential reference fall back to the account IMAP values
+  when the SMTP-specific values are empty.
+- A message with no matching account uses the global fallback profile only when
+  it is configured and enabled, and emits a warning notification.
+- A message with no matching account and no global fallback is rejected with a
+  permanent SMTP error.
+- Multiple account matches are rejected as ambiguous.
+- The listener uses SMTP envelope recipients from `RCPT TO` and preserves
+  message headers.
+- SMTP success is returned only after the message and queue record are durably
+  stored.
+- The listener uses the M1-service typed API and never accesses the metadata
+  database or message store directly.
+- The listener is not an open relay. Client authentication or an explicit
+  loopback-only policy is enforced; global fallback is restricted to authorized
+  clients or recipient domains.
+- Message size, recipient count, rate, and submission-loop limits are enforced.
+- Fallback warnings contain the sender address and no message content or
+  credentials.
+
+**Status:** `⬜ Not achieved` (2026-12-30). Documentation capture only. The
+security and activation questions in D105 must be decided before implementation.
+
+**Implementation evidence:** None. No listener, global fallback queue, or
+routing code exists yet.
+
+**Tests:** Planned only. No tests exist for this goal.
+
+**Validation:** Not applicable; no implementation.
+
+**Limitations:** The request defines the routing intent but leaves client
+authentication, listener defaults, global fallback authorization, queue
+ownership, and address normalization unresolved.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

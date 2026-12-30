@@ -1786,8 +1786,12 @@ Required handling:
 6. Accept the residual risk that a compromised service account or root can read
    cached mail and queued Outbox messages. The application does not defend
    against a compromised host.
+7. The proposed SMTP submission multiplexer (§11.1.6) adds an inbound SMTP
+   trust boundary. It must not be enabled as an unauthenticated relay. Its
+   client authentication, fallback authorization, bind defaults, and recipient
+   restrictions must be resolved under D105 before implementation.
 
-**Decision references:** D012, D023, D033, D034.
+**Decision references:** D012, D023, D033, D034, D105.
 
 ## 10.2 Local TLS security review (G109)
 
@@ -2394,6 +2398,46 @@ content or credentials. The web dashboard keeps the existing loopback,
 session-token, CSRF-header, and content-security-policy protections.
 
 **Decision references:** D091, D096.
+
+## 11.1.6 SMTP submission multiplexer listener (proposed)
+
+This component is not implemented. It is recorded so the security review and
+implementation plan can proceed after D105 is resolved.
+
+The proposed listener is a separate inbound SMTP submission endpoint. It
+accepts SMTP envelopes, parses the message headers, selects an outbound route,
+and durably queues the message through the M1-service. It must not write
+mailbox tables or message files directly, and it must not share mutable mailbox
+state with the IMAP server.
+
+Routing order:
+
+1. Normalize the `From` mailbox.
+2. Match it against the account SMTP identity (`[accounts.smtp].from`).
+3. Queue a match into that account's local-only `Outbox` and submit through the
+   existing account SMTP profile.
+4. If no account matches and a global fallback profile exists, queue for the
+   global profile and raise a warning notification.
+5. Otherwise reject the message.
+
+The account SMTP profile keeps the existing credential fallback: an explicit
+SMTP `auth_reference` wins, otherwise the account IMAP reference is used. The
+SMTP username falls back to the IMAP username when the SMTP username is empty.
+
+The existing `append_local_message` path derives recipients from message
+headers. The listener needs a distinct M1-service operation that accepts the
+SMTP envelope recipients, the account or global route, and the complete content,
+and atomically stores the message plus its queue record. The global fallback
+queue is a new M1-owned structure; it must not be represented as an arbitrary
+account's Outbox.
+
+The listener introduces an inbound SMTP trust boundary. It must not be an open
+relay. Before implementation, D105 must settle client authentication, bind and
+TLS defaults, global fallback authorization and recipient restrictions, queue
+ownership, and address-normalization rules. The requirement is in
+`REQUIREMENTS.md` §9.1.
+
+**Decision references:** D020, D034, D063, D105.
 
 ## 11.2 Multiple Accounts
 

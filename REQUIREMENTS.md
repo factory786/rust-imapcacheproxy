@@ -1019,7 +1019,107 @@ The Outbox is local-only and is skipped by upstream synchronization. Submitted
 messages remain in the Outbox mailbox with status `submitted`; automatic filing
 into a Sent mailbox is not required.
 
-**Decision references:** D020, D034, D063.
+**Decision references:** D020, D034, D063, D105.
+
+### 9.1 SMTP submission multiplexer listener (proposed)
+
+**Status:** Proposed requirement. Not implemented. The authentication and
+authorization model is unresolved (D105). Implementation must not begin until
+the operator answers the security questions in `DECISIONS.md` §10.
+
+The project shall provide an optional SMTP submission listener that accepts
+messages from submission clients and routes each message to a configured
+outbound SMTP profile. It is a submission gateway, not an inbound mail delivery
+agent: accepted messages are queued for outbound submission, not delivered to a
+local mailbox.
+
+**Activation and transport**
+
+- The listener is configured by a global `[smtp_listener]` block. No listener
+  starts without that block. When the block is present and `enabled` is
+  omitted, it defaults to enabled.
+- The listen address and SMTP port must be explicit. The listener must bind to
+  loopback by default.
+- TLS is the default for non-loopback use. Plaintext submission is permitted
+  only for loopback or an explicitly isolated test network with
+  `allow_plaintext = true`.
+
+**Account routing**
+
+Each account that can originate through the listener must have:
+
+- an `[accounts.smtp]` outbound profile, and
+- an identity email address, using the existing `from` field.
+
+The account's SMTP username is `[accounts.smtp].username` when set; otherwise it
+falls back to the account's IMAP username. The SMTP credential reference is
+`[accounts.smtp].auth_reference` when set; otherwise it falls back to the
+account's IMAP credential reference. Passwords are resolved through the existing
+credential provider and are never persisted or logged.
+
+For each accepted message:
+
+1. Parse the message headers and extract the `From` mailbox, removing any
+   display name.
+2. Normalize the address for comparison.
+3. If exactly one account's SMTP identity email matches, durably queue the
+   message in that account's Outbox and submit it through that account's SMTP
+   profile.
+4. If no account matches and a global fallback SMTP profile (proposed
+   `[smtp_fallback]`) is configured, durably queue the message for submission
+   through the global profile and emit a warning-level operator notification.
+5. If no account matches and no global fallback is configured, reject the
+   message with a permanent SMTP error.
+6. If more than one account matches, reject the message as ambiguous.
+7. Use the SMTP envelope recipients from `RCPT TO` for delivery. Preserve the
+   message headers unchanged. Reject a message with no envelope recipient.
+8. Return SMTP success only after the selected queue record and message content
+   are durably stored.
+
+The listener must not access the metadata database or message store directly.
+It must use the M1-service typed API. The global fallback queue representation
+is unresolved; it must not reuse an arbitrary account's Outbox.
+
+**Global fallback**
+
+The global fallback SMTP profile is optional and is configured separately from
+per-account profiles. It has its own host, port, security mode, username,
+credential reference, and envelope sender. It is used only when no account
+identity matches and the operator has explicitly enabled fallback.
+
+Every fallback submission must produce an operator-visible warning
+notification. The notification must identify that the global fallback was used
+and the sender address; it must not include message content or credentials.
+
+**Security requirements**
+
+- Matching the `From` header is routing, not authentication. The listener must
+  not operate as an open relay.
+- The listener must authenticate submission clients, or be restricted to
+  loopback with an explicit local-only policy. The authentication mechanism and
+  credential source are unresolved (D105).
+- The SMTP envelope sender and the `From` header must identify the same
+  mailbox. A mismatch must be rejected unless an authenticated rewrite policy
+  explicitly allows it.
+- The global fallback must be explicitly enabled and restricted to authorized
+  clients or recipient domains. A warning notification does not make an
+  unrestricted relay safe.
+- The listener must enforce a maximum message size, a maximum recipient count,
+  and a submission rate limit.
+- The listener must reject messages that would cause a submission loop back to
+  itself.
+- SMTP credentials, message content, and recipient lists must not be written to
+  logs.
+
+**Non-goals**
+
+- Final delivery to a local mailbox.
+- Inbound SMTP for receiving mail from the public internet.
+- Spam, virus, DKIM, SPF, or DMARC filtering.
+- Automatic filing into a Sent mailbox.
+- Manual Outbox retry, cancellation, or deletion commands.
+
+**Decision references:** D105.
 
 ## 10. Process and Module Architecture
 

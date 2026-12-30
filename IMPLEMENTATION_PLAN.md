@@ -1647,6 +1647,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 45 | Policy CLI discoverability and readable policy tables | G156 | ✅ Complete | D102 |
 | 46 | Scoped policy display and global config CLI | G157 | ✅ Complete | D103 |
 | 47 | Move secret TTL management to the global config CLI | G158 | ✅ Complete | D104 |
+| 48 | SMTP submission multiplexer listener | G159 | ⬜ Not achieved | D105 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1704,6 +1705,15 @@ Milestone 47 exit condition: `config set secret-ttl SECONDS` and
 accepts or displays it. A running server reloads the value immediately. G158 is
 implemented and validated.
 
+Milestone 48 exit condition: an optional SMTP submission listener accepts
+messages, routes a normalized `From` mailbox to exactly one matching account
+SMTP profile, queues through the M1-service, and uses an explicitly enabled
+global fallback only with a warning notification. The listener authenticates
+clients or is restricted to loopback, never acts as an open relay, enforces
+message and recipient limits, and returns success only after durable queueing.
+The security and activation questions in D105 must be decided before
+implementation. G159 is implemented and validated.
+
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata
 for all messages, raw headers for the 365-day default window, and complete
@@ -1717,9 +1727,10 @@ use the same policy service; and the planner boundary is documented and tested
 without implementing content-based rules.
 
 Milestones 10–39, 41, 42, 43, 45, 46, and 47 are complete. Milestone 40
-remains open for its policy work; milestone 44 is deferred and superseded by
-milestone 47.
-GUI and end-to-end validation goals. The operator confirmed that Sent Items displays
+remains open for its GUI and end-to-end validation goals. Milestone 44 is
+deferred and superseded by milestone 47. Milestone 48 is not achieved and is
+blocked on the security and activation decisions in D105. The operator
+confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
@@ -1979,6 +1990,15 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-30: Interactive requirement capture for the proposed SMTP submission
+multiplexer (operator request). Append milestone 48 and G159 after milestone
+47; no existing milestone scope or order changes. The requirement defines
+optional listener activation, account routing by normalized `From` mailbox,
+per-account SMTP credential fallback, and a global fallback SMTP profile with a
+warning notification. D105 records the routing intent and the unresolved
+security and activation questions. No implementation code is authorized until
+the operator answers them.
 
 2026-12-30: Interactive planning amendment for Milestone 40 (operator request).
 Append Milestone 40 and goals G145–G151 after Milestone 39; no existing
