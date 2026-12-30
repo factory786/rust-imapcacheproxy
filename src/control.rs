@@ -14,7 +14,8 @@ use crate::auth::{
 use crate::auth_attention::AuthAttention;
 use crate::config::PolicyRegistry;
 use crate::config::{
-    AccountConfig, AccountLifecycle, Config, SecurityMode, SyncPolicyConfig, UpstreamConfig,
+    AccountConfig, AccountLifecycle, Config, GlobalSyncPolicyConfig, SecurityMode,
+    SyncPolicyConfig, UpstreamConfig,
 };
 use crate::database::Database;
 use crate::error::{Error, Result};
@@ -294,6 +295,8 @@ pub struct ControlRuntime {
     policies: Arc<RwLock<PolicyRegistry>>,
     local_user: String,
     global_retention: Option<Duration>,
+    reload_source: Option<std::path::PathBuf>,
+    reload_source_is_config: bool,
     cached_only_serving_allowed: bool,
     credentials: Arc<dyn CredentialProvider>,
     credential_store: Arc<CredentialStore>,
@@ -313,6 +316,9 @@ pub struct ControlRuntimeConfig {
     pub policies: Arc<RwLock<PolicyRegistry>>,
     pub local_user: String,
     pub global_retention: Option<Duration>,
+    /// Configuration source used to refresh global policy defaults on reload.
+    pub reload_source: Option<std::path::PathBuf>,
+    pub reload_source_is_config: bool,
     pub cached_only_serving_allowed: bool,
     pub credentials: Arc<dyn CredentialProvider>,
     pub credential_store: Arc<CredentialStore>,
@@ -333,6 +339,8 @@ impl ControlRuntime {
             policies: config.policies,
             local_user: config.local_user,
             global_retention: config.global_retention,
+            reload_source: config.reload_source,
+            reload_source_is_config: config.reload_source_is_config,
             cached_only_serving_allowed: config.cached_only_serving_allowed,
             credentials: config.credentials,
             credential_store: config.credential_store,
@@ -874,22 +882,33 @@ impl ControlRuntime {
             }
         }
 
-        let global_sync_policy = self
-            .policies
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .global_sync_policy();
+        let (global_sync_policy, global_retention) = self.global_policy_defaults()?;
         let updated = PolicyRegistry::from_account_configs_with_policy(
             &configs,
             &account_ids,
             global_sync_policy,
-            self.global_retention,
+            global_retention,
         )?;
         *self
             .policies
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = updated;
         self.status().await
+    }
+
+    fn global_policy_defaults(&self) -> Result<(GlobalSyncPolicyConfig, Option<Duration>)> {
+        if self.reload_source_is_config {
+            if let Some(source) = &self.reload_source {
+                let config = crate::config::load_config_file(source)?;
+                return Ok((config.sync_policy, config.retention.content_retention));
+            }
+        }
+        let sync_policy = self
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_sync_policy();
+        Ok((sync_policy, self.global_retention))
     }
 }
 
@@ -1114,6 +1133,14 @@ mod tests {
     }
 
     async fn runtime(dir: &TestDir) -> Arc<ControlRuntime> {
+        runtime_with_reload_source(dir, None).await
+    }
+
+    async fn runtime_with_reload_source(
+        dir: &TestDir,
+        reload_source: Option<PathBuf>,
+    ) -> Arc<ControlRuntime> {
+        let reload_source_is_config = reload_source.is_some();
         let database =
             Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
                 .await
@@ -1136,6 +1163,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source,
+            reload_source_is_config,
             cached_only_serving_allowed: false,
             credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
                 &credential_store,
@@ -1171,6 +1200,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials: Arc::new(crate::upstream::PromptCredentialProvider::new(Arc::clone(
                 &credential_store,
@@ -1200,6 +1231,51 @@ mod tests {
             cached_only_serving: false,
             auth_prompt: "ask".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn reload_reads_global_policy_from_the_config_source() {
+        let dir = TestDir::new();
+        let config_path = dir.0.join("config.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 [sync_policy]\nheaders_recent_days = 7\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let runtime = runtime_with_reload_source(&dir, Some(config_path.clone())).await;
+
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        let policy = runtime
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_policy();
+        assert_eq!(policy.header_window_days(), Some(7));
+
+        std::fs::write(
+            &config_path,
+            format!(
+                "user = \"local\"\ndatabase-path = \"{}\"\nstorage-path = \"{}\"\n\
+                 [sync_policy]\nheaders_recent_days = 11\n",
+                dir.0.join("metadata.db").display(),
+                dir.0.join("messages").display()
+            ),
+        )
+        .unwrap();
+        let response = runtime.handle(ControlRequest::Reload).await;
+        assert!(response.ok, "{:?}", response.error);
+        let policy = runtime
+            .policies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global_policy();
+        assert_eq!(policy.header_window_days(), Some(11));
     }
 
     #[tokio::test]
@@ -1535,6 +1611,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials,
             credential_store: Arc::clone(&credential_store),
@@ -1695,6 +1773,8 @@ mod tests {
             policies,
             local_user: "local".to_string(),
             global_retention: None,
+            reload_source: None,
+            reload_source_is_config: false,
             cached_only_serving_allowed: false,
             credentials,
             credential_store,

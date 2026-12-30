@@ -72,11 +72,11 @@ pub async fn run_scheduler<F, Fut, E, O, OFut>(
 /// Run one client-demanded mailbox at a time until shutdown.
 ///
 /// Each demand is claimed exactly once. The `synchronize` closure reports
-/// whether it ran the mailbox in parallel (`Ok(true)`), could not because no
-/// connection slot was free (`Ok(false)` — the running account pass preempts
-/// for it instead), or failed (`Err` — the demand is dropped so a broken
-/// mailbox cannot spin this worker). Demand arriving while a mailbox is
-/// being worked is picked up on the next iteration.
+/// whether it completed the mailbox (`Ok(true)`), could not complete it
+/// (`Ok(false)` — no unreserved slot, an interactive fetch, or a newer demand
+/// interrupted it; the demand is requeued), or failed (`Err` — the demand is
+/// dropped so a broken mailbox cannot spin this worker). Demand arriving while
+/// a mailbox is being worked is picked up on the next iteration.
 pub async fn run_demand_worker<F, Fut>(
     scheduler: Arc<SyncScheduler>,
     mut synchronize: F,
@@ -107,7 +107,7 @@ pub async fn run_demand_worker<F, Fut>(
                 }
                 Ok(false) => {
                     log::debug!(
-                        "no free connection slot for demanded mailbox {} of account {}; the running pass will preempt for it",
+                        "demanded mailbox {} of account {} did not complete; requeueing it",
                         mailbox,
                         account
                     );

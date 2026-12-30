@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, and D098.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, and D100.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `policy set` and `policy unset` now use one positional scope grammar:
+  `-g OPTION VALUE`, `ACCOUNT -a OPTION VALUE`, and
+  `ACCOUNT MAILBOX OPTION VALUE` (or the same prefixes without a value for
+  `unset`). `-g` edits global defaults in the configuration file that holds
+  `user`, `data`, `database-path`, and `storage-path`; account and mailbox
+  forms continue to update the account record. The editor preserves unrelated
+  keys and comments, validates before replacing the file, and the running
+  server now re-reads global defaults from the configuration source on reload
+  (G153; D099).
 - Sync policy now exposes global, account, and mailbox header windows, a
   30-day body default, and interactive controls (`interactive_priority`,
   `interactive_max_wait_seconds`, `interactive_max_bytes`, and
@@ -60,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client-demanded mailbox synchronization now counts as background work for
+  interactive priority. It uses only unreserved connection capacity, yields
+  between metadata batches when an interactive body fetch is waiting, and
+  requeues the demand instead of dropping it. This prevents a click on an
+  uncached message from waiting behind the demand worker until Claws Mail
+  reports a network failure (G154; D100).
 - Clicking an uncached message in Claws Mail no longer reports a network
   failure while a background pass holds the account's only upstream
   connection. The interactive `FETCH BODY[]` now stops the pass between
@@ -158,6 +173,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The password-retention documentation now describes the AES-256-GCM
+  construction explicitly: a process-local 256-bit key from `OsRng`, a fresh
+  96-bit nonce per value, `ring` AEAD, zeroized key and buffers, no persistence,
+  and the fixed TTL. The limitation remains that a full process-memory
+  compromise recovers the key as well as the ciphertext (G152; D098).
 - A failed desktop notification no longer starts the deduplication cooldown,
   and startup notification attempts retry briefly while a notification daemon
   starts (G130; D068).

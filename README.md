@@ -285,10 +285,30 @@ another login. `auth revoke` invalidates the pooled session, removes any
 runtime credential, and requests Secret Service deletion. Cached mail remains
 readable without upstream access.
 
+#### Credential memory sealing
+
 The encrypted memory cache uses AES-256-GCM with a random key generated at
 process start. The key is not written to disk. This protects against incidental
 disclosure of the credential map, but it is not a boundary against an attacker
 who can read the whole process memory, because the key is there too.
+
+The construction is implemented in `src/auth/secret_memory.rs`:
+
+| Property | Value |
+|---|---|
+| Algorithm | AES-256-GCM through `ring::aead::LessSafeKey` |
+| Key | 256 random bits from `rand::rngs::OsRng`, one key per process |
+| Nonce | 96 random bits from `OsRng`, generated separately for every sealed value |
+| Additional authenticated data | Empty |
+| Ciphertext storage | Ciphertext plus GCM tag in `Zeroizing<Vec<u8>>` |
+| Key storage | `Zeroizing<[u8; 32]>` |
+| Persistence | None; the key and sealed entries exist only in process memory |
+| Lifetime | Until the entry expires, is replaced, is revoked, or the process exits |
+
+The key is not exposed through the public API. A different process cannot open
+a sealed value because it has a different random key. Expiry removes an entry
+from the credential map, and the periodic reaper also removes expired entries.
+The TTL is measured from submission and is not extended by later use.
 
 ### Dynamic authentication attention
 
@@ -697,21 +717,25 @@ username = "alice@personal.example"
 auth_reference = "personal-credentials"
 ```
 
-Global policy defaults live in the configuration file. Account and mailbox
-policy overrides live in the account record in the metadata database, next to
-the account's lifecycle and local-access settings. The `[accounts.sync_policy]`,
+Global policy defaults live in the configuration file, the same file that holds
+`user`, `data`, `database-path`, and `storage-path`. Account and mailbox policy
+overrides live in the account record in the metadata database, next to the
+account's lifecycle and local-access settings. The `[accounts.sync_policy]`,
 `[accounts.retention]`, and `[[accounts.mailboxes]]` sections above are part of
 the import/export format; they seed the account record when it is created.
-After that, `policy set` and `policy unset` update the database, and editing
-the global configuration file does not replace account overrides.
+After that, `policy set -g` edits the global defaults in the configuration file,
+`policy set ACCOUNT ...` edits the account record, and editing the configuration
+file directly does not replace account or mailbox overrides.
 
 Each account has independent host, port, username, credential reference, TLS
 settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download, header, interactive, and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
 account fields inherit from global defaults. `headers_recent_days` controls the
 raw-header window and defaults to 365 days; `download_recent_days` controls the
-complete-body window and defaults to 30 days. A zero window means all messages.
-`download_on_demand = false` disables upstream retrieval of uncached bodies.
+complete-body window and defaults to 30 days. A zero window means all messages,
+not none; there is no value that disables proactive body download. Use a short
+window to limit background body work. `download_on_demand = false` disables
+upstream retrieval of uncached bodies when a client asks for them.
 `interactive_priority` gives client content fetches priority over background
 sync; `interactive_max_wait_seconds` bounds the wait and
 `interactive_max_bytes` bounds the size. `content_retention_days = 0` disables
@@ -746,36 +770,61 @@ by `--health` and `policy show`.
 
 `policy show` prints the effective global, account, and mailbox download,
 header, interactive, and retention policy, including inheritance. `policy set`
-writes an account override, or a mailbox override with `--mailbox`. `policy
-unset` resets the account overrides, or removes one mailbox override with
-`--mailbox`. `policy validate` checks a configuration file without writing.
-`policy get`, `policy reset`, and `policy gui` are milestone 40 additions.
+and `policy unset` use one positional grammar:
 
-Omitting `--mailbox` selects the account scope. Account scope also accepts
-`--connection-limit` and `--interactive-reserve-connections`; mailbox scope
-accepts `--storage-limit-bytes`. Global defaults are edited in the
-configuration file. Milestone 40 adds `policy get`, `policy reset`, `policy
-gui`, and the native/web dashboard; until then, `policy show` reports all
-effective scopes.
+```text
+policy set -g OPTION VALUE
+policy set ACCOUNT -a OPTION VALUE
+policy set ACCOUNT MAILBOX OPTION VALUE
+policy unset -g OPTION
+policy unset ACCOUNT -a OPTION
+policy unset ACCOUNT MAILBOX OPTION
+```
+
+`-g` selects the global scope and writes to the configuration file selected by
+`--config-file`, or to `~/.config/imapcacheproxy/config.toml` when that file
+exists. `ACCOUNT -a` selects the account scope; all mailboxes inherit the
+account value unless they have their own override. `ACCOUNT MAILBOX` selects
+one mailbox override. Option names accept either `download_recent_days` or
+`download-recent-days`. `policy validate` checks a configuration file without
+writing. `policy get`, `policy reset`, and `policy gui` are milestone 40
+additions.
+
+| Option | Global | Account | Mailbox |
+|---|---|---|---|
+| `headers_recent_days` | yes | yes | yes |
+| `download_recent_days` | yes | yes | yes |
+| `download_on_demand` | yes | yes | yes |
+| `interactive_priority` | yes | yes | yes |
+| `interactive_max_wait_seconds` | yes | yes | yes |
+| `interactive_max_bytes` | yes | yes | yes |
+| `interactive_reserve_connections` | yes | yes | no |
+| `connection_limit` | no | yes | no |
+| `content_retention_days` | yes | yes | yes |
+| `storage_limit_bytes` | yes | no | yes |
+
+Global edits preserve the other keys in the configuration file, including
+`user`, `data`, `database-path`, and `storage-path`. The editor writes a
+temporary file, validates it with the startup loader, and replaces the original
+only after validation succeeds. Account and mailbox edits validate before
+updating the account record in the database. `policy unset` removes one option
+override; account `connection_limit` resets to its default of one, and a
+mailbox override is removed entirely when its last option is unset. The running
+server reloads the policy through the control socket. The command never reads
+credentials or message content.
 
 ```sh
 imapcacheproxy policy show --json
-imapcacheproxy policy set --account work \
-  --connection-limit 3 --interactive-reserve-connections 1 \
-  --download-recent-days 14 --download-on-demand false --yes
-imapcacheproxy policy set --account work --mailbox INBOX \
-  --headers-recent-days 30 --download-recent-days 7 \
-  --download-on-demand true --interactive-priority true \
-  --interactive-max-wait-seconds 20 --interactive-max-bytes 0 --yes
-imapcacheproxy policy unset --account work --mailbox INBOX --yes
-imapcacheproxy policy unset --account work --yes
+imapcacheproxy policy set -g headers_recent_days 365 --yes
+imapcacheproxy policy set work -a connection_limit 3 --yes
+imapcacheproxy policy set work -a download_recent_days 14 --yes
+imapcacheproxy policy set work INBOX download_on_demand false --yes
+imapcacheproxy policy set work INBOX interactive_max_wait_seconds 20 --yes
+imapcacheproxy policy unset work INBOX storage_limit_bytes --yes
+imapcacheproxy policy unset work -a download_on_demand --yes
+imapcacheproxy policy unset -g content_retention_days --yes
 imapcacheproxy policy validate --config-file config.toml
 ```
-
-`policy set` and `policy unset` validate before writing and update the account
-record in the database. Account-scope `policy unset` also resets the connection
-limit to its documented default of one. The running server reloads the policy through the
-control socket. The command never reads credentials or message content.
 
 ### SMTP and Outbox
 

@@ -5359,7 +5359,7 @@ contract remain.
 **Implementation evidence:**
 - `src/cli.rs::PolicySetArgs` makes `--mailbox` optional and adds
   `--connection-limit` and `--interactive-reserve-connections` for the account
-  scope.
+  scope. The flag syntax was replaced by the positional grammar in G153.
 - `src/cli.rs::PolicyUnsetArgs` makes `--mailbox` optional. Omitting it resets
   the account sync-policy overrides, the connection limit to its default, and
   the account retention override.
@@ -5497,6 +5497,9 @@ zero-retention mode that preserves the one-use behavior.
   shutdown.
 - `src/config/settings.rs` and `src/config/file.rs` parse
   `secret_memory_ttl_seconds`.
+- `README.md` and `DESIGN.md` §10.4.2 document the AES-256-GCM construction,
+  the process-local key, nonce generation, zeroization, persistence boundary,
+  and the full-process-memory limitation.
 
 **Tests:**
 - `auth::secret_memory::tests::sealed_values_round_trip_without_exposing_plaintext`
@@ -5519,6 +5522,112 @@ its authentication report; the test passed alone and in the final full run.
 submissions. OAuth refresh tokens and client-certificate private keys keep
 their existing runtime storage. The TTL is fixed from submission, not sliding.
 A full memory dump can recover both the key and the plaintext.
+
+---
+
+## G153 — Add positional policy CLI and global configuration editing ✅ Achieved
+
+**Decision links:** D099. **Milestone:** 42. **Dependencies:** G149.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4,
+§11.1.5.
+
+**Goal:** Replace the old flag-heavy policy editor with one positional grammar
+and let global policy defaults be changed through the same configuration file
+that holds the other global settings.
+
+**Acceptance criteria:**
+- `policy set -g OPTION VALUE` writes a global default in the configuration
+  file selected by `--config-file` or the per-user configuration file.
+- `policy set ACCOUNT -a OPTION VALUE` writes the account scope.
+- `policy set ACCOUNT MAILBOX OPTION VALUE` writes one mailbox override.
+- `policy unset` accepts the same scope prefixes without a value and removes
+  one option.
+- Global edits preserve unrelated keys and comments, validate with the startup
+  loader, and replace the file atomically.
+- The running server reloads global defaults from the configuration source.
+- Tests cover parsing, scope validation, global file editing, and control-plane
+  reload.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` defines typed option names, values, scope
+  parsing, and account/mailbox application.
+- `src/config/policy_edit.rs` adds atomic `set_global_policy` and
+  `unset_global_policy` TOML edits.
+- `src/cli.rs` replaces `PolicySetArgs` and `PolicyUnsetArgs` with positional
+  arguments and `-g`/`-a` scope flags.
+- `src/main.rs` dispatches global edits to the configuration file and account
+  or mailbox edits to the account record.
+- `src/control.rs` and `src/main.rs` reload global defaults from the
+  configuration source instead of keeping the startup snapshot.
+
+**Tests:**
+- `config::policy_command::tests::parses_all_three_set_scopes`
+- `config::policy_command::tests::rejects_scope_mismatches`
+- `config::policy_edit::tests::sets_and_unsets_global_policy_in_the_same_config_file`
+- `config::policy_edit::tests::rejects_an_account_only_option_at_global_scope`
+- `config::policy_edit::tests::creates_a_sync_policy_table_when_the_config_file_has_none`
+- `cli::tests::parses_global_policy_set_and_unset`
+- `cli::tests::parses_account_all_mailboxes_policy_set_and_unset`
+- `cli::tests::parses_mailbox_policy_set_and_unset`
+- `control::tests::reload_reads_global_policy_from_the_config_source`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 466 passed, 0 failed, and 1 ignored; the
+ignored test is the opt-in real-client test.
+
+**Limitations:** `connection_limit` is account-only and
+`storage_limit_bytes` is global or mailbox-only. `policy unset` removes one
+option; `policy reset` remains a milestone 40 addition.
+
+---
+
+## G154 — Demand-driven sync yields to interactive content fetch ✅ Achieved
+
+**Decision links:** D100. **Milestone:** 43. **Dependencies:** G138, G148.
+**Requirements/design:** `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7.
+
+**Goal:** Stop a client-demanded mailbox synchronization from holding the
+account's only upstream connection while a client waits for an uncached message
+body, which Claws Mail reports as a network failure.
+
+**Acceptance criteria:**
+- Client-demanded synchronization uses only unreserved connection capacity.
+- It observes the interactive waiter signal between metadata batches and
+  returns a yielded result.
+- A yielded demand is requeued rather than cleared.
+- The interactive fetch can reuse the authenticated session and complete
+  within `interactive_max_wait_seconds`.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/upstream/session_pool.rs` adds `try_checkout_background`, which returns
+  `None` when only reserved capacity remains and still permits a one-connection
+  account to run background work.
+- `src/upstream/sync.rs::sync_demanded_mailbox_with_pool` uses the unreserved
+  checkout, passes the interactive waiter counter into `AccountSyncContext`, and
+  returns `false` for `Yielded` or `Preempted` so the worker requeues the demand.
+- `src/sync/runtime.rs` documents and logs the requeue path.
+
+**Tests:**
+- `upstream::session_pool::tests::try_background_checkout_leaves_the_reserve_free`
+- `upstream::sync::tests::demanded_sync_yields_to_an_interactive_fetch_and_is_requeued`
+- `upstream::sync::tests::pooled_demand_reuses_session_and_respects_connection_limit`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 466 passed, 0 failed, and 1 ignored. An earlier
+run hit the pre-existing timing-sensitive
+`startup_reports_auth_command_without_prompting` test once; the test passed on
+its own and in the full rerun.
+
+**Limitations:** The interactive wait remains bounded by
+`interactive_max_wait_seconds`; a single upstream command that itself exceeds
+that bound still returns `NO [UNAVAILABLE]`.
 
 ---
 

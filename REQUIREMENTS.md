@@ -365,7 +365,9 @@ The system must:
 4. Reserve connection capacity for interactive work when the account connection
    limit allows it. With a single connection, background work must yield at a
    safe command or mailbox boundary so the interactive request can reuse the
-   authenticated session.
+   authenticated session. Client-demanded mailbox synchronization is background
+   work for this rule; when it yields, its demand must be requeued rather than
+   dropped.
 5. Bound the interactive wait. If content cannot be obtained within
    `interactive_max_wait_seconds`, return a tagged temporary failure such as
    `NO [UNAVAILABLE]` instead of leaving the client to time out.
@@ -531,6 +533,22 @@ the configuration file because they apply before any account exists.
 The CLI and GUI must use the same policy service and validation as the running
 server. They must not implement a second policy model. Policy changes must not
 expose credentials, message content, or other secrets.
+
+The CLI must select the policy scope with one positional grammar:
+
+- `policy set -g OPTION VALUE` and `policy unset -g OPTION` edit global
+  defaults in the configuration file that also holds `user`, `data`,
+  `database-path`, and `storage-path`.
+- `policy set ACCOUNT -a OPTION VALUE` and `policy unset ACCOUNT -a OPTION`
+  edit the account scope; mailboxes inherit the account value unless they have
+  a mailbox override.
+- `policy set ACCOUNT MAILBOX OPTION VALUE` and
+  `policy unset ACCOUNT MAILBOX OPTION` edit one mailbox override.
+
+`policy set` changes one option at a time. `policy unset` removes one option
+override; an empty mailbox override is removed. Option names may use underscores
+or hyphens. Global edits must preserve unrelated configuration keys and
+comments and must be validated before the file is replaced.
 
 #### 4.1.3 Future content-based policy
 
