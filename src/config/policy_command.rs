@@ -65,7 +65,7 @@ impl PolicyOption {
         }
     }
 
-    fn config_key(self) -> &'static str {
+    pub fn config_key(self) -> &'static str {
         match self {
             Self::ConnectionLimit => "connection_limit",
             Self::InteractiveReserveConnections => "interactive_reserve_connections",
@@ -146,6 +146,42 @@ impl PolicyOption {
                 Self::ContentRetentionDays | Self::StorageLimitBytes | Self::SecretMemoryTtlSeconds
             ),
         ))
+    }
+}
+
+/// Scope selected by `policy show` positional arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyShowTarget {
+    All,
+    Account(String),
+    Mailbox {
+        account: String,
+        mailbox: String,
+    },
+    Option {
+        account: String,
+        mailbox: String,
+        option: PolicyOption,
+    },
+}
+
+/// Parse `policy show [ACCOUNT [MAILBOX [OPTION]]]`.
+pub fn parse_show_arguments(arguments: &[String]) -> Result<PolicyShowTarget> {
+    match arguments {
+        [] => Ok(PolicyShowTarget::All),
+        [account] => Ok(PolicyShowTarget::Account(account.clone())),
+        [account, mailbox] => Ok(PolicyShowTarget::Mailbox {
+            account: account.clone(),
+            mailbox: mailbox.clone(),
+        }),
+        [account, mailbox, option] => Ok(PolicyShowTarget::Option {
+            account: account.clone(),
+            mailbox: mailbox.clone(),
+            option: PolicyOption::parse(option)?,
+        }),
+        _ => Err(Error::Config(
+            "policy show accepts at most ACCOUNT MAILBOX OPTION".to_string(),
+        )),
     }
 }
 
@@ -517,6 +553,34 @@ mod tests {
         );
         assert_eq!(option, PolicyOption::StorageLimitBytes);
         assert_eq!(value, PolicyValue::U64(4096));
+    }
+
+    #[test]
+    fn parses_policy_show_scopes() {
+        assert_eq!(parse_show_arguments(&[]).unwrap(), PolicyShowTarget::All);
+        assert_eq!(
+            parse_show_arguments(&args(&["work"])).unwrap(),
+            PolicyShowTarget::Account("work".to_string())
+        );
+        assert_eq!(
+            parse_show_arguments(&args(&["work", "INBOX"])).unwrap(),
+            PolicyShowTarget::Mailbox {
+                account: "work".to_string(),
+                mailbox: "INBOX".to_string(),
+            }
+        );
+        assert_eq!(
+            parse_show_arguments(&args(&["work", "INBOX", "headers-recent-days"])).unwrap(),
+            PolicyShowTarget::Option {
+                account: "work".to_string(),
+                mailbox: "INBOX".to_string(),
+                option: PolicyOption::HeadersRecentDays,
+            }
+        );
+        assert!(parse_show_arguments(&args(&["work", "INBOX", "unknown"])).is_err());
+        assert!(
+            parse_show_arguments(&args(&["work", "INBOX", "headers-recent-days", "x"])).is_err()
+        );
     }
 
     #[test]

@@ -5721,6 +5721,60 @@ backward compatibility with existing scripts.
 
 ---
 
+## G157 — Scoped policy display and global config CLI ✅ Achieved
+
+**Decision links:** D103. **Milestone:** 46. **Dependencies:** G153, G155, G156.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9.
+
+**Goal:** Let operators narrow `policy show` to an account, mailbox, or option,
+and manage non-secret global startup settings through `config set` and
+`config unset`.
+
+**Acceptance criteria:**
+- `policy show` shows global policy and all accounts.
+- `policy show ACCOUNT` shows the account table and configured mailboxes.
+- `policy show ACCOUNT MAILBOX` shows that mailbox table.
+- `policy show ACCOUNT MAILBOX OPTION` prints one effective value.
+- `config show` prints startup settings and accounts as tables.
+- `config show OPTION` prints one value; `--json` keeps machine output.
+- `config set OPTION VALUE` and `config unset OPTION` edit and validate the
+  global configuration file.
+- `config set -h` lists every editable startup option.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/policy_command.rs` adds `PolicyShowTarget` and
+  `parse_show_arguments`.
+- `src/config/config_command.rs` defines the editable `ConfigOption` set and
+  typed values.
+- `src/config/config_edit.rs` performs atomic, validated configuration edits.
+- `src/cli.rs` adds scoped `policy show` arguments and `config set`, `unset`,
+  and scoped `show` commands with option help tables.
+- `src/main.rs` renders scoped policy tables, configuration tables, and the
+  `config set`/`unset` commands.
+
+**Tests:**
+- `config::policy_command::tests::parses_policy_show_scopes`
+- `config::config_command::tests::parses_hyphenated_names_and_values`
+- `config::config_edit::tests::sets_and_unsets_global_config_values`
+- `config::config_edit::tests::invalid_config_edit_leaves_the_file_unchanged`
+- `tests/control_plane.rs::policy_show_prints_readable_tables`
+- `tests/control_plane.rs::config_set_help_lists_hyphenated_options`
+- `tests/control_plane.rs::config_show_prints_tables_and_single_values`
+- `tests/control_plane.rs::config_set_and_unset_manage_startup_settings`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
+
+**Limitations:** `config set` manages non-secret startup settings only. It does
+not edit credentials, tokens, database paths, storage paths, TLS paths, or
+internal listener settings. Startup settings apply after restart; policy
+changes continue to reload through the control socket.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:

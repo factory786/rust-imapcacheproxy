@@ -8,8 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::config::{
-    load_config_file_with_paths, parse_set_arguments, parse_unset_arguments, Config, PolicyOption,
-    PolicyTarget, PolicyValue, SecurityMode, SyncToken,
+    load_config_file_with_paths, parse_set_arguments, parse_show_arguments, parse_unset_arguments,
+    Config, PolicyOption, PolicyShowTarget, PolicyTarget, PolicyValue, SecurityMode, SyncToken,
 };
 use crate::error::Error;
 
@@ -511,12 +511,44 @@ pub struct AccountListArgs {
     pub output: OutputArgs,
 }
 
+const CONFIG_OPTION_HELP: &str = r#"Configuration options (global config file only):
+  OPTION                                  VALUE            DESCRIPTION
+  local-addr                              IP:PORT          Local IMAP listener address
+  allow-external-listener                 true/false       Permit a non-loopback listener
+  max-fetch-bytes                         BYTES            Largest FETCH section buffered
+  max-concurrent-fetches                  COUNT            Concurrent FETCH limit
+  polling-interval-seconds                SECONDS          Background poll interval
+  full-reconciliation-interval-seconds    SECONDS          Full reconciliation interval
+  reload-interval-seconds                 SECONDS          Configuration reload check interval
+  cached-only-serving                     true/false       Serve retained cached-only accounts
+  log-level                               FILTER           Default log filter
+  control-socket                          PATH             Unix control socket path
+
+Examples:
+  imapcacheproxy config set polling-interval-seconds 120 --yes
+  imapcacheproxy config set log-level debug --yes
+  imapcacheproxy config unset polling-interval-seconds --yes
+
+Run `imapcacheproxy config show` to see effective values. These are startup
+settings; restart the server after changing them.
+"#;
+
 #[derive(Args, Debug, Clone)]
 pub struct PolicyShowArgs {
     #[command(flatten)]
     pub config: ConfigArgs,
+    /// Account, mailbox, and option to show: `ACCOUNT`, `ACCOUNT MAILBOX`, or
+    /// `ACCOUNT MAILBOX OPTION`.
+    #[arg(value_name = "ARG", num_args = 0..)]
+    pub arguments: Vec<String>,
     #[command(flatten)]
     pub output: OutputArgs,
+}
+
+impl PolicyShowArgs {
+    pub fn parse_target(&self) -> Result<PolicyShowTarget> {
+        Ok(parse_show_arguments(&self.arguments)?)
+    }
 }
 
 #[derive(Args, Debug, Clone)]
@@ -697,10 +729,55 @@ pub enum ServerCommand {
     NotifyTest(HealthArgs),
 }
 
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigShowArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// Show one configuration option instead of the full configuration.
+    #[arg(value_name = "OPTION")]
+    pub option: Option<String>,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigSetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Configuration option to set.
+    #[arg(value_name = "OPTION")]
+    pub option: String,
+    /// New value for the option.
+    #[arg(value_name = "VALUE")]
+    pub value: String,
+    /// Confirm the configuration change.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+#[command(after_help = CONFIG_OPTION_HELP)]
+pub struct ConfigUnsetArgs {
+    #[command(flatten)]
+    pub file: PolicyFileArgs,
+    /// Configuration option to remove.
+    #[arg(value_name = "OPTION")]
+    pub option: String,
+    /// Confirm the configuration change.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ConfigCommand {
-    /// Print the resolved configuration with secrets omitted.
-    Show(HealthArgs),
+    /// Show the resolved configuration with secrets omitted.
+    Show(ConfigShowArgs),
+    /// Set one global configuration option in the configuration file.
+    Set(ConfigSetArgs),
+    /// Remove one global configuration option so its default applies.
+    Unset(ConfigUnsetArgs),
     /// Validate the resolved configuration.
     Validate(HealthArgs),
 }

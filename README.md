@@ -541,8 +541,14 @@ cargo run -- server check-config
 cargo run -- server status --json
 cargo run -- server health
 cargo run -- config show
+cargo run -- config show --json
+cargo run -- config show max-fetch-bytes
 cargo run -- account list --json
 cargo run -- account show work --json
+cargo run -- policy show
+cargo run -- policy show work
+cargo run -- policy show work INBOX
+cargo run -- policy show work INBOX headers-recent-days
 cargo run -- policy show --json
 cargo run -- sync status --json
 cargo run -- outbox list --json
@@ -615,7 +621,25 @@ Paths are resolved in this order:
 5. `~/.cache/imapcacheproxy/imapcacheproxy.db` and
    `~/.cache/imapcacheproxy/messages`. Without a home directory, use `./data/`.
 
-Use `imapcacheproxy config show` to check which paths a command will use.
+Use `imapcacheproxy config show` to check which paths a command will use. The
+default output is an aligned table; `--json` keeps the machine-readable form.
+`config show OPTION` prints one value.
+
+### Editing global configuration
+
+`config set` and `config unset` edit the global configuration file. Run
+`config set -h` for the option table.
+
+```sh
+imapcacheproxy config set polling-interval-seconds 120 --yes
+imapcacheproxy config set max-fetch-bytes 134217728 --yes
+imapcacheproxy config set log-level debug --yes
+imapcacheproxy config unset polling-interval-seconds --yes
+```
+
+These are startup settings. Restart the server after changing them. The editor
+validates the whole configuration file before replacing it, preserving unrelated
+keys and comments.
 
 ### Configuration options
 
@@ -829,8 +853,17 @@ global-only alias for `secret_memory_ttl_seconds`; it writes the top-level TOML
 key and updates the running server's credential retention window. The command
 never reads credentials or message content.
 
+`policy show` accepts positional scope arguments. With no arguments it shows
+global policy plus every account and configured mailbox. `ACCOUNT` shows the
+effective account policy and its configured mailboxes. `ACCOUNT MAILBOX` shows
+one mailbox. `ACCOUNT MAILBOX OPTION` prints one value. Add `--json` for the
+machine-readable form.
+
 ```sh
 imapcacheproxy policy show
+imapcacheproxy policy show work
+imapcacheproxy policy show work INBOX
+imapcacheproxy policy show work INBOX headers-recent-days
 imapcacheproxy policy show --json
 imapcacheproxy policy set -g headers-recent-days 365 --yes
 imapcacheproxy policy set -g secret-ttl 3600 --yes

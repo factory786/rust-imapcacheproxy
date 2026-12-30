@@ -1285,8 +1285,10 @@ without changing the IMAP handler, the database schema, or the session pool.
 
 The CLI, native GUI, and web GUI use the same policy service:
 
-- `policy show` prints aligned option/value tables for global, account, and
-  mailbox scope. `policy get` reports one scope.
+- `policy show` prints aligned option/value tables. With no arguments it shows
+  global policy and every account; `policy show ACCOUNT`, `policy show ACCOUNT
+  MAILBOX`, and `policy show ACCOUNT MAILBOX OPTION` narrow the output.
+  `policy get` reports one scope.
 - `policy set -g OPTION VALUE`, `policy set ACCOUNT -a OPTION VALUE`, and
   `policy set ACCOUNT MAILBOX OPTION VALUE` select global, account, and mailbox
   scope. `policy unset` uses the same scope prefix without a value.
@@ -1299,6 +1301,18 @@ The CLI, native GUI, and web GUI use the same policy service:
 - `policy set -g secret-ttl SECONDS` manages the global credential retention
   window described in §10.4.2. `policy set -h` lists every option with its
   scope and description.
+- `config show` prints an aligned table of resolved startup settings and
+  accounts. `config show OPTION` prints one value; `--json` keeps the
+  machine-readable form.
+- `config set OPTION VALUE` and `config unset OPTION` edit the global
+  configuration file. They cover non-secret startup settings such as
+  `local-addr`, `max-fetch-bytes`, `max-concurrent-fetches`, polling and
+  reconciliation intervals, `cached-only-serving`, `log-level`, and
+  `control-socket`. Startup settings apply after restart; policy changes reload
+  through the control socket.
+- `config set -h` lists every startup option with its value type and
+  description. The editor validates the whole configuration file before
+  replacing it and preserves unrelated keys and comments.
 - `policy gui` opens the policy dashboard.
 - The GUI dashboard supports listing global, account, and mailbox policy,
   showing inherited versus overridden values, editing fields, resetting

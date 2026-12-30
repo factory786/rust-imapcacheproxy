@@ -554,7 +554,7 @@ fn policy_set_global_edits_the_shared_config_file() {
         "{contents}"
     );
 
-    let shown = run(&["config", "show", "--config-file", &config_arg]);
+    let shown = run(&["config", "show", "--json", "--config-file", &config_arg]);
     let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(shown["retention"]["content_retention_days"], 30);
     assert_eq!(shown["secret_memory_ttl_seconds"], 3600);
@@ -642,6 +642,145 @@ fn policy_show_prints_readable_tables() {
     assert!(stdout.contains("secret-ttl"), "{stdout}");
     assert!(stdout.contains("+---"), "{stdout}");
     assert!(!stdout.contains("{\"global\""), "{stdout}");
+
+    let account = run(&["policy", "show", "work", "--config-file", &config_arg]);
+    assert!(account.status.success(), "{account:?}");
+    let account = String::from_utf8(account.stdout).unwrap();
+    assert!(account.contains("Account: work"), "{account}");
+    assert!(!account.contains("Global policy"), "{account}");
+
+    let mailbox = run(&[
+        "policy",
+        "show",
+        "work",
+        "INBOX",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(mailbox.status.success(), "{mailbox:?}");
+    let mailbox = String::from_utf8(mailbox.stdout).unwrap();
+    assert!(mailbox.contains("Mailbox: INBOX"), "{mailbox}");
+
+    let option = run(&[
+        "policy",
+        "show",
+        "work",
+        "INBOX",
+        "headers-recent-days",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(option.status.success(), "{option:?}");
+    let option = String::from_utf8(option.stdout).unwrap();
+    assert!(option.contains("headers-recent-days"), "{option}");
+    assert!(option.contains("365 days"), "{option}");
+
+    let missing = run(&["policy", "show", "missing", "--config-file", &config_arg]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8(missing.stderr)
+        .unwrap()
+        .contains("not configured"));
+}
+
+#[test]
+fn config_set_help_lists_hyphenated_options() {
+    let output = run(&["config", "set", "-h"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Configuration options"), "{stdout}");
+    assert!(stdout.contains("polling-interval-seconds"), "{stdout}");
+    assert!(stdout.contains("cached-only-serving"), "{stdout}");
+    assert!(!stdout.contains("polling_interval_seconds"), "{stdout}");
+}
+
+#[test]
+fn config_show_prints_tables_and_single_values() {
+    let dir = TestDir::new("config-show-table");
+    let config = dir.0.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "database-path = '{}'\nstorage-path = '{}'\nuser = 'alice'\n",
+            dir.0.join("metadata.db").display(),
+            dir.0.join("messages").display()
+        ),
+    )
+    .unwrap();
+    let config_arg = config.to_string_lossy().to_string();
+
+    let shown = run(&["config", "show", "--config-file", &config_arg]);
+    assert!(shown.status.success(), "{shown:?}");
+    let stdout = String::from_utf8(shown.stdout).unwrap();
+    assert!(stdout.contains("Configuration"), "{stdout}");
+    assert!(stdout.contains("polling-interval-seconds"), "{stdout}");
+    assert!(stdout.contains("+---"), "{stdout}");
+    assert!(!stdout.trim_start().starts_with('{'), "{stdout}");
+
+    let single = run(&[
+        "config",
+        "show",
+        "max-concurrent-fetches",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(single.status.success(), "{single:?}");
+    let single = String::from_utf8(single.stdout).unwrap();
+    assert!(single.contains("max-concurrent-fetches"), "{single}");
+}
+
+#[test]
+fn config_set_and_unset_manage_startup_settings() {
+    let dir = TestDir::new("config-set");
+    let config = dir.0.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "database-path = '{}'\nstorage-path = '{}'\nuser = 'alice'\n",
+            dir.0.join("metadata.db").display(),
+            dir.0.join("messages").display()
+        ),
+    )
+    .unwrap();
+    let config_arg = config.to_string_lossy().to_string();
+
+    let set = run(&[
+        "config",
+        "set",
+        "polling-interval-seconds",
+        "120",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(set.status.success(), "{set:?}");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        contents.contains("polling_interval_seconds = 120"),
+        "{contents}"
+    );
+
+    let shown = run(&[
+        "config",
+        "show",
+        "polling-interval-seconds",
+        "--json",
+        "--config-file",
+        &config_arg,
+    ]);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["value"], 120);
+
+    let unset = run(&[
+        "config",
+        "unset",
+        "polling-interval-seconds",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(unset.status.success(), "{unset:?}");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    assert!(!contents.contains("polling_interval_seconds"), "{contents}");
 }
 
 #[test]
@@ -673,6 +812,7 @@ fn commands_share_user_configuration_and_explicit_path_overrides() {
     let shown = run(&[
         "config",
         "show",
+        "--json",
         "--database-path",
         "data/imapcacheproxy.db",
     ]);
@@ -688,7 +828,7 @@ fn commands_share_user_configuration_and_explicit_path_overrides() {
             "override",
         ),
     ] {
-        let mut args = vec!["config", "show", "--data", "chosen"];
+        let mut args = vec!["config", "show", "--json", "--data", "chosen"];
         if let Some(flag) = extra {
             args.extend([flag, "override"]);
         }
@@ -705,6 +845,7 @@ fn commands_share_user_configuration_and_explicit_path_overrides() {
     let shown = run(&[
         "config",
         "show",
+        "--json",
         "--config-file",
         "other.toml",
         "--storage-path",
@@ -755,7 +896,7 @@ fn existing_legacy_database_selects_both_default_paths() {
         let output = Command::new(binary())
             .current_dir(&dir.0)
             .env("HOME", &dir.0)
-            .args(["config", "show"])
+            .args(["config", "show", "--json"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -792,7 +933,7 @@ fn invalid_user_config_does_not_fall_back_or_print_file_contents() {
     let output = Command::new(binary())
         .current_dir(&dir.0)
         .env("HOME", &dir.0)
-        .args(["config", "show"])
+        .args(["config", "show", "--json"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -815,7 +956,7 @@ fn toml_data_and_individual_paths_expand_home() {
         let output = Command::new(binary())
             .current_dir(&dir.0)
             .env("HOME", &dir.0)
-            .args(["config", "show", "--config-file"])
+            .args(["config", "show", "--json", "--config-file"])
             .arg(&file)
             .args(extra)
             .output()

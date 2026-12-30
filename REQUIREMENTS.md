@@ -548,12 +548,29 @@ The CLI must select the policy scope with one positional grammar:
 `policy set` changes one option at a time. `policy unset` removes one option
 override; an empty mailbox override is removed. CLI option names use hyphens;
 underscore spelling remains accepted for compatibility. `policy set -h` must
-list every option with its scope and description, and `policy show` must
-present the effective policy as readable tables unless `--json` is requested.
-Global edits must preserve unrelated configuration keys and comments and must
-be validated before the file is replaced. The global-only
+list every option with its scope and description. `policy show` must present
+the effective policy as readable tables unless `--json` is requested, and it
+must accept `ACCOUNT`, `ACCOUNT MAILBOX`, or `ACCOUNT MAILBOX OPTION` to narrow
+the output. Global edits must preserve unrelated configuration keys and
+comments and must be validated before the file is replaced. The global-only
 `secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
 account and mailbox scope must reject it.
+
+The CLI must also inspect and edit non-secret global startup settings:
+
+- `config show` prints the resolved settings as a readable table and accounts
+  as a table; `config show OPTION` prints one value; `--json` keeps the
+  machine-readable form.
+- `config set OPTION VALUE` and `config unset OPTION` edit the global
+  configuration file atomically. They must cover `local-addr`,
+  `allow-external-listener`, `max-fetch-bytes`, `max-concurrent-fetches`,
+  `polling-interval-seconds`, `full-reconciliation-interval-seconds`,
+  `reload-interval-seconds`, `cached-only-serving`, `log-level`, and
+  `control-socket`.
+- `config set -h` must list every editable startup option with its value type
+  and description.
+- Startup settings apply after a server restart. `config set` must not manage
+  credentials, tokens, message content, database paths, or storage paths.
 
 #### 4.1.3 Future content-based policy
 
