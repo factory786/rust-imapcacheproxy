@@ -25,7 +25,7 @@ The authoritative project documents are:
 
 These documents must remain consistent. If they conflict, stop and resolve the conflict rather than silently choosing whichever instruction is convenient.
 
-Material decisions that constrain these rules are tracked in `DECISIONS.md`; the reverse index for this document is `DECISIONS.md` §11.5, including D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, and D059.
+Material decisions that constrain these rules are tracked in `DECISIONS.md`; the reverse index for this document is `DECISIONS.md` §11.5, including D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059, D091, D092, D093, D094, D095, and D096.
 
 ---
 

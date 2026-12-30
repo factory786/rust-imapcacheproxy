@@ -593,8 +593,10 @@ Each account has an independent synchronization lifecycle. A failure in one acco
 - Discover new messages.
 - Detect deleted messages.
 - Detect flag changes.
-- Download headers and metadata.
-- Download message bodies according to policy.
+- Download message-list metadata for every message.
+- Download raw headers for messages inside the configured header window.
+- Ask the `SyncPlanner` whether a message should have its body downloaded.
+- Enqueue body downloads according to policy and execute the durable queue.
 - Update per-account synchronization checkpoints.
 - Process pending local operations.
 - Recover from connection failures per account.
@@ -634,6 +636,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   observes the pending demand, preempts, and claims the mailbox when it starts
   it. This makes the no-slot fallback work with the default account connection
   limit of one.
+- Interactive content fetch outranks background synchronization. When a
+  client FETCH needs an uncached body or header and no connection slot is free,
+  the background worker is asked to yield at a safe boundary. It checks its
+  authenticated session back into the pool, records the mailbox as resumable,
+  and lets the interactive request reuse the session. If the interactive wait
+  expires first, the client receives `NO [UNAVAILABLE]` rather than a stalled
+  connection.
 - `SELECT`/`EXAMINE` waits up to ten seconds for a mailbox that has never
   completed a synchronization and has no local messages. Discovery exposes
   UIDVALIDITY, so without this wait the proxy would answer `0 EXISTS` for a
@@ -664,12 +673,14 @@ For each mailbox:
 2. Determine whether its identity has changed.
 3. Check the synchronization checkpoint.
 4. Discover new or changed messages.
-5. Update message metadata.
-6. Schedule content downloads according to policy.
-7. Detect remote deletions.
-8. Persist the new checkpoint.
-9. Record synchronization results.
-10. On a mailbox-specific failure, persist the mailbox error and continue with
+5. Update message-list metadata for every message.
+6. Fetch raw headers for messages inside the header window.
+7. Ask the `SyncPlanner` for each message and schedule body downloads.
+8. Drain pending body downloads with a background lease.
+9. Detect remote deletions.
+10. Persist the new checkpoint.
+11. Record synchronization results.
+12. On a mailbox-specific failure, persist the mailbox error and continue with
     the next mailbox. Report the aggregated failure after the pass.
 
 ### Synchronization techniques
@@ -759,15 +770,23 @@ The scheduler should prioritize metadata synchronization over large body downloa
 
 Suggested priority order:
 
-1. Mailbox discovery.
-2. New message discovery.
-3. Flags and metadata updates.
-4. Header downloads.
-5. Recent message body downloads.
-6. Older message downloads.
-7. Full reconciliation.
+1. Interactive client content fetch (outside the queue, preempts background work).
+2. Mailbox discovery.
+3. New message discovery.
+4. Flags and metadata updates.
+5. Header downloads.
+6. Recent message body downloads.
+7. Older message downloads.
+8. Full reconciliation.
 
 The scheduler must avoid running duplicate synchronization jobs for the same mailbox concurrently unless explicitly designed to do so.
+
+The runtime must enqueue and execute `SyncJobKind::BodyDownload` when pending
+body operations exist. Enqueueing the operation is not sufficient; the body
+worker must lease a background session, process a bounded batch, record each
+result, and leave the rest for the next pass. Interactive content fetch is not
+a scheduler job: it requests a priority lease directly and may preempt
+background work at a safe boundary.
 
 The scheduler must schedule each account independently. Per-account backoff, status, and failure isolation are required so that one unreachable account does not delay or block the others.
 
@@ -972,19 +991,40 @@ The system must implement a multi-level caching strategy.
 
 ## 3.1 Metadata Cache
 
-Mailbox metadata and message metadata should be synchronized proactively.
+Mailbox metadata and message-list metadata are synchronized proactively for
+every discovered message.
+
+Message-list metadata includes UID, flags, internal date, size, envelope, and
+MIME structure. It is required to answer mailbox listings, sequence numbers,
+flag updates, and summaries without upstream access. It remains synchronized
+for all messages regardless of the header or body window.
 
 This allows mailbox listings and message summaries to remain available offline.
 
 ## 3.2 Header Cache
 
-Headers should be downloaded proactively for discovered messages.
+Raw RFC822 headers are downloaded proactively only for messages inside the
+configured header window.
 
-They must remain available locally.
+The header window is `headers_recent_days`; the default is 365 days and `0`
+means all messages. Envelope metadata remains synchronized for all messages, so
+a mailbox listing does not depend on raw-header availability.
+
+For messages outside the window:
+
+- the header cache is left absent,
+- the server may synthesize a displayable header block from the cached
+  envelope,
+- an explicit client request for missing header content may fetch it on demand
+  when interactive fetching is enabled.
+
+A metadata-only refresh must not overwrite a previously cached header block
+with `NULL`. The upsert path preserves existing headers when the fetched
+metadata omits them.
 
 ## 3.3 Body Cache
 
-Message body synchronization should support multiple policies:
+Message body synchronization supports multiple policies:
 
 | Policy | Behaviour |
 |---|---|
@@ -996,15 +1036,40 @@ Message body synchronization should support multiple policies:
 
 ### Default policy
 
-The initial default should be:
+The initial default is:
 
 - Synchronize all accessible mailbox metadata.
-- Synchronize headers for all discovered messages.
-- Download complete messages from the most recent 90 days.
-- Retrieve older message bodies on demand.
+- Synchronize message-list metadata for all discovered messages.
+- Download raw headers from the most recent 365 days.
+- Download complete messages from the most recent 30 days.
+- Retrieve older headers and message bodies on demand.
 - Preserve all downloaded content indefinitely.
 - Allow per-account and per-mailbox policy overrides. Effective policy is
   resolved from global defaults, account defaults, and mailbox overrides.
+
+### Background execution
+
+The body policy is not satisfied by enqueueing alone. Recent body downloads are
+persisted in the operation queue, and the runtime must drain that queue:
+
+- metadata work has priority over bulk body downloads,
+- a `BodyDownload` job is enqueued when pending downloads exist,
+- the body worker leases a background session and processes a bounded batch,
+- successful operations are completed, failed operations are recorded, and the
+  remaining work survives restart,
+- interactive content fetching can preempt the body worker between messages.
+
+### Tier separation
+
+| Tier | Data | Scope |
+|---|---|---|
+| Discovery | UID, flags, size, internal date | All messages |
+| Summary | Envelope, MIME structure | All messages |
+| Header | Raw RFC822 header block | `headers_recent_days` |
+| Content | Full message and MIME sections | `download_recent_days` plus on-demand |
+
+This separation keeps client listings fast while allowing recent content to be
+available offline.
 
 ## 3.4 Cache Availability States
 
@@ -1046,15 +1111,29 @@ When a client requests content:
 
 1. Check local message storage.
 2. If the requested content is available, serve it immediately.
-3. If content is missing and upstream is available, retrieve the required content.
-4. Store the retrieved content.
-5. Update availability metadata.
-6. Return the requested content.
-7. If upstream is unavailable, return an appropriate IMAP response indicating that the requested content cannot currently be provided.
+3. If content is missing, read the effective interactive policy.
+4. If on-demand fetching is enabled and upstream is available, request a
+   priority content lease.
+5. If the account has spare connection capacity, use it. If the only capacity
+   is held by background work, signal the background worker to yield at a safe
+   command or mailbox boundary and reuse its authenticated session.
+6. Wait no longer than `interactive_max_wait_seconds`.
+7. If the content arrives, store it, update availability metadata, and return
+   the requested content.
+8. If the wait expires or upstream is unavailable, return a tagged temporary
+   failure such as `NO [UNAVAILABLE]`. Do not leave the client waiting for its
+   own network timeout.
+9. If on-demand fetching is disabled by policy, return the configured
+   unavailable response. Body content may be `NIL` in that case, and the
+   behavior must be documented.
 
 The system must not report an uncached message as nonexistent.
 
-**Decision references:** D028, D038, D060, D071.
+The client controls the FETCH items it requests. The proxy controls only what
+it pre-fetches, whether a cache miss is satisfied, the priority of that fetch,
+and the response when it cannot be satisfied.
+
+**Decision references:** D028, D038, D060, D071, D091, D092, D093, D094.
 
 ### Large-message and FETCH memory management
 
@@ -1078,6 +1157,132 @@ the requested section.
 
 The defaults are 64 MiB for `max_fetch_bytes` and 8 for
 `max_concurrent_fetches`. Both are configurable.
+
+## 3.6 Policy Model and Resolution
+
+The effective policy is a single value resolved from three scopes:
+
+```text
+global defaults
+      |
+      v
+account overrides
+      |
+      v
+mailbox overrides
+```
+
+Fields:
+
+| Field | Scope | Default | Meaning |
+|---|---|---|---|
+| `headers_recent_days` | global, account, mailbox | 365 | Raw-header window; `0` means all |
+| `download_recent_days` | global, account, mailbox | 30 | Complete-body window; `0` means all |
+| `download_on_demand` | global, account, mailbox | true | Allow cache-miss fetching |
+| `interactive_priority` | global, account, mailbox | true | Interactive fetch outranks background |
+| `interactive_max_wait_seconds` | global, account, mailbox | 20 | Bound on a client FETCH wait |
+| `interactive_max_bytes` | global, account, mailbox | 0 | Interactive content size limit; `0` means unlimited |
+| `interactive_reserve_connections` | account | 1 | Capacity kept for interactive work |
+| `connection_limit` | account | 1 | Total upstream connections |
+
+An unspecified field inherits from the next broader scope. `None` is not the
+same as `0`: `None` inherits and `0` means all (or unlimited where documented).
+
+`PolicyRegistry` remains the resolution owner. It stores the effective policy
+snapshot behind a read-write lock. A reload builds a complete replacement and
+swaps it atomically; in-flight work keeps the snapshot it already read.
+Validation failure leaves the previous snapshot in place.
+
+## 3.7 Background and Interactive Lanes
+
+The connection pool exposes two lease classes:
+
+```rust
+pub enum LeaseClass {
+    Background,
+    Interactive,
+}
+```
+
+Rules:
+
+- `connection_limit` is the total number of upstream connections for the
+  account, including idle, leased, and auxiliary QRESYNC connections.
+- `interactive_reserve_connections` is the capacity kept available for
+  interactive work. Background work may use spare reserved capacity only while
+  no interactive request is waiting.
+- An interactive request that finds no free capacity signals background leases
+  to yield. Background work checks the yield signal between commands and
+  between messages, not inside a command.
+- On yield, background work checks its authenticated session back into the
+  pool, records the mailbox as resumable, and returns to the scheduler. The
+  interactive fetch reuses that session, so a one-use password is not lost.
+- Background work resumes from its checkpoint after interactive work finishes.
+- With `connection_limit = 1`, this is safe-boundary preemption. It does not
+  cancel a command mid-flight.
+- If the interactive wait expires, the proxy returns `NO [UNAVAILABLE]` rather
+  than hanging until the client's own network timeout.
+
+The pool must never hold a lock across an upstream network operation.
+
+## 3.8 Policy Extension Point
+
+Background sync decisions are made through a small planner boundary:
+
+```rust
+pub struct MessageContext<'a> {
+    pub mailbox: &'a Mailbox,
+    pub message: &'a Message,
+    pub envelope: Option<&'a Envelope>,
+    pub headers: Option<&'a str>,
+    pub size: u64,
+    pub internal_date: Option<i64>,
+    pub flags: &'a Flags,
+}
+
+pub struct SyncPlan {
+    pub fetch_headers: bool,
+    pub fetch_body: bool,
+}
+
+pub trait SyncPlanner: Send + Sync {
+    fn plan(&self, context: &MessageContext<'_>) -> SyncPlan;
+}
+```
+
+`PolicySyncPlanner` implements the date-window policy. Future
+`RuleBasedPlanner` implementations can inspect `From`, `List-Id`,
+`List-Unsubscribe`, `Precedence`, `Auto-Submitted`, subject, size, and
+attachment metadata and return a different plan. Composition can combine
+multiple planners, with the first explicit rule taking precedence and the
+date-window policy serving as the fallback.
+
+The planner is called after message-list metadata has been persisted. It must
+not access the database or the upstream connection directly. The synchronization
+engine persists the message, asks the planner for a plan, and schedules the
+resulting header or body work.
+
+Content-based rules are deferred. This boundary exists so they can be added
+without changing the IMAP handler, the database schema, or the session pool.
+
+## 3.9 Policy Control Surfaces
+
+The CLI, native GUI, and web GUI use the same policy service:
+
+- `policy show` / `policy get` report effective values and inheritance.
+- `policy set`, `policy unset`, and `policy reset` validate before writing and
+  deliver the change through the control socket when the server is running.
+- `policy validate` checks without writing.
+- `policy gui` opens the policy dashboard.
+- The GUI dashboard supports listing global, account, and mailbox policy,
+  showing inherited versus overridden values, editing fields, resetting
+  overrides, and reporting validation errors.
+
+Policy changes must never carry credentials, message content, or other secrets.
+The control protocol returns policy values only; it does not return message
+data.
+
+**Decision references:** D091, D092, D093, D094, D095, D096.
 
 ---
 
@@ -1131,7 +1336,11 @@ sequenceDiagram
     S-->>C: IMAP FETCH response
 ```
 
-The request path may wait for the fetch when online, subject to configured timeouts and client-facing behaviour.
+The request path may wait for the fetch when online, subject to the effective
+interactive policy. It requests a priority lease, may preempt background work at
+a safe boundary, and is bounded by `interactive_max_wait_seconds`. If the wait
+expires, the server returns `NO [UNAVAILABLE]` instead of leaving the client to
+time out.
 
 An alternative asynchronous scheduling policy may be introduced later.
 
@@ -2015,19 +2224,34 @@ copy is untouched. The policy is part of the effective account policy, so
 
 ## 11.1.4 Policy editing
 
-`policy set` and `policy unset` currently edit the TOML configuration file
-directly with `toml_edit`, preserving comments and formatting. The edit is
-written to a temporary file in the same directory, parsed with the same loader
-used at startup, and renamed over the original only after validation succeeds.
-A lock file serializes editors. Readers do not take the lock; the atomic rename
-means they observe either the old or the new complete file. Invalid input,
-unknown accounts, and missing overrides fail without changing the file.
+Policy editing supports global, account, and mailbox scopes.
 
-After G115, policy overrides are stored with the account record in the metadata
-database. The same validation and atomicity rules apply, and changes are
-delivered to the running server through the control socket.
+- Global defaults live in the configuration file.
+- Account and mailbox overrides are stored with the account record in the
+  metadata database.
+- `policy show` reports effective values and their source.
+- `policy get` reports one scope.
+- `policy set` creates or updates an override.
+- `policy unset` removes one override.
+- `policy reset` removes all overrides for a scope.
+- `policy validate` checks without writing.
 
-**Decision references:** D017, D019.
+Every mutation is validated by the same policy loader used at startup before it
+is applied. Account and mailbox edits use the database transaction path. A
+running server receives the change through the control socket and replaces the
+`PolicyRegistry` atomically. A validation failure leaves the previous policy in
+place and returns the error to the CLI or GUI.
+
+The TOML path remains available for declarative import and for global defaults.
+It uses `toml_edit`, preserving comments and formatting, writes a temporary file
+in the same directory, parses it with the startup loader, and renames it over
+the original only after validation succeeds. A lock file serializes editors.
+
+The native and web GUI dashboards call the same policy service. They do not
+write the database or TOML directly, and they do not implement a second
+validation path.
+
+**Decision references:** D017, D019, D091, D096.
 
 ## 11.1.5 Command-line interface architecture
 
@@ -2064,6 +2288,27 @@ is unchanged.
 
 **Decision reference:** D084.
 
+### Policy dashboard
+
+The operator GUI adds a policy dashboard to both the native and web interfaces.
+It is a read/write view over the same control-plane policy operations used by
+the CLI:
+
+- list global, account, and mailbox scopes,
+- show effective values and whether each value is inherited or overridden,
+- edit `headers_recent_days`, `download_recent_days`, `download_on_demand`,
+  `interactive_priority`, `interactive_max_wait_seconds`,
+  `interactive_max_bytes`, and `interactive_reserve_connections`,
+- reset an override and restore inheritance,
+- validate and report field-level errors,
+- refresh after a successful change.
+
+The dashboard receives policy values as data. It must not receive message
+content or credentials. The web dashboard keeps the existing loopback,
+session-token, CSRF-header, and content-security-policy protections.
+
+**Decision references:** D091, D096.
+
 ## 11.2 Multiple Accounts
 
 Multiple upstream IMAP accounts are a required capability.
@@ -2087,7 +2332,11 @@ retention policy, not an automatic exemption.
 
 The local authentication policy must map a client session to the accounts it may access. A failure or misconfiguration in one account must not expose another account's data or stop synchronization of other accounts.
 
-Per-account and per-mailbox download and retention overrides are implemented by G94. Unspecified mailbox fields inherit from the account policy; account fields inherit from global defaults. A zero retention value disables age-based retention for that scope.
+Per-account and per-mailbox download, header, interactive, and retention
+overrides are part of the same policy model. Unspecified mailbox fields inherit
+from the account policy; account fields inherit from global defaults. A zero
+retention value disables age-based retention for that scope. A zero header or
+body window means all messages; a zero interactive byte limit means unlimited.
 
 ## 11.3 Multiple Local Clients
 
@@ -2147,6 +2396,8 @@ The following are recorded in `IMPLEMENTATION_PLAN.md` and tracked in
 - Credential encryption mechanism and unlock policy: D030, D031, D041, D047.
 - Exact crate dependencies and versions: D026.
 - Per-mailbox storage limits: D064.
+- Policy scopes, defaults, tiered sync, interactive priority, planner boundary,
+  and policy control surfaces: D091, D092, D093, D094, D095, D096.
 
 `DECISIONS.md` is the authoritative status register for these choices. Its §11
 maps this document's sections back to decision IDs.

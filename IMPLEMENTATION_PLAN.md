@@ -1639,6 +1639,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 | 38 | One-use upstream passwords and Secret Service | G143 | ✅ Complete | D085, D086, D089 |
 | 39 | Guix-compatible native GUI library discovery | G144 | ✅ Complete | D065, D087, D088 |
+| 40 | Policy-governed sync scope, execution, and interactive priority | G145, G146, G147, G148, G149, G150, G151 | ⬜ Not achieved | D091, D092, D093, D094, D095, D096 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1649,6 +1650,18 @@ change the scope or order of existing milestones.
 Milestone 39 is complete. The operator confirmed on 2026-12-28 that a real Guix
 package build produces working native windows without a runtime library search
 path.
+
+Milestone 40 exit condition: the effective global, account, and mailbox policy
+resolves and reloads atomically; background sync stores message-list metadata
+for all messages, raw headers for the 365-day default window, and complete
+bodies for the 30-day default window; queued body downloads execute in
+production and survive restart; an interactive client FETCH for an uncached
+body preempts background work at a safe boundary or uses reserved capacity,
+reuses the authenticated session, and returns `NO [UNAVAILABLE]` rather than
+hanging past `interactive_max_wait_seconds`; the CLI can inspect, set, unset,
+reset, and validate all policy scopes; the native and web GUI policy dashboards
+use the same policy service; and the planner boundary is documented and tested
+without implementing content-based rules.
 
 Milestones 10–39 are complete. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
@@ -1910,6 +1923,31 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-30: Interactive planning amendment for Milestone 40 (operator request).
+Append Milestone 40 and goals G145–G151 after Milestone 39; no existing
+milestone scope or order changes. The operator confirmed:
+
+- Message-list metadata (UID, flags, internal date, size, envelope, MIME
+  structure) remains synchronized for all messages; only raw headers and full
+  bodies are windowed.
+- The default raw-header window is 365 days and the default complete-body
+  window is 30 days, both configurable globally, per account, and per mailbox.
+- Interactive content fetch outranks background sync. With
+  `connection_limit = 1`, background work yields at a safe command or mailbox
+  boundary and checks the authenticated session back into the pool; the
+  interactive fetch reuses it.
+- Content-based syncing is a future extension. The planner boundary is
+  implemented now; rules such as domain allow-lists and mailing-list or
+  auto-submitted detection are deferred.
+- The operator requested CLI and GUI policy dashboards using the same policy
+  service and validation.
+
+The amendment also records the production gap found during investigation:
+`process_pending_body_downloads` was only called from tests and
+`SyncJobKind::BodyDownload` was never enqueued by the runtime. G146 includes
+wiring and testing that durable queue. Decisions D091–D096 record the policy,
+tiering, priority, planner, and control-surface choices.
 
 2026-12-28: Documentation reconciliation for milestone 38/G143 (operator
 request; superseded later the same day by the completion record below). At that

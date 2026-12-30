@@ -475,9 +475,12 @@ imapcacheproxy
 │   └── gui
 ├── policy
 │   ├── show
+│   ├── get
 │   ├── set
 │   ├── unset
-│   └── validate
+│   ├── reset
+│   ├── validate
+│   └── gui
 ├── sync
 │   └── status
 ├── outbox
@@ -642,20 +645,27 @@ connection_limit = 2
 backoff_seconds = 30
 
 [accounts.sync_policy]
+headers_recent_days = 365
 download_recent_days = 30
 download_on_demand = true
+interactive_priority = true
+interactive_max_wait_seconds = 20
+interactive_max_bytes = 0
+interactive_reserve_connections = 1
 
 [accounts.retention]
 content_retention_days = 90
 
 [[accounts.mailboxes]]
 name = "INBOX"
+headers_recent_days = 30
 download_recent_days = 7
-download_on_demand = false
+download_on_demand = true
 
 [[accounts.mailboxes]]
 name = "Archive"
-download_recent_days = 365
+headers_recent_days = 0
+download_recent_days = 0
 content_retention_days = 0
 storage_limit_bytes = 1073741824
 
@@ -677,12 +687,18 @@ auth_reference = "personal-credentials"
 ```
 
 Each account has independent host, port, username, credential reference, TLS
-settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download and retention
+settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download, header, interactive, and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
-account fields inherit from global defaults. `download_recent_days = 0` means
-all bodies; `content_retention_days = 0` disables age-based retention for that
-scope. `storage_limit_bytes` sets a per-mailbox complete-content limit (D064);
-zero or omitted disables it. Eviction enforces both the mailbox limit and the global
+account fields inherit from global defaults. `headers_recent_days` controls the
+raw-header window and defaults to 365 days; `download_recent_days` controls the
+complete-body window and defaults to 30 days. A zero window means all messages.
+`download_on_demand = false` disables upstream retrieval of uncached bodies.
+`interactive_priority` gives client content fetches priority over background
+sync; `interactive_max_wait_seconds` bounds the wait and
+`interactive_max_bytes` bounds the size. `content_retention_days = 0` disables
+age-based retention for that scope. `storage_limit_bytes` sets a per-mailbox
+complete-content limit (D064); zero or omitted disables it. Eviction enforces
+both the mailbox limit and the global
 `--storage-limit-bytes`. `server health` reports each configured mailbox limit
 and its current complete-content usage. Local mailboxes use the
 `<account>/<remote-mailbox>` namespace.
@@ -709,21 +725,33 @@ by `--health` and `policy show`.
 
 ### Policy overrides
 
-`policy show` prints the effective global, account, and mailbox download and
-retention policy. `policy set` writes a mailbox override, `policy unset` removes
-it, and `policy validate` checks a file without writing:
+`policy show` prints the effective global, account, and mailbox download,
+header, interactive, and retention policy, including inheritance. `policy get`
+reports one scope, `policy set` writes an override, `policy unset` removes one
+override, `policy reset` removes all overrides for a scope, and `policy
+validate` checks without writing. `policy gui` opens the operator dashboard.
+
+Milestone 40 adds the full scope-aware CLI and the native/web policy dashboard.
+Until that milestone is complete, only the existing mailbox override surface is
+available.
 
 ```sh
+imapcacheproxy policy show --json
+imapcacheproxy policy get --account work --mailbox INBOX --json
 imapcacheproxy policy set --account work --mailbox INBOX \
-  --download-recent-days 7 --download-on-demand false \
-  --content-retention-days 90 --storage-limit-bytes 1073741824 --yes
+  --headers-recent-days 30 --download-recent-days 7 \
+  --download-on-demand true --interactive-priority true \
+  --interactive-max-wait-seconds 20 --interactive-max-bytes 0 --yes
 imapcacheproxy policy unset --account work --mailbox INBOX --yes
+imapcacheproxy policy reset --account work --mailbox INBOX --yes
 imapcacheproxy policy validate --config-file config.toml
+imapcacheproxy policy gui
 ```
 
-`policy set` and `policy unset` update the account record in the database. The
-running server reloads the policy through the control socket. The command never
-reads credentials or message content.
+`policy set`, `policy unset`, and `policy reset` validate before writing and
+update the account record in the database. The running server reloads the
+policy through the control socket. The command never reads credentials or
+message content. The GUI dashboard uses the same service and validation.
 
 ### SMTP and Outbox
 

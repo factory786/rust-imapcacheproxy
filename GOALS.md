@@ -5103,6 +5103,260 @@ operator's package definition rather than reproduced here. A Wayland desktop
 session, the resulting closure size, and a Wayland-only or X11-only closure were
 not independently verified.
 
+## G145 — Extend the policy model for tiered sync and interactive fetch ⬜ Not achieved
+
+**Decision links:** D091, D094. **Milestone:** 40. **Dependencies:** G94, G110, G111.
+**Requirements/design:** `REQUIREMENTS.md` §3.3, §3.4, §4.1.1, §4.1.2;
+`DESIGN.md` §3.1–§3.7.
+
+**Goal:** Extend the effective mailbox policy with raw-header windows, the
+30-day body default, and interactive content-fetch controls, resolved from
+global defaults, account overrides, and mailbox overrides.
+
+**Acceptance criteria:**
+- Add `headers_recent_days` (default 365; `0` means all) and keep
+  `download_recent_days` for bodies with a default of 30 days.
+- Add `interactive_priority` (default true),
+  `interactive_max_wait_seconds` (default 20), and
+  `interactive_max_bytes` (default 0, unlimited) to the global, account, and
+  mailbox policy model.
+- Add account-level `interactive_reserve_connections` (default 1) without
+  changing the meaning of `connection_limit`.
+- Resolve effective policy as global defaults, then account overrides, then
+  mailbox overrides. `None` inherits; `0` means all or unlimited only where
+  documented.
+- Validate all values before applying them. An invalid reload leaves the
+  previous `PolicyRegistry` snapshot in place and reports the error.
+- Preserve policy hot reload and atomic snapshot replacement for in-flight
+  work.
+- Extend `policy show`, health output, and account serialization to report the
+  new fields and their source.
+- Add unit tests for defaults, inheritance, zero semantics, precedence,
+  validation failures, and reload atomicity.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet.
+
+**Tests:** Not yet added.
+
+---
+
+## G146 — Add the sync planner boundary and policy-backed planner ⬜ Not achieved
+
+**Decision links:** D095. **Milestone:** 40. **Dependencies:** G145.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.3; `DESIGN.md` §3.8.
+
+**Goal:** Isolate background header and body decisions behind a small planner
+interface so future content-based rules can be added without changing the IMAP
+handler, database, or session pool.
+
+**Acceptance criteria:**
+- Add `src/sync/planner.rs` with `MessageContext`, `SyncPlan`,
+  `SyncPlanner`, and `PolicySyncPlanner`.
+- `PolicySyncPlanner` implements only the date-window policy and is the
+  fallback.
+- The planner receives persisted message-list metadata and, when available,
+  cached raw headers. It must not access the database or upstream connection.
+- Document composition for future `RuleBasedPlanner` implementations,
+  including domain allow-lists and mailing-list or auto-submitted detection,
+  but do not implement those rules in this goal.
+- Add unit tests for in-window, out-of-window, missing-date, and
+  missing-header decisions, plus a composite fallback test with a fake planner.
+- Keep the module independent of `src/server` and `src/upstream::sync`.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet.
+
+**Tests:** Not yet added.
+
+---
+
+## G147 — Implement tiered background sync and execute durable body downloads ⬜ Not achieved
+
+**Decision links:** D092, D095. **Milestone:** 40. **Dependencies:** G145, G146.
+**Requirements/design:** `REQUIREMENTS.md` §3.2–§3.4, §4.1;
+`DESIGN.md` §2.5, §2.6, §3.1–§3.3, §4.3.
+
+**Goal:** Make background synchronization follow the policy: message-list
+metadata for all messages, raw headers for the header window, complete bodies
+for the body window, and actual execution of the durable body-download queue.
+
+**Acceptance criteria:**
+- Split metadata fetching so envelope, flags, internal date, size, and MIME
+  structure are persisted for every discovered message, while
+  `BODY.PEEK[HEADER]` is requested only for UIDs inside `headers_recent_days`.
+- Preserve previously cached headers when a metadata-only refresh omits them;
+  a `NULL` header result must not erase existing header content.
+- Ask the planner for each message and enqueue a body download only when the
+  plan requests one.
+- Enqueue `SyncJobKind::BodyDownload` in the production runtime when pending
+  body operations exist, and process the queue with a bounded background
+  worker.
+- Body downloads survive restart, record per-operation success or failure, and
+  do not block metadata work.
+- Add integration tests using the fake upstream server for header-window
+  selection, metadata-only refresh preserving headers, 30-day body selection,
+  queue execution, restart recovery, and per-operation failure.
+- Update `process_pending_body_downloads` call sites and the scheduler tests.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The existing code queues recent bodies but the
+production runtime does not enqueue or process `BodyDownload`; this goal fixes
+that gap.
+
+**Tests:** Not yet added.
+
+---
+
+## G148 — Prioritize interactive content fetch and bound its wait ⬜ Not achieved
+
+**Decision links:** D093, D094. **Milestone:** 40. **Dependencies:** G145, G147.
+**Requirements/design:** `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7,
+§4.2.
+
+**Goal:** Make an uncached interactive FETCH outrank background sync, reuse the
+authenticated session, and fail with a clear temporary error instead of
+hanging until the client times out.
+
+**Acceptance criteria:**
+- Add `LeaseClass::{Background, Interactive}` to the session pool.
+- Honor `interactive_reserve_connections`: background work may use spare
+  reserved capacity only while no interactive request waits.
+- When no capacity is free, signal background leases to yield at a safe
+  command or mailbox boundary. Background work checks in the authenticated
+  session, records the mailbox as resumable, and returns to the scheduler.
+- The interactive fetch reuses the checked-in session, so a one-use password
+  is not lost.
+- Bound the interactive wait by `interactive_max_wait_seconds`; on timeout,
+  return `NO [UNAVAILABLE]` with a stable reason instead of `NIL` or a stalled
+  connection.
+- Enforce `interactive_max_bytes` before fetching content; zero means
+  unlimited.
+- Do not preempt mid-command. Do not hold a pool lock across an upstream
+  network operation.
+- Test `connection_limit = 1` preemption, `connection_limit >= 2` reservation,
+  session reuse after one-use password disposal, timeout handling, oversized
+  interactive content, and concurrent identical fetches.
+- Verify that a cache hit still requires no upstream access.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The current `LazyContentSource` calls
+`SessionPool::checkout` with no lease class and no timeout, so it can wait
+behind a sync holding the only connection.
+
+**Tests:** Not yet added.
+
+---
+
+## G149 — Add CLI policy management for all scopes ⬜ Not achieved
+
+**Decision links:** D091, D096. **Milestone:** 40. **Dependencies:** G145.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §11.1;
+`DESIGN.md` §3.9, §11.1.4, §11.1.5.
+
+**Goal:** Let an operator inspect and change global, account, and mailbox
+policy from the CLI without editing the database or TOML by hand.
+
+**Acceptance criteria:**
+- Extend `policy` with `get`, `set`, `unset`, `reset`, `validate`, and `gui`.
+- `policy get` selects global, account, or mailbox scope and reports effective
+  values, inherited values, and override values.
+- `policy set` accepts the new header, body, and interactive fields for
+  account and mailbox scopes; global changes use the configuration path.
+- `policy unset` removes one override; `policy reset` removes all overrides for
+  a scope.
+- All mutations validate first, write atomically, and deliver changes through
+  the control socket when a server is running.
+- Read-only commands support stable `--json` output; mutation commands require
+  confirmation or `--yes` where destructive.
+- Tests cover parsing, scope selection, inheritance output, validation
+  failures, atomic failure behavior, control-socket delivery, and JSON schemas.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The current CLI only edits mailbox overrides and
+does not expose the new fields.
+
+**Tests:** Not yet added.
+
+---
+
+## G150 — Add native and web GUI policy dashboards ⬜ Not achieved
+
+**Decision links:** D091, D096. **Milestone:** 40. **Dependencies:** G145, G149.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §4.6;
+`DESIGN.md` §3.9, §11.1.6.
+
+**Goal:** Provide a policy dashboard in both operator GUIs using the same
+control-plane policy service and validation as the CLI.
+
+**Acceptance criteria:**
+- Add a policy view to the native and web operator interfaces.
+- List global, account, and mailbox scopes; show effective values and mark
+  inherited versus overridden fields.
+- Edit the supported fields, reset overrides, validate, and report field-level
+  errors.
+- Refresh after a successful change without restarting the server.
+- Use the same control protocol and policy service as the CLI; do not write the
+  database or TOML directly.
+- Keep the web dashboard loopback-only, session-token protected,
+  CSRF-header protected, and content-security-policy compliant.
+- Do not expose credentials, message content, or secrets in the dashboard,
+  URLs, browser storage, logs, or process arguments.
+- Add tests for policy serialization, inheritance display, validation error
+  rendering, reset behavior, and unauthorized access rejection.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet. The current operator GUI covers accounts and
+authentication only.
+
+**Tests:** Not yet added.
+
+---
+
+## G151 — Validate policy-governed sync and interactive priority end to end ⬜ Not achieved
+
+**Decision links:** D091–D096. **Milestone:** 40. **Dependencies:** G145–G150.
+**Requirements/design:** `REQUIREMENTS.md` §3.3, §3.4, §4.1, §4.6;
+`DESIGN.md` §3, §4.2, §4.3, §11.1.6.
+
+**Goal:** Prove the complete policy, background-sync, interactive-fetch, CLI,
+and GUI workflow against realistic upstream and client behavior, and update the
+operator documentation.
+
+**Acceptance criteria:**
+- End-to-end test: configure a 365-day header window and 30-day body window,
+  sync a mailbox with recent and old messages, verify recent headers and bodies
+  are cached and old headers/bodies are not pre-fetched.
+- End-to-end test: click an old message through a real local IMAP FETCH while a
+  background sync holds the only account connection; verify the interactive
+  fetch preempts at a safe boundary, returns the body, and the sync resumes.
+- End-to-end test: same scenario with on-demand disabled; verify the documented
+  `NIL`/unavailable behavior.
+- End-to-end test: interactive wait exceeds `interactive_max_wait_seconds`;
+  verify `NO [UNAVAILABLE]` instead of a client network timeout.
+- CLI and GUI policy changes hot-reload and affect subsequent sync/fetch
+  behavior without restarting the server.
+- Run `cargo fmt --check`, `cargo check`, strict
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`;
+  record actual counts and any skipped tests.
+- Update `README.md` configuration examples, `CHANGELOG.md`, and `GOALS.md`
+  evidence. Do not claim the milestone complete until all required goals are
+  achieved and validated.
+
+**Status:** `⬜ Not achieved`.
+
+**Implementation:** None yet.
+
+**Tests:** Not yet added.
+
+---
+
 # 16. Completion criteria
 
 The initial usable release is considered complete when the following goals are achieved:
