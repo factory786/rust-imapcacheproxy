@@ -2580,6 +2580,21 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
 
     let database = Arc::new(database);
     let credential_store = Arc::new(CredentialStore::new());
+    let credential_reaper = if config.secret_memory_ttl.is_zero() {
+        None
+    } else {
+        let store = Arc::clone(&credential_store);
+        let interval = config
+            .secret_memory_ttl
+            .clamp(Duration::from_millis(50), Duration::from_secs(1));
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                store.purge_expired();
+            }
+        }))
+    };
     database.reset_transient_auth_states().await?;
 
     account_configs = database
@@ -2848,6 +2863,7 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 password_vault: Arc::clone(&password_vault)
                     as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
                 attention: Some(Arc::clone(&attention)),
+                secret_memory_ttl: config.secret_memory_ttl,
             },
         ));
         let control_socket = control::default_socket_path(&config);
@@ -2935,6 +2951,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         runtime.request_shutdown();
     }
     if let Some(task) = policy_reload {
+        task.abort();
+    }
+    if let Some(task) = credential_reaper {
         task.abort();
     }
     database.close().await.context("failed to close database")?;

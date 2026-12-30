@@ -4999,10 +4999,11 @@ report the outcome. Tests: `verified_password_can_be_saved_after_login`,
 `save_password_reports_keyring_failure`, `save_result_reports_keyring_outcome`,
 and a `/api/auth/save-password` route check in `tests/gui.rs`.
 
-**Interface wording (D090):** the native prompt and operator views no longer
-claim that a password is held in server memory. They state that the password is
-used once for the login, is not retained, and is saved only with explicit
-approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
+**Interface wording (D090, revised by G152/D098):** the native prompt and
+operator views no longer claim that a password is unconditionally held in
+server memory. They state that the password is used for the login, is not
+retained by default, may be retained only when `secret_memory_ttl_seconds` is
+configured, and is saved only with explicit approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
 G143 password path.
 
 **Validation (2026-12-29):** `cargo fmt --check`, strict
@@ -5455,6 +5456,69 @@ operator documentation.
 **Implementation:** None yet.
 
 **Tests:** Not yet added.
+
+---
+
+## G152 — Retain submitted passwords in encrypted process memory for a bounded time ✅ Achieved
+
+**Decision links:** D098. **Milestone:** 41. **Dependencies:** G143.
+**Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
+
+**Goal:** Let an operator avoid repeated Secret Service unlocks by keeping a
+verified password available to the process for a fixed period, while keeping a
+zero-retention mode that preserves the one-use behavior.
+
+**Acceptance criteria:**
+- Add a global `secret_memory_ttl_seconds` setting with default `0`.
+- `0` keeps the D089 behavior: a verified password is removed after login.
+- A positive value retains the submitted password for that many seconds,
+  measured from submission, so a new upstream connection can use it without
+  asking Secret Service.
+- Stored credential material is encrypted with a random process-local key and
+  plaintext buffers are zeroized.
+- Expired entries are removed by a periodic reaper and are never returned by a
+  lookup, even if the reaper has not run.
+- Tests cover expiry, zero retention, encrypted round trips, wrong-key failure,
+  and control-plane retention.
+- Document the limitation that a full process-memory compromise exposes the
+  process key as well as the ciphertext.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/auth/secret_memory.rs` seals credential bytes with AES-256-GCM
+  (`ring`) under a random process key held in `Zeroizing`.
+- `src/auth.rs` stores `EncryptedCredential` entries, supports
+  `set_with_ttl`, purges expired entries on access and through
+  `purge_expired`, and keeps retained passwords available across lookups.
+- `src/control.rs` stores a verified password with the configured TTL after a
+  successful login; zero TTL keeps the one-use removal path.
+- `src/main.rs` starts a bounded reaper for positive TTLs and aborts it during
+  shutdown.
+- `src/config/settings.rs` and `src/config/file.rs` parse
+  `secret_memory_ttl_seconds`.
+
+**Tests:**
+- `auth::secret_memory::tests::sealed_values_round_trip_without_exposing_plaintext`
+- `auth::secret_memory::tests::a_different_process_key_cannot_open_the_value`
+- `auth::tests::retained_password_is_available_until_expiry`
+- `auth::tests::zero_retention_keeps_the_password_one_use`
+- `control::tests::verified_password_is_retained_only_for_the_configured_ttl`
+- `upstream::credentials::tests::retained_password_is_offered_to_multiple_connections`
+- `config::file::tests::loads_global_settings_and_accounts_from_one_file`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`, `cargo check`, and
+`cargo clippy --all-targets --all-features -- -D warnings` passed.
+`cargo test` passed with 405 library tests and 48 integration tests (453
+passed total); the opt-in real-client test remained ignored. An earlier full
+run hit the pre-existing timing-sensitive
+`startup_reports_auth_command_without_prompting` test before the server printed
+its authentication report; the test passed alone and in the final full run.
+
+**Limitations:** The setting applies to password and auto-password
+submissions. OAuth refresh tokens and client-certificate private keys keep
+their existing runtime storage. The TTL is fixed from submission, not sliding.
+A full memory dump can recover both the key and the plaintext.
 
 ---
 

@@ -20,6 +20,7 @@ log = "0.4"
 mailparse = "0.19"
 rand = "0.8"
 rpassword = "7"
+ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"

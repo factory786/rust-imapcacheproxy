@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, and D097.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, and D098.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `interactive_reserve_connections`). `policy set`, `policy show`, JSON
   output, health output, and account serialization report the new fields
   (G145; D091, D094).
+- Submitted passwords can now be retained in encrypted process memory for a
+  fixed period. `secret_memory_ttl_seconds = 0` keeps the one-use behavior; a
+  positive value seals the verified password with AES-256-GCM under a random
+  process key and lets new connections reuse it until expiry. A periodic reaper
+  removes expired entries. The key is memory-only, so this does not protect
+  against a full process-memory compromise (G152; D098).
 - Account and mailbox policy now live in the account record in the metadata
   database, while global defaults stay in the configuration file. `policy set`
   without `--mailbox` edits account fields, including `connection_limit` and
@@ -30,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within `interactive_max_wait_seconds` returns a tagged temporary failure
   instead of waiting for the client to time out (G148; D093, D094).
 - Upstream passwords submitted through `auth start` are used for one real IMAP
-  login and are never added to the runtime credential store. Scheduled sync,
+  login and, by default, are not added to the runtime credential store. With
+  `secret_memory_ttl_seconds` they are sealed there until expiry. Scheduled sync,
   client-demanded sync, and lazy content fetches reuse the adopted authenticated
   session after the password is gone. Secret Service persistence stays opt-in
   after successful login, `auth revoke` invalidates the session and reports a
@@ -62,9 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TLS close_notify`) is retried once within the same wait budget instead of
   failing the fetch immediately (G148; D093, D094).
 - The native authentication prompt no longer claims that secrets are held in
-  server memory. Both authentication views now state that a password is used
-  once for the login, is not retained, and can be saved in the system keyring
-  only if the operator approves (G143; D090).
+  server memory. Both authentication views state that a password is used for
+  the login, is not retained by default, can be retained only when
+  `secret_memory_ttl_seconds` is configured, and can be saved in the system
+  keyring only if the operator approves (G143, G152; D090, D098).
 - An unsynchronized mailbox no longer appears as a completed empty mailbox.
   `SELECT`/`EXAMINE` waits up to ten seconds for demand, then returns
   `NO [UNAVAILABLE]` with the last synchronization error. A mailbox that

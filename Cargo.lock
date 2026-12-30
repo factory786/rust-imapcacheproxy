@@ -2418,6 +2418,7 @@ dependencies = [
  "rand 0.8.8",
  "rcgen",
  "reqwest",
+ "ring",
  "rpassword",
  "rustls",
  "rustls-native-certs",

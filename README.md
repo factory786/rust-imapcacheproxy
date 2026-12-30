@@ -269,17 +269,26 @@ fallback.
 
 G143 is achieved. Password submissions through `auth start` or the GUI perform
 one real upstream login and adopt that authenticated session into the shared
-pool; the password is not retained in the runtime `CredentialStore`. Scheduled
-sync, client-demanded sync, and lazy content fetches reuse the session. New
+pool. By default the password is not retained in the runtime `CredentialStore`.
+Set `secret_memory_ttl_seconds` to a positive value to keep the verified
+password in encrypted process memory for that many seconds from submission, so
+a later new connection can avoid another Secret Service unlock. `0` preserves
+the one-use behavior. The TTL is fixed, not sliding. Scheduled sync,
+client-demanded sync, and lazy content fetches reuse the session. New
 connections consult the system Secret Service through
 `PromptCredentialProvider`. Secret Service is written only after successful
 login: `auth start` asks `Save this password in the system keyring for account
 <name>? [y/N]` on a terminal and both GUIs ask in a dialog, while
 `--save-password` saves without asking and `--no-save-password` suppresses the
 offer. `auth save-password <account>` stores a verified password later without
-another login. `auth revoke` invalidates the pooled session, removes the
+another login. `auth revoke` invalidates the pooled session, removes any
 runtime credential, and requests Secret Service deletion. Cached mail remains
 readable without upstream access.
+
+The encrypted memory cache uses AES-256-GCM with a random key generated at
+process start. The key is not written to disk. This protects against incidental
+disclosure of the credential map, but it is not a boundary against an attacker
+who can read the whole process memory, because the key is there too.
 
 ### Dynamic authentication attention
 
@@ -389,7 +398,8 @@ ACCOUNT --secret-prompt` stores a verified password without another login.
 `auth revoke` requests keyring deletion. Save or deletion failures are reported
 as warnings without exposing the password. A locked, unavailable, or missing
 keyring leaves cached-mail access intact; the next new upstream connection may
-require authentication again. No live desktop Secret Service verification has
+require authentication again unless a retained password is still within its
+TTL. No live desktop Secret Service verification has
 been performed; loopback provider and consent/failure tests supplement it.
 
 ### Operator GUI
@@ -588,6 +598,7 @@ Use `imapcacheproxy config show` to check which paths a command will use.
 | `--full-reconciliation-interval-seconds` | `86400` | Full reconciliation interval |
 | `reload_interval_seconds` (TOML) | `30` | Interval for checking the configuration file for policy changes |
 | `--log-level` | `info` | Default logging filter when `RUST_LOG` is unset |
+| `secret_memory_ttl_seconds` (TOML) | `0` | Retain a submitted password in encrypted process memory for this many seconds; `0` never retains it |
 | `--config-file` | `~/.config/imapcacheproxy/config.toml` if present | TOML file defining global application settings |
 | `--control-socket` | XDG runtime directory, then database directory | Unix-domain socket for runtime account management |
 | `--database-path` | See path precedence above | Path to the metadata database |

@@ -1196,21 +1196,25 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, D085, D089, D090; implemented):** Obtain
-upstream passwords from Secret Service or the existing prompt, use them for the
-current login, and never keep a reusable in-memory password. After a successful
-login the operator must be asked whether to save the password in Secret
-Service; the answer decides the keyring write. A rejected password is never
-saved, and an account whose password is already saved is not asked again. This
-target takes precedence over the runtime-store behavior below for upstream
-passwords.
+**Password behavior target (G143, G152, D085, D089, D090, D098):** Obtain
+upstream passwords from Secret Service or the existing prompt and use them for
+a real login. The default `secret_memory_ttl_seconds = 0` keeps no reusable
+in-memory password. A positive value may retain the submitted password in the
+process credential map for that many seconds from submission, sealed with a
+random process-local key, so a new connection does not have to unlock Secret
+Service again. Expired entries must not be returned. After a successful login
+the operator must be asked whether to save the password in Secret Service; the
+answer decides the keyring write. A rejected password is never saved, and an
+account whose password is already saved is not asked again.
 
-**Implementation status (2026-12-28):** Achieved. Password and auto-password
+**Implementation status (2026-12-30):** Achieved. Password and auto-password
 submissions through `auth start`/the GUI perform one real upstream login and
-adopt the authenticated session; they are not retained in the runtime
-`CredentialStore`. Availability checks neither consume a one-use password nor
-prompt. Scheduled sync, client-demanded sync, and lazy content fetches reuse the
-session. The keyring write happens only after the login succeeds. The CLI asks
+adopt the authenticated session. With zero retention they are not kept in the
+runtime `CredentialStore`. With a positive retention period the verified
+password is sealed in that store and reused until expiry; a periodic reaper
+removes expired entries. Availability checks neither consume a one-use password
+nor prompt. Scheduled sync, client-demanded sync, and lazy content fetches
+reuse the session. The keyring write happens only after the login succeeds. The CLI asks
 `Save this password in the system keyring ... [y/N]` after a verified login,
 and both GUIs ask the same question in a dialog; approval sends the already
 verified password once to `auth save-password`. `--save-password` saves without
@@ -1232,10 +1236,13 @@ Requirements:
    documented environment fallback. Secrets must not appear in process
    arguments, logs, diagnostics, URLs, or persistent GUI state.
 3. Secrets live only in the server process memory and are discarded when the
-   process exits. There is no encrypted credential store and no vault
-   passphrase. The G143 password target is stricter than this rule: one login
-   consumes the password and it is not retained afterwards, so no interface may
-   claim that a password is held in memory for later use.
+   process exits. There is no persistent encrypted credential store and no
+   vault passphrase. By default a password is consumed by one login and is not
+   retained afterwards. When the operator sets a positive
+   `secret_memory_ttl_seconds`, a password is retained only in a sealed
+   process-memory entry with a fixed expiry. A full process-memory compromise
+   can recover the process key as well as the ciphertext, so this is not a
+   boundary against that attacker.
 4. `server run` must not prompt for upstream credentials on the terminal during
    startup. Once the control socket and local listener are ready, each active or
    pending account without a runtime credential, a saved Secret Service
@@ -1249,10 +1256,12 @@ Requirements:
 5. A running server accepts authentication through `auth start` and the GUI.
    Password and auto-password submissions must be verified immediately by a
    real upstream login. They activate the account and adopt the authenticated
-   session without entering the runtime credential store. Other credential
-   methods retain their established behavior. `auth revoke` invalidates the
-   session, removes any runtime credential, and requests Secret Service
-   deletion without deleting the account or cached data.
+   session. They enter the runtime credential store only when the configured
+   retention period is positive; otherwise the password is removed after
+   login. Other credential methods retain their established behavior.
+   `auth revoke` invalidates the session, removes any runtime credential,
+   including a retained password, and requests Secret Service deletion without
+   deleting the account or cached data.
 6. The operator interface supports listing authentication state, starting
    authentication for an account, and revoking runtime credentials. State
    reports never include secret material.

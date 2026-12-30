@@ -301,6 +301,7 @@ pub struct ControlRuntime {
     tls: Arc<TlsConnectorFactory>,
     password_vault: Arc<dyn PasswordVault>,
     attention: Option<Arc<AuthAttention>>,
+    secret_memory_ttl: Duration,
 }
 
 /// Dependencies supplied to the runtime control plane.
@@ -319,6 +320,7 @@ pub struct ControlRuntimeConfig {
     pub tls: Arc<TlsConnectorFactory>,
     pub password_vault: Arc<dyn PasswordVault>,
     pub attention: Option<Arc<AuthAttention>>,
+    pub secret_memory_ttl: Duration,
 }
 
 impl ControlRuntime {
@@ -338,6 +340,7 @@ impl ControlRuntime {
             tls: config.tls,
             password_vault: config.password_vault,
             attention: config.attention,
+            secret_memory_ttl: config.secret_memory_ttl,
         }
     }
 
@@ -629,7 +632,7 @@ impl ControlRuntime {
             && matches!(method, AuthMethod::Password | AuthMethod::Auto)
         {
             return self
-                .adopt_one_use_password(&name, &account, method, secret, save_password)
+                .adopt_verified_password(&name, &account, method, secret, save_password)
                 .await;
         }
 
@@ -642,7 +645,7 @@ impl ControlRuntime {
                 certificate: certificate.map(secrecy::SecretString::from),
                 oauth,
             },
-        );
+        )?;
         if let Ok(account_id) = self.account_id(&name).await {
             self.sessions.invalidate(account_id);
         }
@@ -662,7 +665,7 @@ impl ControlRuntime {
 
     /// Verify a submitted password with one real login and keep only the
     /// authenticated session. The password is not put in the credential store.
-    async fn adopt_one_use_password(
+    async fn adopt_verified_password(
         &self,
         name: &str,
         account: &AccountConfig,
@@ -709,7 +712,11 @@ impl ControlRuntime {
             .await?;
         let mut warnings = Vec::new();
         let saved_password = if save_password {
-            match self.password_vault.store(reference.as_str(), secret).await {
+            match self
+                .password_vault
+                .store(reference.as_str(), secret.clone())
+                .await
+            {
                 Ok(()) => Some(true),
                 Err(error) => {
                     warnings.push(format!(
@@ -721,7 +728,17 @@ impl ControlRuntime {
         } else {
             None
         };
-        self.credential_store.remove(reference.as_str());
+        if self.secret_memory_ttl.is_zero() {
+            self.credential_store.remove(reference.as_str());
+        } else if let Err(error) = self.credential_store.set_with_ttl(
+            reference.as_str(),
+            StoredCredential::password(method, secret),
+            Some(self.secret_memory_ttl),
+        ) {
+            warnings.push(format!(
+                "authentication succeeded, but the password could not be retained in memory: {error}"
+            ));
+        }
         self.database
             .set_account_auth(name, method, AuthState::Authenticated)
             .await?;
@@ -744,8 +761,9 @@ impl ControlRuntime {
     /// Save a password that a verified login already accepted.
     ///
     /// The operator answers the save offer after the login returns, so the
-    /// client that still holds the credential sends it here. The server keeps
-    /// no copy beyond the keyring write.
+    /// client that still holds the credential sends it here. With retention
+    /// disabled the server keeps no copy beyond the keyring write; with a
+    /// positive TTL the verified password remains sealed until it expires.
     async fn save_verified_password(&self, name: &str, secret: String) -> Result<ControlStatus> {
         let account = self.database.account_config_by_name(name).await?;
         let method = self.database.account_auth_method(name).await?;
@@ -1127,6 +1145,7 @@ mod tests {
             tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
             password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }))
     }
 
@@ -1161,6 +1180,7 @@ mod tests {
             tls: Arc::new(TlsConnectorFactory::from_system(None).unwrap()),
             password_vault: Arc::new(crate::keyring::NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }))
     }
 
@@ -1522,6 +1542,7 @@ mod tests {
             tls: Arc::new(tls),
             password_vault: Arc::new(NoPasswordVault),
             attention: None,
+            secret_memory_ttl: Duration::ZERO,
         }));
         let mut account = spec("work");
         account.host = "localhost".to_string();
@@ -1628,6 +1649,17 @@ mod tests {
         Arc<ControlRuntime>,
         crate::upstream::test_server::TestServer,
     ) {
+        runtime_with_vault_and_ttl(dir, vault, Duration::ZERO).await
+    }
+
+    async fn runtime_with_vault_and_ttl(
+        dir: &TestDir,
+        vault: Arc<dyn crate::keyring::PasswordVault>,
+        secret_memory_ttl: Duration,
+    ) -> (
+        Arc<ControlRuntime>,
+        crate::upstream::test_server::TestServer,
+    ) {
         use crate::upstream::test_server::{spawn_tls, TestServerOptions};
         use crate::upstream::PromptCredentialProvider;
 
@@ -1670,6 +1702,7 @@ mod tests {
             tls: Arc::new(tls),
             password_vault: vault,
             attention: None,
+            secret_memory_ttl,
         }));
         (runtime, server)
     }
@@ -1733,6 +1766,32 @@ mod tests {
         let status = verify_password(&runtime, false).await;
         assert!(!status.save_password_offer);
         assert!(status.accounts[0].password_stored);
+    }
+
+    #[tokio::test]
+    async fn verified_password_is_retained_only_for_the_configured_ttl() {
+        let dir = TestDir::new();
+        let vault = MemoryVault::new();
+        let (runtime, server) =
+            runtime_with_vault_and_ttl(&dir, vault.clone(), Duration::from_secs(60)).await;
+        add_local_account(&runtime, &server).await;
+
+        let status = verify_password(&runtime, false).await;
+        assert_eq!(status.saved_password, None);
+        use secrecy::ExposeSecret;
+        assert_eq!(
+            runtime
+                .credential_store
+                .get("work-credentials")
+                .unwrap()
+                .secret
+                .expose_secret(),
+            "secret"
+        );
+        assert!(vault.stored().is_none());
+
+        runtime.credential_store.purge_expired();
+        assert!(runtime.credential_store.get("work-credentials").is_some());
     }
 
     #[tokio::test]

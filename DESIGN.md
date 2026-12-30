@@ -2000,25 +2000,38 @@ stored, then the first successful synchronization for that account logs and
 notifies upstream acceptance. An upstream rejection logs and notifies the
 failure and removes the account from the scheduler.
 
-Implemented behavior (G143): password and auto-password submission performs a
-real login before activating the account. `auth start` reports
-`authenticated` only after acceptance and never places those passwords in the
-runtime credential store. The accepted connection is adopted into the shared
-pool, and the credential store is not consulted for that password again.
-Rejection leaves the account pending and reports the failure. OAuth,
-client-certificate, Kerberos, and environment behavior remain unchanged.
+Implemented behavior (G143, G152): password and auto-password submission
+performs a real login before activating the account. `auth start` reports
+`authenticated` only after acceptance. With zero retention the password is not
+placed in the runtime credential store; with a positive
+`secret_memory_ttl_seconds` it is sealed there until expiry. The accepted
+connection is adopted into the shared pool. Rejection leaves the account
+pending and reports the failure. OAuth, client-certificate, Kerberos, and
+environment behavior remain unchanged apart from the in-memory sealing of the
+credential map.
 
-**Decision references:** D068, D071, D075, D076.
+**Decision references:** D068, D071, D075, D076, D098.
 
-### 10.4.2 One-use upstream passwords and Secret Service (G143, D089)
+### 10.4.2 Password retention and Secret Service (G143, G152, D089, D098)
 
-Passwords must not be cached in the runtime credential store. An upstream
-password may exist transiently while supplied to a connection attempt and, on
-success, in the client that asked for it while the operator answers the save
-offer (D090). Secret Service owns any explicitly saved password; the proxy does
-not copy it into SQLite or TOML. A connection that is already authenticated
-never requires the password again. For new connections, the password path uses
-Secret Service or the existing prompt, subject to the account's prompt policy.
+By default, passwords are not cached in the runtime credential store. An
+upstream password may exist transiently while supplied to a connection attempt
+and, on success, in the client that asked for it while the operator answers the
+save offer (D090). Secret Service owns any explicitly saved password; the proxy
+does not copy it into SQLite or TOML. A connection that is already authenticated
+never requires the password again.
+
+The operator may set `secret_memory_ttl_seconds` to a positive value. The
+verified password is then sealed with AES-256-GCM under a random process-local
+key and kept in the credential map until submission time plus the TTL. New
+connections may reuse it without unlocking Secret Service. A periodic reaper
+removes expired entries, and lookups also reject them. The TTL is fixed, not
+sliding. Zero is the default and preserves the one-use path.
+
+The random key lives in the same process memory as the ciphertext. Sealing and
+`Zeroizing` reduce exposure of the credential map and plaintext buffers, but a
+full process-memory compromise recovers the key too. This feature is not a
+boundary against that attacker.
 
 The save offer is resolved after verification:
 
@@ -2032,9 +2045,11 @@ GUI authentication form         (native window or web dialog)
   -> on approval: control SavePassword { name, secret } -> keyring write
 ```
 
-The server keeps no password after the login, so the client that still holds
-the submitted value asks the question and, if the operator approves, sends it
-once more for the keyring write. `SavePassword` refuses an account whose
+With zero retention the server keeps no password after the login, so the client
+that still holds the submitted value asks the question and, if the operator
+approves, sends it once more for the keyring write. With a positive retention
+period the server may already hold the verified password, but the save choice
+still belongs to the client that submitted it. `SavePassword` refuses an account whose
 method does not use a password and an account without a verified login.
 `--save-password` saves without asking; `--no-save-password` suppresses the
 offer; JSON output never prompts and reports `save_password_offer` instead.
@@ -2061,14 +2076,17 @@ prompt if Secret Service cannot provide the password.
   otherwise. A session remains usable after its one-use password is gone.
 - `src/control.rs` verifies password and auto-password submissions with one
   `connect_with_credential` login, adopts the authenticated connection, and
-  avoids `CredentialStore::set` for that material. `save_password` is threaded
-  through `ControlRequest::SetCredential`; Secret Service is written only after
-  successful login. Revocation, method changes, reconfiguration, account
+  either removes the password or stores it with the configured TTL.
+  `save_password` is threaded through `ControlRequest::SetCredential`; Secret
+  Service is written only after successful login. Revocation, method changes, reconfiguration, account
   removal, limit changes, shutdown, cancellation, timeout, and uncertain state
   invalidate pooled sessions. Revocation reports a failed keyring deletion.
-- `src/upstream/credentials.rs` removes one-use password entries on first
-  lookup, does not consume or prompt during availability checks, and withholds
-  a rejected saved credential until new credentials are supplied.
+- `src/auth.rs` encrypts every credential-map entry with a process-local
+  AES-256-GCM key and supports fixed TTLs for password entries.
+- `src/upstream/credentials.rs` removes non-retained one-use password entries
+  on first lookup, reuses retained entries until expiry, does not consume or
+  prompt during availability checks, and withholds a rejected saved credential
+  until new credentials are supplied.
 - `src/keyring.rs` provides the Secret Service read, consent-gated write, and
   deletion paths; `NoPasswordVault` is used when no system keyring is
   configured.
