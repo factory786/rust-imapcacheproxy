@@ -1401,54 +1401,108 @@ async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
     let config = args.config.load()?;
     let database = open_writable_database(&config.database_path).await?;
     let mut account = database.account_config_by_name(&args.account).await?;
-    let mailbox_name = normalized_mailbox_name(&args.mailbox);
-    if let Some(mailbox) = account
-        .mailbox_policies
-        .iter_mut()
-        .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
-    {
+    if let Some(requested_mailbox) = args.mailbox.as_deref() {
+        if args.connection_limit.is_some() || args.interactive_reserve_connections.is_some() {
+            anyhow::bail!(
+                "--connection-limit and --interactive-reserve-connections are account-scope options"
+            );
+        }
+        let mailbox_name = normalized_mailbox_name(requested_mailbox);
+        if let Some(mailbox) = account
+            .mailbox_policies
+            .iter_mut()
+            .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
+        {
+            if let Some(days) = args.headers_recent_days {
+                mailbox.headers_recent_days = Some(days);
+            }
+            if let Some(days) = args.download_recent_days {
+                mailbox.download_recent_days = Some(days);
+            }
+            if let Some(on_demand) = args.download_on_demand {
+                mailbox.download_on_demand = Some(on_demand);
+            }
+            if let Some(priority) = args.interactive_priority {
+                mailbox.interactive_priority = Some(priority);
+            }
+            if let Some(seconds) = args.interactive_max_wait_seconds {
+                mailbox.interactive_max_wait_seconds = Some(seconds);
+            }
+            if let Some(bytes) = args.interactive_max_bytes {
+                mailbox.interactive_max_bytes = Some(bytes);
+            }
+            if let Some(days) = args.content_retention_days {
+                mailbox.content_retention_days = Some(days);
+            }
+            if let Some(limit) = args.storage_limit_bytes {
+                mailbox.storage_limit_bytes = Some(limit);
+            }
+        } else {
+            account.mailbox_policies.push(MailboxPolicyConfig {
+                name: requested_mailbox.to_string(),
+                headers_recent_days: args.headers_recent_days,
+                download_recent_days: args.download_recent_days,
+                download_on_demand: args.download_on_demand,
+                interactive_priority: args.interactive_priority,
+                interactive_max_wait_seconds: args.interactive_max_wait_seconds,
+                interactive_max_bytes: args.interactive_max_bytes,
+                content_retention_days: args.content_retention_days,
+                storage_limit_bytes: args.storage_limit_bytes,
+            });
+        }
+        account.validate()?;
+        database.sync_accounts(&[account]).await?;
+        println!(
+            "policy for {} in account {} updated",
+            requested_mailbox, args.account
+        );
+    } else {
+        if args.storage_limit_bytes.is_some() {
+            anyhow::bail!("--storage-limit-bytes requires --mailbox");
+        }
+        if let Some(limit) = args.connection_limit {
+            account.connection_limit = limit;
+        }
+        if let Some(reserve) = args.interactive_reserve_connections {
+            account.sync_policy.interactive_reserve_connections = Some(reserve);
+        }
         if let Some(days) = args.headers_recent_days {
-            mailbox.headers_recent_days = Some(days);
+            account.sync_policy.headers_recent_days = Some(days);
         }
         if let Some(days) = args.download_recent_days {
-            mailbox.download_recent_days = Some(days);
+            account.sync_policy.download_recent_days = Some(days);
         }
         if let Some(on_demand) = args.download_on_demand {
-            mailbox.download_on_demand = Some(on_demand);
+            account.sync_policy.download_on_demand = Some(on_demand);
         }
         if let Some(priority) = args.interactive_priority {
-            mailbox.interactive_priority = Some(priority);
+            account.sync_policy.interactive_priority = Some(priority);
         }
         if let Some(seconds) = args.interactive_max_wait_seconds {
-            mailbox.interactive_max_wait_seconds = Some(seconds);
+            account.sync_policy.interactive_max_wait_seconds = Some(seconds);
         }
         if let Some(bytes) = args.interactive_max_bytes {
-            mailbox.interactive_max_bytes = Some(bytes);
+            account.sync_policy.interactive_max_bytes = Some(bytes);
         }
         if let Some(days) = args.content_retention_days {
-            mailbox.content_retention_days = Some(days);
+            account.retention.content_retention_days = Some(days);
         }
-        if let Some(limit) = args.storage_limit_bytes {
-            mailbox.storage_limit_bytes = Some(limit);
+        if args.connection_limit.is_none()
+            && args.interactive_reserve_connections.is_none()
+            && args.headers_recent_days.is_none()
+            && args.download_recent_days.is_none()
+            && args.download_on_demand.is_none()
+            && args.interactive_priority.is_none()
+            && args.interactive_max_wait_seconds.is_none()
+            && args.interactive_max_bytes.is_none()
+            && args.content_retention_days.is_none()
+        {
+            anyhow::bail!("no account policy fields were provided");
         }
-    } else {
-        account.mailbox_policies.push(MailboxPolicyConfig {
-            name: args.mailbox.clone(),
-            headers_recent_days: args.headers_recent_days,
-            download_recent_days: args.download_recent_days,
-            download_on_demand: args.download_on_demand,
-            interactive_priority: args.interactive_priority,
-            interactive_max_wait_seconds: args.interactive_max_wait_seconds,
-            interactive_max_bytes: args.interactive_max_bytes,
-            content_retention_days: args.content_retention_days,
-            storage_limit_bytes: args.storage_limit_bytes,
-        });
+        account.validate()?;
+        database.sync_accounts(&[account]).await?;
+        println!("policy for account {} updated", args.account);
     }
-    database.sync_accounts(&[account]).await?;
-    println!(
-        "policy for {} in account {} updated",
-        args.mailbox, args.account
-    );
     database.close().await?;
     if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
         ensure_control_ok(&response)?;
@@ -1463,23 +1517,32 @@ async fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()>
     let config = args.config.load()?;
     let database = open_writable_database(&config.database_path).await?;
     let mut account = database.account_config_by_name(&args.account).await?;
-    let mailbox_name = normalized_mailbox_name(&args.mailbox);
-    let before = account.mailbox_policies.len();
-    account
-        .mailbox_policies
-        .retain(|mailbox| normalized_mailbox_name(&mailbox.name) != mailbox_name);
-    if account.mailbox_policies.len() == before {
-        anyhow::bail!(
-            "mailbox policy for {} in account {} was not found",
-            args.mailbox,
-            args.account
+    if let Some(requested_mailbox) = args.mailbox.as_deref() {
+        let mailbox_name = normalized_mailbox_name(requested_mailbox);
+        let before = account.mailbox_policies.len();
+        account
+            .mailbox_policies
+            .retain(|mailbox| normalized_mailbox_name(&mailbox.name) != mailbox_name);
+        if account.mailbox_policies.len() == before {
+            anyhow::bail!(
+                "mailbox policy for {} in account {} was not found",
+                requested_mailbox,
+                args.account
+            );
+        }
+        database.sync_accounts(&[account]).await?;
+        println!(
+            "policy for {} in account {} removed",
+            requested_mailbox, args.account
         );
+    } else {
+        account.sync_policy = Default::default();
+        account.connection_limit = 1;
+        account.retention.content_retention_days = None;
+        account.validate()?;
+        database.sync_accounts(&[account]).await?;
+        println!("account policy overrides for {} removed", args.account);
     }
-    database.sync_accounts(&[account]).await?;
-    println!(
-        "policy for {} in account {} removed",
-        args.mailbox, args.account
-    );
     database.close().await?;
     if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
         ensure_control_ok(&response)?;

@@ -686,6 +686,14 @@ username = "alice@personal.example"
 auth_reference = "personal-credentials"
 ```
 
+Global policy defaults live in the configuration file. Account and mailbox
+policy overrides live in the account record in the metadata database, next to
+the account's lifecycle and local-access settings. The `[accounts.sync_policy]`,
+`[accounts.retention]`, and `[[accounts.mailboxes]]` sections above are part of
+the import/export format; they seed the account record when it is created.
+After that, `policy set` and `policy unset` update the database, and editing
+the global configuration file does not replace account overrides.
+
 Each account has independent host, port, username, credential reference, TLS
 settings, connection limit, backoff, and sync-policy overrides. `[[accounts.mailboxes]]` adds per-mailbox download, header, interactive, and retention
 overrides. Unspecified mailbox fields inherit from the account policy, and
@@ -726,32 +734,37 @@ by `--health` and `policy show`.
 ### Policy overrides
 
 `policy show` prints the effective global, account, and mailbox download,
-header, interactive, and retention policy, including inheritance. `policy get`
-reports one scope, `policy set` writes an override, `policy unset` removes one
-override, `policy reset` removes all overrides for a scope, and `policy
-validate` checks without writing. `policy gui` opens the operator dashboard.
+header, interactive, and retention policy, including inheritance. `policy set`
+writes an account override, or a mailbox override with `--mailbox`. `policy
+unset` resets the account overrides, or removes one mailbox override with
+`--mailbox`. `policy validate` checks a configuration file without writing.
+`policy get`, `policy reset`, and `policy gui` are milestone 40 additions.
 
-Milestone 40 adds the full scope-aware CLI and the native/web policy dashboard.
-Until that milestone is complete, only the existing mailbox override surface is
-available.
+Omitting `--mailbox` selects the account scope. Account scope also accepts
+`--connection-limit` and `--interactive-reserve-connections`; mailbox scope
+accepts `--storage-limit-bytes`. Global defaults are edited in the
+configuration file. Milestone 40 adds `policy get`, `policy reset`, `policy
+gui`, and the native/web dashboard; until then, `policy show` reports all
+effective scopes.
 
 ```sh
 imapcacheproxy policy show --json
-imapcacheproxy policy get --account work --mailbox INBOX --json
+imapcacheproxy policy set --account work \
+  --connection-limit 3 --interactive-reserve-connections 1 \
+  --download-recent-days 14 --download-on-demand false --yes
 imapcacheproxy policy set --account work --mailbox INBOX \
   --headers-recent-days 30 --download-recent-days 7 \
   --download-on-demand true --interactive-priority true \
   --interactive-max-wait-seconds 20 --interactive-max-bytes 0 --yes
 imapcacheproxy policy unset --account work --mailbox INBOX --yes
-imapcacheproxy policy reset --account work --mailbox INBOX --yes
+imapcacheproxy policy unset --account work --yes
 imapcacheproxy policy validate --config-file config.toml
-imapcacheproxy policy gui
 ```
 
-`policy set`, `policy unset`, and `policy reset` validate before writing and
-update the account record in the database. The running server reloads the
-policy through the control socket. The command never reads credentials or
-message content. The GUI dashboard uses the same service and validation.
+`policy set` and `policy unset` validate before writing and update the account
+record in the database. Account-scope `policy unset` also resets the connection
+limit to its documented default of one. The running server reloads the policy through the
+control socket. The command never reads credentials or message content.
 
 ### SMTP and Outbox
 

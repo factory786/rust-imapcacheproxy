@@ -5327,7 +5327,7 @@ hanging until the client times out.
 
 ---
 
-## G149 — Add CLI policy management for all scopes ⬜ Not achieved
+## G149 — Add CLI policy management for all scopes 🟡 Partial
 
 **Decision links:** D091, D096. **Milestone:** 40. **Dependencies:** G145.
 **Requirements/design:** `REQUIREMENTS.md` §4.1.2, §11.1;
@@ -5351,12 +5351,38 @@ policy from the CLI without editing the database or TOML by hand.
 - Tests cover parsing, scope selection, inheritance output, validation
   failures, atomic failure behavior, control-socket delivery, and JSON schemas.
 
-**Status:** `⬜ Not achieved`.
+**Status:** `🟡 Partial` (2026-12-30). Account and mailbox scopes are editable
+against the account record. `get`, `reset`, `gui`, and the JSON mutation
+contract remain.
 
-**Implementation:** None yet. The current CLI only edits mailbox overrides and
-does not expose the new fields.
+**Implementation evidence:**
+- `src/cli.rs::PolicySetArgs` makes `--mailbox` optional and adds
+  `--connection-limit` and `--interactive-reserve-connections` for the account
+  scope.
+- `src/cli.rs::PolicyUnsetArgs` makes `--mailbox` optional. Omitting it resets
+  the account sync-policy overrides, the connection limit to its default, and
+  the account retention override.
+- `src/main.rs::policy_set` writes account fields to the account record in the
+  metadata database, or mailbox overrides when `--mailbox` is present. It
+  rejects account-only fields on a mailbox edit and mailbox-only
+  `--storage-limit-bytes` on an account edit.
+- `src/main.rs::policy_unset` resets account overrides or removes one mailbox
+  override, then reloads the running server through the control socket.
+- Account records remain the runtime source for account and mailbox policy;
+  global defaults remain in the configuration file (D097).
 
-**Tests:** Not yet added.
+**Tests:**
+- `cli::tests::parses_account_scope_policy_set_and_unset`
+- `cli::tests::parses_policy_set_and_unset`
+- `tests/control_plane.rs::server_starts_with_zero_accounts_and_accepts_runtime_changes`
+  now sets account connection, interactive-reserve, download, and wait policy
+  and verifies the exported account record.
+- `cargo test` passed on 2026-12-30: 399 library tests plus all integration
+  suites; one real-client test remains ignored.
+
+**Limitations:** `policy get`, `policy reset`, `policy gui`, JSON mutation
+output, and the native/web dashboards remain in G149/G150. Global changes
+still use the configuration file.
 
 ---
 

@@ -1639,7 +1639,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
 | 38 | One-use upstream passwords and Secret Service | G143 | ✅ Complete | D085, D086, D089 |
 | 39 | Guix-compatible native GUI library discovery | G144 | ✅ Complete | D065, D087, D088 |
-| 40 | Policy-governed sync scope, execution, and interactive priority | G145, G146, G147, G148, G149, G150, G151 | ⬜ Not achieved | D091, D092, D093, D094, D095, D096 |
+| 40 | Policy-governed sync scope, execution, and interactive priority | G145, G146, G147, G148, G149, G150, G151 | ⬜ Not achieved | D091, D092, D093, D094, D095, D096, D097 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with

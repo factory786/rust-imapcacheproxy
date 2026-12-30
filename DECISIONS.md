@@ -244,6 +244,7 @@ in locked mode and does not start upstream synchronization.
 | D094 | The client controls which FETCH items it requests; the proxy does not hide or rewrite requested metadata. The proxy controls background pre-fetch, whether a cache miss is fetched on demand, the priority and wait bound, and the response when content is unavailable. Uncached body content is not returned as `NIL` while on-demand is enabled and upstream is reachable. | IMAP clients request whatever items they need, so the proxy cannot dictate the client's item list. It can only decide what to pre-cache and how to satisfy a miss. Returning `NIL` for an existing message while retrieval is possible caused misleading client errors and violates the existing “do not report an uncached message as nonexistent” rule. | **Decided**; G147, G148, G151, milestone 40; `REQUIREMENTS.md` §3.3, §3.4.1; `DESIGN.md` §3.5 |
 | D095 | Background header and body decisions go through a `SyncPlanner` boundary. The initial implementation is `PolicySyncPlanner` (date windows). Future `RuleBasedPlanner` implementations may use sender domain, `List-Id`, `List-Unsubscribe`, `Precedence`, `Auto-Submitted`, subject, size, and attachments. Content rules are deferred; the planner is the extension point. | The operator wants content-based syncing later without intermixing it with protocol or storage code. A small trait isolates decisions, avoids speculative rules now, and keeps the fallback deterministic. | **Decided**; G146, G147, milestone 40; `REQUIREMENTS.md` §4.1.3; `DESIGN.md` §3.8 |
 | D096 | The CLI and both operator GUIs use the same policy service and validation. The CLI exposes `policy show/get/set/unset/reset/validate/gui`; the native and web dashboards list scopes, show inheritance, edit fields, reset overrides, and report validation errors. No UI writes the database or TOML directly. | The operator asked for CLI and GUI policy configuration. A single service prevents divergent policy semantics and preserves the control-socket, atomic-write, and validation rules. | **Decided**; G149, G150, milestone 40; `REQUIREMENTS.md` §4.1.2, §4.6, §11.1; `DESIGN.md` §3.9, §11.1.4, §11.1.6 |
+| D097 | Global policy defaults stay in the configuration file. Account and mailbox overrides are stored in the account record in the metadata database, not in a separate policy file or cache directory. The `[[accounts]]` TOML format remains an import/export and legacy bootstrap format; once an account exists, its account and mailbox policy is read from and written to the account record. `policy set` and `policy unset` update that record directly, and the running server reloads the validated snapshot. | The operator asked for account policy to live where the account lives. Account records already own lifecycle, local access, and non-secret settings, so keeping policy there avoids a second source of truth. Global defaults remain declarative because they apply before any account exists. | **Decided**; G149, milestone 40; `REQUIREMENTS.md` §4.1.1, §4.1.2; `DESIGN.md` §3.6, §11.1.4 |
 
 ## 10. Open questions for the operator
 
@@ -306,6 +307,7 @@ plan, and process documents.
 | §2.7 search and indexing | D016 |
 | §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
 | §3.5 cache miss behaviour | D028, D038, D060 |
+| §3.6 policy model and storage | D091, D097 |
 | §5.1 UID and sequence numbers | D059, D071 |
 | §5.4 capabilities | D039, D040, D054 |
 | §7 process architecture | D013, D014 |
@@ -318,9 +320,9 @@ plan, and process documents.
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
-| §11.1.4 policy editing | D017, D019 |
+| §11.1.4 policy editing | D017, D019, D097 |
 | §11.1.5 CLI architecture | D019, D055, D084 |
-| §12 architectural decisions | D001–D086 |
+| §12 architectural decisions | D001–D097 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
@@ -384,6 +386,7 @@ plan, and process documents.
 | G142 shared per-user CLI configuration | D084 |
 | G143 one-use upstream passwords | D085, D086, D089, D090 |
 | G144 Guix native GUI library discovery | D065, D087, D088 |
+| G145–G151 tiered policy and control surfaces | D091, D092, D093, D094, D095, D096, D097 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
@@ -415,6 +418,7 @@ plan, and process documents.
 | Milestone 37 per-user CLI configuration | D084 |
 | Milestone 38 one-use upstream passwords | D085, D086, D089, D090 |
 | Milestone 39 Guix native GUI library discovery | D065, D087, D088 |
+| Milestone 40 tiered sync policy, interactive priority, and policy control | D091, D092, D093, D094, D095, D096, D097 |
 
 ### 11.5 Process and overview documents
 
@@ -422,5 +426,5 @@ plan, and process documents.
 |---|---|
 | `AGENTS.md` | D001, D003, D011, D012, D013, D021, D022, D023, D026, D027, D030, D031, D041, D047, D052, D053, D057, D058, D059, D091, D092, D093, D094, D095, D096 |
 | `WORKFLOW.md` | D027 |
-| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065, D091, D092, D093, D094, D095, D096 |
-| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069, D070, D071, D091, D092, D093, D094, D095, D096 |
+| `README.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D023, D028, D030, D031, D032, D033, D034, D036, D037, D038, D039, D040, D041, D042, D043, D044, D045, D046, D047, D048, D050, D051, D052, D053, D054, D056, D057, D064, D065, D091, D092, D093, D094, D095, D096, D097 |
+| `CHANGELOG.md` | D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D068, D069, D070, D071, D091, D092, D093, D094, D095, D096, D097 |
