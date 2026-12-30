@@ -19,7 +19,9 @@ use crate::message_parse::parse_message_metadata;
 use crate::storage::{
     publish_message, MessageStore, SectionStream, StorageReference, StoredContent,
 };
-use crate::upstream::{ContentFetchCoordinator, RemoteMailbox, RemoteMessageMetadata};
+use crate::upstream::{
+    is_transient_network_error, ContentFetchCoordinator, RemoteMailbox, RemoteMessageMetadata,
+};
 
 /// A mailbox addressable by its account-scoped local name.
 #[derive(Debug, Clone)]
@@ -1294,26 +1296,12 @@ impl MailboxService {
         }
         let account = self.database.find_account(mailbox.account).await?;
         let started = std::time::Instant::now();
-        let fetched = tokio::time::timeout(
-            policy.interactive_max_wait.max(Duration::from_secs(1)),
-            source.fetch_content(&account, &mailbox, latest.identity.uid()),
-        )
-        .await;
-        let content = match fetched {
-            Ok(Ok(content)) => content,
-            Ok(Err(error)) => {
-                log::warn!(
-                    "on-demand content fetch failed for account {} mailbox {} uid {} after {:?}: {error}",
-                    account.name,
-                    mailbox.remote_name,
-                    latest.identity.uid(),
-                    started.elapsed()
-                );
-                return Err(Error::Unavailable(format!(
-                    "message content is not cached and upstream fetch failed: {error}"
-                )));
-            }
-            Err(_) => {
+        let deadline = started + policy.interactive_max_wait.max(Duration::from_secs(1));
+        let mut attempt = 0;
+        let content = loop {
+            attempt += 1;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
                 log::warn!(
                     "on-demand content fetch timed out for account {} mailbox {} uid {} after {:?} (limit {}s)",
                     account.name,
@@ -1326,6 +1314,59 @@ impl MailboxService {
                     "message content is not cached and upstream fetch exceeded {}s",
                     policy.interactive_max_wait_seconds()
                 )));
+            }
+            let fetched = tokio::time::timeout(
+                remaining,
+                source.fetch_content(&account, &mailbox, latest.identity.uid()),
+            )
+            .await;
+            match fetched {
+                Ok(Ok(content)) => break content,
+                Ok(Err(error))
+                    if attempt == 1
+                        && is_transient_network_error(&error)
+                        && !deadline
+                            .saturating_duration_since(std::time::Instant::now())
+                            .is_zero() =>
+                {
+                    log::warn!(
+                        "on-demand content fetch for account {} mailbox {} uid {} failed transiently after {:?}: {error}; retrying once",
+                        account.name,
+                        mailbox.remote_name,
+                        latest.identity.uid(),
+                        started.elapsed()
+                    );
+                    let pause = deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .min(Duration::from_millis(500));
+                    tokio::time::sleep(pause).await;
+                }
+                Ok(Err(error)) => {
+                    log::warn!(
+                        "on-demand content fetch failed for account {} mailbox {} uid {} after {:?}: {error}",
+                        account.name,
+                        mailbox.remote_name,
+                        latest.identity.uid(),
+                        started.elapsed()
+                    );
+                    return Err(Error::Unavailable(format!(
+                        "message content is not cached and upstream fetch failed: {error}"
+                    )));
+                }
+                Err(_) => {
+                    log::warn!(
+                        "on-demand content fetch timed out for account {} mailbox {} uid {} after {:?} (limit {}s)",
+                        account.name,
+                        mailbox.remote_name,
+                        latest.identity.uid(),
+                        started.elapsed(),
+                        policy.interactive_max_wait_seconds()
+                    );
+                    return Err(Error::Unavailable(format!(
+                        "message content is not cached and upstream fetch exceeded {}s",
+                        policy.interactive_max_wait_seconds()
+                    )));
+                }
             }
         };
         self.publish_content(latest.id, &content).await?;
@@ -1770,6 +1811,27 @@ mod tests {
         }
     }
 
+    struct TransientFailureSource {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl UpstreamContentSource for TransientFailureSource {
+        async fn fetch_content(
+            &self,
+            _account: &Account,
+            _mailbox: &Mailbox,
+            _uid: u32,
+        ) -> Result<Vec<u8>> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(Error::Network(
+                    "peer closed connection without sending TLS close_notify".to_string(),
+                ));
+            }
+            Ok(b"Subject: retried\r\n\r\nbody\r\n".to_vec())
+        }
+    }
+
     #[tokio::test]
     async fn on_demand_disabled_does_not_fetch_uncached_content() {
         let fixture = fixture().await;
@@ -1878,6 +1940,33 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::Unavailable(_)));
         assert!(started.elapsed() < Duration::from_secs(5));
+        fixture.database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_demand_fetch_retries_a_transient_network_failure_once() {
+        let fixture = fixture().await;
+        let policies = interactive_policy(
+            fixture.account,
+            crate::config::MailboxPolicyConfig {
+                name: "INBOX".to_string(),
+                interactive_max_wait_seconds: Some(5),
+                ..Default::default()
+            },
+        );
+        let source = Arc::new(TransientFailureSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let service = fixture
+            .service
+            .with_content_source(source.clone())
+            .with_policies(policies);
+        let message = service
+            .ensure_message_content(&fixture.message)
+            .await
+            .unwrap();
+        assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+        assert!(message.content.is_complete());
         fixture.database.close().await.unwrap();
     }
 

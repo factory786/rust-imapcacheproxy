@@ -20,6 +20,10 @@ use super::{ImapUpstream, UpstreamCapabilities, UpstreamConnectionConfig};
 /// Default number of UIDs requested in one metadata FETCH.
 pub const DEFAULT_METADATA_BATCH_SIZE: usize = 200;
 
+/// Marker returned when background work reaches a safe command boundary and
+/// an interactive client is waiting for the account connection.
+const INTERACTIVE_YIELD: &str = "interactive fetch is waiting for the upstream connection";
+
 /// Default window for proactive complete-body downloads.
 pub const DEFAULT_BODY_DOWNLOAD_WINDOW: std::time::Duration =
     std::time::Duration::from_secs(90 * 24 * 60 * 60);
@@ -97,6 +101,14 @@ impl<'a> AccountSyncContext<'a> {
         self.interactive_waiters
             .as_ref()
             .is_some_and(|waiters| waiters.load(std::sync::atomic::Ordering::SeqCst) > 0)
+    }
+
+    fn check_interactive(&self) -> Result<()> {
+        if self.interactive_requested() {
+            Err(Error::Unavailable(INTERACTIVE_YIELD.to_string()))
+        } else {
+            Ok(())
+        }
     }
 
     /// Enable client-demand ordering and preemption for this pass.
@@ -360,7 +372,7 @@ pub async fn sync_demanded_mailbox(
                 .await?;
             Err(error)
         }
-        MailboxBounded::Preempted => Ok(true),
+        MailboxBounded::Preempted | MailboxBounded::Yielded => Ok(true),
     }
 }
 
@@ -432,7 +444,7 @@ fn is_mailbox_timeout(error: Option<&Error>) -> bool {
     )
 }
 
-fn is_transient_network_error(error: &Error) -> bool {
+pub fn is_transient_network_error(error: &Error) -> bool {
     let Error::Network(message) = error else {
         return false;
     };
@@ -568,45 +580,35 @@ pub async fn sync_account_with_pool(
             .checkout_background(account.id, account.connection_limit, reserve)
             .await?;
         let cancellation = lease.cancellation();
-        // Give the mailbox loop a chance to check the session in at a command
-        // boundary before cancelling a long upstream command.
-        let interactive = async {
-            pool.wait_for_interactive(account.id, account.connection_limit)
-                .await?;
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            Ok::<(), Error>(())
-        };
-        tokio::pin!(interactive);
-        let outcome = tokio::select! {
+        let result = tokio::select! {
             biased;
-            _ = cancellation => Some(Err(Error::Unavailable("upstream session invalidated".into()))),
-            _ = &mut interactive => None,
+            _ = cancellation => Err(Error::Unavailable("upstream session invalidated".into())),
             result = sync_account_reusing_session(&mut lease.session, service, credentials, tls, account, Some(pool), SyncSignals {
                 scheduler,
                 interactive_waiters: Some(std::sync::Arc::clone(&interactive_waiters)),
-            }) => Some(result),
+            }) => result,
         };
-        match outcome {
-            Some(result) => {
-                if result.is_ok() {
-                    lease.checkin();
-                }
-                if matches!(&result, Err(Error::Authentication(_))) {
-                    credentials.note_authentication_failure(&account.auth).await;
-                    pool.invalidate(account.id);
-                }
-                return result;
-            }
-            None => {
-                log::debug!(
-                    "account {} background sync yielded its session to an interactive fetch",
-                    account.id.get()
-                );
-                drop(lease);
-                pool.wait_for_no_interactive(account.id, account.connection_limit)
-                    .await?;
-            }
+        if result.is_ok() {
+            lease.checkin();
         }
+        if matches!(&result, Err(Error::Authentication(_))) {
+            credentials.note_authentication_failure(&account.auth).await;
+            pool.invalidate(account.id);
+        }
+        let yielded = result
+            .as_ref()
+            .is_ok_and(|report| !report.preempted_mailboxes.is_empty())
+            && interactive_waiters.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        if yielded {
+            log::debug!(
+                "account {} background sync yielded its session to an interactive fetch",
+                account.id.get()
+            );
+            pool.wait_for_no_interactive(account.id, account.connection_limit)
+                .await?;
+            continue;
+        }
+        return result;
     }
 }
 
@@ -666,7 +668,7 @@ pub async fn sync_demanded_mailbox_with_pool(
                     service.mark_mailbox_sync_failed(mailbox.id, &error.to_string()).await?;
                     Err(error)
                 }
-                MailboxBounded::Preempted => Ok(true),
+                MailboxBounded::Preempted | MailboxBounded::Yielded => Ok(true),
             }
         } => result,
     };
@@ -968,17 +970,21 @@ async fn sync_mailbox_with_recovery(
         first_attempt,
     )
     .await;
-    if matches!(result, MailboxBounded::Preempted) {
-        // The canceled command may have left the session unusable.
-        if let Some(access) = qresync {
-            reconnect(source, access).await?;
+    match result {
+        MailboxBounded::Yielded => return Ok(MailboxOutcome::Preempted),
+        MailboxBounded::Preempted => {
+            // The canceled command may have left the session unusable.
+            if let Some(access) = qresync {
+                reconnect(source, access).await?;
+            }
+            return Ok(MailboxOutcome::Preempted);
         }
-        return Ok(MailboxOutcome::Preempted);
+        _ => {}
     }
     let mut error = match result {
         MailboxBounded::Completed(result) => return Ok(MailboxOutcome::Synced(result)),
         MailboxBounded::Failed(error) => error,
-        MailboxBounded::Preempted => unreachable!("handled above"),
+        MailboxBounded::Preempted | MailboxBounded::Yielded => unreachable!("handled above"),
     };
     if matches!(error, Error::Network(_)) && first_attempt {
         if let Some(access) = qresync {
@@ -999,7 +1005,9 @@ async fn sync_mailbox_with_recovery(
             .await
             {
                 MailboxBounded::Completed(result) => return Ok(MailboxOutcome::Synced(result)),
-                MailboxBounded::Preempted => return Ok(MailboxOutcome::Preempted),
+                MailboxBounded::Preempted | MailboxBounded::Yielded => {
+                    return Ok(MailboxOutcome::Preempted)
+                }
                 MailboxBounded::Failed(retry_error) => error = retry_error,
             }
         }
@@ -1111,7 +1119,18 @@ enum MailboxBounded {
     Completed(MailboxSyncResult),
     /// Canceled because newer client demand took over. Not a failure.
     Preempted,
+    /// Stopped between commands for an interactive fetch. The session is
+    /// still usable and must be checked in, not reconnected.
+    Yielded,
     Failed(Error),
+}
+
+fn bounded_result(result: Result<MailboxSyncResult>) -> MailboxBounded {
+    match result {
+        Ok(result) => MailboxBounded::Completed(result),
+        Err(Error::Unavailable(message)) if message == INTERACTIVE_YIELD => MailboxBounded::Yielded,
+        Err(error) => MailboxBounded::Failed(error),
+    }
 }
 
 /// Run [`sync_mailbox`] bounded by the per-mailbox time slice and, when the
@@ -1140,8 +1159,7 @@ async fn sync_mailbox_bounded_inner(
     };
     let Some(receiver) = allow_preempt else {
         return match tokio::time::timeout(limit, work).await {
-            Ok(Ok(result)) => MailboxBounded::Completed(result),
-            Ok(Err(error)) => MailboxBounded::Failed(error),
+            Ok(result) => bounded_result(result),
             Err(_) => timeout_error(),
         };
     };
@@ -1155,19 +1173,13 @@ async fn sync_mailbox_bounded_inner(
     loop {
         tokio::select! {
             biased;
-            result = &mut work => {
-                return match result {
-                    Ok(result) => MailboxBounded::Completed(result),
-                    Err(error) => MailboxBounded::Failed(error),
-                };
-            }
+            result = &mut work => return bounded_result(result),
             _ = &mut sleep => return timeout_error(),
             changed = receiver.changed() => {
                 if changed.is_err() {
                     // Demand channel closed: finish without preemption.
                     return match tokio::time::timeout(limit, work).await {
-                        Ok(Ok(result)) => MailboxBounded::Completed(result),
-                        Ok(Err(error)) => MailboxBounded::Failed(error),
+                        Ok(result) => bounded_result(result),
                         Err(_) => timeout_error(),
                     };
                 }
@@ -1229,6 +1241,7 @@ async fn sync_mailbox(
     capabilities: UpstreamCapabilities,
     qresync: Option<&QresyncAccess<'_>>,
 ) -> Result<MailboxSyncResult> {
+    context.check_interactive()?;
     let status = source.select_mailbox(&mailbox.remote_name).await?;
     let uidvalidity = status.uidvalidity.ok_or_else(|| {
         Error::Protocol(format!(
@@ -1293,6 +1306,7 @@ async fn sync_mailbox(
         fetch_uids.reverse();
     }
     for chunk in fetch_uids.chunks(batch_size) {
+        context.check_interactive()?;
         let metadata = source.fetch_metadata(chunk).await?;
         for remote in metadata {
             context
@@ -1316,6 +1330,7 @@ async fn sync_mailbox(
         }
     }
 
+    context.check_interactive()?;
     let upstream_uids = if vanished.is_some() {
         Vec::new()
     } else {
@@ -2369,7 +2384,7 @@ mod tests {
     #[tokio::test]
     async fn interactive_checkout_yields_a_background_sync_on_the_only_connection() {
         let server = spawn_tls(TestServerOptions {
-            fetch_delay_mailboxes: vec![("INBOX".to_string(), 5000)],
+            fetch_delay_mailboxes: vec![("INBOX".to_string(), 500)],
             ..TestServerOptions::default()
         })
         .await;
@@ -2383,23 +2398,101 @@ mod tests {
             TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
         let pool = Arc::new(SessionPool::new());
         let account_id = account.id;
-        let interactive_pool = Arc::clone(&pool);
-        let interactive = async move {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                interactive_pool.checkout(account_id, 1),
-            )
-            .await
-            .expect("interactive checkout must not wait for the delayed background sync")
-            .unwrap()
-        };
-        let synchronization =
-            sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None);
-        let (report, lease) = tokio::join!(synchronization, interactive);
-        let report = report.unwrap();
+        let mut lease = pool.checkout_background(account_id, 1, 1).await.unwrap();
+        let mut session = lease.session.take();
+        let waiters = pool.interactive_waiter_counter(account_id, 1).unwrap();
+        waiters.store(1, std::sync::atomic::Ordering::SeqCst);
+        let report = sync_account_reusing_session(
+            &mut session,
+            &service,
+            &credentials,
+            &tls,
+            &account,
+            Some(&pool),
+            SyncSignals {
+                scheduler: None,
+                interactive_waiters: Some(std::sync::Arc::clone(&waiters)),
+            },
+        )
+        .await
+        .unwrap();
+        waiters.store(0, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(report.preempted_mailboxes, vec!["INBOX".to_string()]);
-        drop(lease);
+        lease.session = session;
+        lease.checkin();
+        let interactive = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            pool.checkout(account_id, 1),
+        )
+        .await
+        .expect("interactive checkout must not wait for the delayed background sync")
+        .unwrap();
+        assert!(
+            interactive.session.is_some(),
+            "the yielded authenticated session must be reused"
+        );
+        drop(interactive);
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn interactive_fetch_stops_sync_between_metadata_batches() {
+        let server = spawn_tls(TestServerOptions {
+            fetch_delay_mailboxes: vec![("INBOX".to_string(), 500)],
+            ..TestServerOptions::default()
+        })
+        .await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (mut account, _) = accounts(&database, server.addr.port(), 993).await;
+        account.connection_limit = 1;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = Arc::new(SessionPool::new());
+        let account_id = account.id;
+        let mut lease = pool.checkout_background(account_id, 1, 1).await.unwrap();
+        let mut session = lease.session.take();
+        let waiters = pool.interactive_waiter_counter(account_id, 1).unwrap();
+        let trigger = {
+            let waiters = std::sync::Arc::clone(&waiters);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                waiters.store(1, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let report = sync_account_reusing_session(
+            &mut session,
+            &service,
+            &credentials,
+            &tls,
+            &account,
+            Some(&pool),
+            SyncSignals {
+                scheduler: None,
+                interactive_waiters: Some(std::sync::Arc::clone(&waiters)),
+            },
+        )
+        .await
+        .unwrap();
+        trigger.await.unwrap();
+        waiters.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(report.preempted_mailboxes, vec!["INBOX".to_string()]);
+        lease.session = session;
+        lease.checkin();
+        let interactive = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            pool.checkout(account_id, 1),
+        )
+        .await
+        .expect("interactive checkout must not wait for the delayed background sync")
+        .unwrap();
+        assert!(
+            interactive.session.is_some(),
+            "the yielded authenticated session must be reused"
+        );
+        drop(interactive);
         database.close().await.unwrap();
     }
 

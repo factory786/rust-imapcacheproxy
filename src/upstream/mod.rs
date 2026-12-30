@@ -41,7 +41,7 @@ pub use retry::{retry_operation, RetryPolicy};
 pub use scheduler::{SchedulerConfig, SyncJob, SyncJobKind, SyncScheduler};
 pub use session_pool::{AccountEndpointConfig, ConnectionSlot, SessionLease, SessionPool};
 pub use sync::{
-    sync_account, sync_account_on_idle, sync_configured_accounts,
+    is_transient_network_error, sync_account, sync_account_on_idle, sync_configured_accounts,
     sync_configured_accounts_with_limiter, sync_configured_accounts_with_pool,
     sync_configured_accounts_with_scheduler, sync_demanded_mailbox,
     sync_demanded_mailbox_with_pool, AccountSyncContext, AccountSyncOutcome, AccountSyncReport,
