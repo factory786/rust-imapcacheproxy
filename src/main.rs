@@ -12,8 +12,10 @@ use imapcacheproxy::cli::{
     SyncCommand,
 };
 use imapcacheproxy::config::{
-    load_accounts_file, validate_policy_file, AccountConfig, AccountLifecycle, Config,
-    MailboxPolicyConfig, PolicyRegistry, SecurityMode, UpstreamConfig,
+    apply_to_account, apply_to_mailbox, load_accounts_file, load_config_file, set_global_policy,
+    unset_from_account, unset_from_mailbox, unset_global_policy, validate_policy_file,
+    AccountConfig, AccountLifecycle, Config, MailboxPolicyConfig, PolicyRegistry, PolicyTarget,
+    SecurityMode, UpstreamConfig,
 };
 use imapcacheproxy::control::{self, AccountSpec, ControlRequest, ControlResponse, ControlRuntime};
 use imapcacheproxy::database::{Database, DatabaseConfig};
@@ -389,10 +391,15 @@ async fn reload_policies(
     is_config: bool,
     database: &Database,
     service: &MailboxService,
-    global_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
-    global_retention: Option<Duration>,
+    fallback_sync_policy: imapcacheproxy::config::GlobalSyncPolicyConfig,
+    fallback_retention: Option<Duration>,
 ) -> Result<()> {
-    let _ = (source, is_config);
+    let (global_sync_policy, global_retention) = if is_config {
+        let config = load_config_file(source)?;
+        (config.sync_policy, config.retention.content_retention)
+    } else {
+        (fallback_sync_policy, fallback_retention)
+    };
     let accounts = database.account_configs().await?;
     let stored = database.list_accounts().await?;
     let account_ids: Vec<(String, AccountId)> = stored
@@ -1396,155 +1403,138 @@ fn accounts_to_toml(accounts: &[AccountConfig]) -> Result<String> {
 
 async fn policy_set(args: &imapcacheproxy::cli::PolicySetArgs) -> Result<()> {
     if !args.yes {
-        anyhow::bail!("policy set updates the account record; pass --yes to confirm");
+        anyhow::bail!("policy set updates policy; pass --yes to confirm");
     }
-    let config = args.config.load()?;
-    let database = open_writable_database(&config.database_path).await?;
-    let mut account = database.account_config_by_name(&args.account).await?;
-    if let Some(requested_mailbox) = args.mailbox.as_deref() {
-        if args.connection_limit.is_some() || args.interactive_reserve_connections.is_some() {
-            anyhow::bail!(
-                "--connection-limit and --interactive-reserve-connections are account-scope options"
+    let (target, option, value) = args.parse_target()?;
+    match target {
+        PolicyTarget::Global => {
+            let path = args.config.config_path()?;
+            set_global_policy(&path, option, value)?;
+            let config = args.config.load()?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "global policy {} set to {} in {}",
+                option.name(),
+                value,
+                path.display()
             );
         }
-        let mailbox_name = normalized_mailbox_name(requested_mailbox);
-        if let Some(mailbox) = account
-            .mailbox_policies
-            .iter_mut()
-            .find(|mailbox| normalized_mailbox_name(&mailbox.name) == mailbox_name)
-        {
-            if let Some(days) = args.headers_recent_days {
-                mailbox.headers_recent_days = Some(days);
+        PolicyTarget::Account { account } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            apply_to_account(&mut account_config, option, value)?;
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "account policy {} set to {} for {}",
+                option.name(),
+                value,
+                account
+            );
+        }
+        PolicyTarget::Mailbox { account, mailbox } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            let mailbox_name = normalized_mailbox_name(&mailbox);
+            if let Some(existing) = account_config
+                .mailbox_policies
+                .iter_mut()
+                .find(|policy| normalized_mailbox_name(&policy.name) == mailbox_name)
+            {
+                apply_to_mailbox(existing, option, value)?;
+            } else {
+                let mut policy = MailboxPolicyConfig {
+                    name: mailbox.clone(),
+                    ..MailboxPolicyConfig::default()
+                };
+                apply_to_mailbox(&mut policy, option, value)?;
+                account_config.mailbox_policies.push(policy);
             }
-            if let Some(days) = args.download_recent_days {
-                mailbox.download_recent_days = Some(days);
-            }
-            if let Some(on_demand) = args.download_on_demand {
-                mailbox.download_on_demand = Some(on_demand);
-            }
-            if let Some(priority) = args.interactive_priority {
-                mailbox.interactive_priority = Some(priority);
-            }
-            if let Some(seconds) = args.interactive_max_wait_seconds {
-                mailbox.interactive_max_wait_seconds = Some(seconds);
-            }
-            if let Some(bytes) = args.interactive_max_bytes {
-                mailbox.interactive_max_bytes = Some(bytes);
-            }
-            if let Some(days) = args.content_retention_days {
-                mailbox.content_retention_days = Some(days);
-            }
-            if let Some(limit) = args.storage_limit_bytes {
-                mailbox.storage_limit_bytes = Some(limit);
-            }
-        } else {
-            account.mailbox_policies.push(MailboxPolicyConfig {
-                name: requested_mailbox.to_string(),
-                headers_recent_days: args.headers_recent_days,
-                download_recent_days: args.download_recent_days,
-                download_on_demand: args.download_on_demand,
-                interactive_priority: args.interactive_priority,
-                interactive_max_wait_seconds: args.interactive_max_wait_seconds,
-                interactive_max_bytes: args.interactive_max_bytes,
-                content_retention_days: args.content_retention_days,
-                storage_limit_bytes: args.storage_limit_bytes,
-            });
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "mailbox policy {} set to {} for {} in account {}",
+                option.name(),
+                value,
+                mailbox,
+                account
+            );
         }
-        account.validate()?;
-        database.sync_accounts(&[account]).await?;
-        println!(
-            "policy for {} in account {} updated",
-            requested_mailbox, args.account
-        );
-    } else {
-        if args.storage_limit_bytes.is_some() {
-            anyhow::bail!("--storage-limit-bytes requires --mailbox");
-        }
-        if let Some(limit) = args.connection_limit {
-            account.connection_limit = limit;
-        }
-        if let Some(reserve) = args.interactive_reserve_connections {
-            account.sync_policy.interactive_reserve_connections = Some(reserve);
-        }
-        if let Some(days) = args.headers_recent_days {
-            account.sync_policy.headers_recent_days = Some(days);
-        }
-        if let Some(days) = args.download_recent_days {
-            account.sync_policy.download_recent_days = Some(days);
-        }
-        if let Some(on_demand) = args.download_on_demand {
-            account.sync_policy.download_on_demand = Some(on_demand);
-        }
-        if let Some(priority) = args.interactive_priority {
-            account.sync_policy.interactive_priority = Some(priority);
-        }
-        if let Some(seconds) = args.interactive_max_wait_seconds {
-            account.sync_policy.interactive_max_wait_seconds = Some(seconds);
-        }
-        if let Some(bytes) = args.interactive_max_bytes {
-            account.sync_policy.interactive_max_bytes = Some(bytes);
-        }
-        if let Some(days) = args.content_retention_days {
-            account.retention.content_retention_days = Some(days);
-        }
-        if args.connection_limit.is_none()
-            && args.interactive_reserve_connections.is_none()
-            && args.headers_recent_days.is_none()
-            && args.download_recent_days.is_none()
-            && args.download_on_demand.is_none()
-            && args.interactive_priority.is_none()
-            && args.interactive_max_wait_seconds.is_none()
-            && args.interactive_max_bytes.is_none()
-            && args.content_retention_days.is_none()
-        {
-            anyhow::bail!("no account policy fields were provided");
-        }
-        account.validate()?;
-        database.sync_accounts(&[account]).await?;
-        println!("policy for account {} updated", args.account);
-    }
-    database.close().await?;
-    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
-        ensure_control_ok(&response)?;
     }
     Ok(())
 }
 
 async fn policy_unset(args: &imapcacheproxy::cli::PolicyUnsetArgs) -> Result<()> {
     if !args.yes {
-        anyhow::bail!("policy unset updates the account record; pass --yes to confirm");
+        anyhow::bail!("policy unset updates policy; pass --yes to confirm");
     }
-    let config = args.config.load()?;
-    let database = open_writable_database(&config.database_path).await?;
-    let mut account = database.account_config_by_name(&args.account).await?;
-    if let Some(requested_mailbox) = args.mailbox.as_deref() {
-        let mailbox_name = normalized_mailbox_name(requested_mailbox);
-        let before = account.mailbox_policies.len();
-        account
-            .mailbox_policies
-            .retain(|mailbox| normalized_mailbox_name(&mailbox.name) != mailbox_name);
-        if account.mailbox_policies.len() == before {
-            anyhow::bail!(
-                "mailbox policy for {} in account {} was not found",
-                requested_mailbox,
-                args.account
+    let (target, option) = args.parse_target()?;
+    match target {
+        PolicyTarget::Global => {
+            let path = args.config.config_path()?;
+            unset_global_policy(&path, option)?;
+            let config = args.config.load()?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "global policy {} unset in {}",
+                option.name(),
+                path.display()
             );
         }
-        database.sync_accounts(&[account]).await?;
-        println!(
-            "policy for {} in account {} removed",
-            requested_mailbox, args.account
-        );
-    } else {
-        account.sync_policy = Default::default();
-        account.connection_limit = 1;
-        account.retention.content_retention_days = None;
-        account.validate()?;
-        database.sync_accounts(&[account]).await?;
-        println!("account policy overrides for {} removed", args.account);
+        PolicyTarget::Account { account } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            unset_from_account(&mut account_config, option)?;
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!("account policy {} unset for {}", option.name(), account);
+        }
+        PolicyTarget::Mailbox { account, mailbox } => {
+            let config = args.config.load()?;
+            let database = open_writable_database(&config.database_path).await?;
+            let mut account_config = database.account_config_by_name(&account).await?;
+            let mailbox_name = normalized_mailbox_name(&mailbox);
+            let index = account_config
+                .mailbox_policies
+                .iter()
+                .position(|policy| normalized_mailbox_name(&policy.name) == mailbox_name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "mailbox policy for {} in account {} was not found",
+                        mailbox,
+                        account
+                    )
+                })?;
+            let empty = unset_from_mailbox(&mut account_config.mailbox_policies[index], option)?;
+            if empty {
+                account_config.mailbox_policies.remove(index);
+            }
+            account_config.validate()?;
+            database.sync_accounts(&[account_config]).await?;
+            database.close().await?;
+            reload_policy_runtime(&config).await?;
+            println!(
+                "mailbox policy {} unset for {} in account {}",
+                option.name(),
+                mailbox,
+                account
+            );
+        }
     }
-    database.close().await?;
-    if let Some(response) = control_request(&config, &ControlRequest::Reload).await? {
+    Ok(())
+}
+
+async fn reload_policy_runtime(config: &Config) -> Result<()> {
+    if let Some(response) = control_request(config, &ControlRequest::Reload).await? {
         ensure_control_ok(&response)?;
     }
     Ok(())
@@ -2855,6 +2845,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                 policies: Arc::clone(&policies),
                 local_user: local_user.clone(),
                 global_retention: config.retention.content_retention,
+                reload_source: config.reload_source.clone(),
+                reload_source_is_config: config.reload_source_is_config,
                 cached_only_serving_allowed: config.cached_only_serving,
                 credentials: Arc::clone(&credentials),
                 credential_store: Arc::clone(&credential_store),

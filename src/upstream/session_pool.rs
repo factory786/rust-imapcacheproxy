@@ -419,6 +419,36 @@ impl SessionPool {
         }))
     }
 
+    /// Try to check out a connection while leaving `reserve` permits available
+    /// for interactive work. Returns `None` when only reserved capacity is free.
+    pub fn try_checkout_background(
+        &self,
+        account: AccountId,
+        limit: u16,
+        reserve: u16,
+    ) -> Result<Option<SessionLease>> {
+        let pool = self.account(account, limit)?;
+        let reserve = reserve.min(limit.saturating_sub(1));
+        if let Some(lease) = Self::take_idle(&pool) {
+            return Ok(Some(lease));
+        }
+        if pool.semaphore.available_permits() <= usize::from(reserve) {
+            return Ok(None);
+        }
+        let Ok(permit) = Arc::clone(&pool.semaphore).try_acquire_owned() else {
+            return Ok(None);
+        };
+        let receiver = pool.invalidated.subscribe();
+        let generation = *receiver.borrow();
+        Ok(Some(SessionLease {
+            pool,
+            permit: Some(permit),
+            generation,
+            invalidated: receiver,
+            session: None,
+        }))
+    }
+
     /// Reserve a connection slot for an auxiliary connection without taking an
     /// idle session. The slot stays counted until the returned guard is dropped.
     pub fn try_reserve(&self, account: AccountId, limit: u16) -> Result<Option<ConnectionSlot>> {
@@ -705,6 +735,32 @@ mod tests {
         drop(interactive);
         drop(background);
         assert!(pool.try_checkout(account, 2).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn try_background_checkout_leaves_the_reserve_free() {
+        let pool = SessionPool::new();
+        let account = AccountId::new(1);
+        let background = pool
+            .try_checkout_background(account, 2, 1)
+            .unwrap()
+            .unwrap();
+        assert!(
+            pool.try_checkout_background(account, 2, 1)
+                .unwrap()
+                .is_none(),
+            "the reserved slot must stay available for interactive work"
+        );
+        let reserved = pool.try_checkout_background(account, 2, 0).unwrap();
+        assert!(reserved.is_some());
+        drop(reserved);
+        drop(background);
+
+        let only = pool.try_checkout_background(account, 1, 1).unwrap();
+        assert!(
+            only.is_some(),
+            "a one-connection account must still run background work"
+        );
     }
 
     #[tokio::test]

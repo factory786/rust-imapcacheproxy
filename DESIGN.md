@@ -631,11 +631,13 @@ Each account has an independent synchronization lifecycle. A failure in one acco
   preemption its partial metadata is retained, it is not marked failed, and
   the pass moves to the demanded mailbox next. The demand is claimed exactly
   once, so repeated client requests coalesce and are not lost. If the parallel
-  worker claims demand but finds no free connection slot, it requeues the
-  demand and waits briefly instead of clearing it. The running pass then
+  worker claims demand but finds no unreserved connection slot, it requeues
+  the demand and waits briefly instead of clearing it. The running pass then
   observes the pending demand, preempts, and claims the mailbox when it starts
   it. This makes the no-slot fallback work with the default account connection
-  limit of one.
+  limit of one. A demanded mailbox is background work for interactive priority:
+  it uses only unreserved capacity, checks the interactive waiter signal between
+  batches, and returns a yielded demand to the queue.
 - Interactive content fetch outranks background synchronization. When a
   client FETCH needs an uncached body or header and no connection slot is free,
   the background worker is asked to yield at a safe boundary. It checks its
@@ -1115,8 +1117,10 @@ When a client requests content:
 4. If on-demand fetching is enabled and upstream is available, request a
    priority content lease.
 5. If the account has spare connection capacity, use it. If the only capacity
-   is held by background work, signal the background worker to yield at a safe
-   command or mailbox boundary and reuse its authenticated session.
+   is held by background work, including client-demanded mailbox
+   synchronization, signal the background worker to yield at a safe command or
+   mailbox boundary and reuse its authenticated session. A yielded demand is
+   requeued.
 6. Wait no longer than `interactive_max_wait_seconds`.
 7. If the content arrives, store it, update availability metadata, and return
    the requested content.
@@ -1182,19 +1186,23 @@ Fields:
 | `interactive_priority` | global, account, mailbox | true | Interactive fetch outranks background |
 | `interactive_max_wait_seconds` | global, account, mailbox | 20 | Bound on a client FETCH wait |
 | `interactive_max_bytes` | global, account, mailbox | 0 | Interactive content size limit; `0` means unlimited |
-| `interactive_reserve_connections` | account | 1 | Capacity kept for interactive work |
+| `interactive_reserve_connections` | global, account | 1 | Capacity kept for interactive work |
 | `connection_limit` | account | 1 | Total upstream connections |
+| `content_retention_days` | global, account, mailbox | disabled | Age-based content retention; `0` disables it |
+| `storage_limit_bytes` | global, mailbox | disabled | Complete-content byte limit; `0` disables it |
 
 An unspecified field inherits from the next broader scope. `None` is not the
 same as `0`: `None` inherits and `0` means all (or unlimited where documented).
 
 Policy has two storage sources. Global defaults come from the configuration
-file. Account and mailbox overrides live in the account record in the metadata
-database, next to lifecycle, local access, and non-secret authentication
-settings. The `[[accounts]]` and `[[accounts.mailboxes]]` TOML sections are an
-import/export and one-time legacy bootstrap format; they are not a second
-runtime source once the account exists. `policy set` and `policy unset` write
-the account record directly.
+file, the same file that holds `user`, `data`, `database-path`, and
+`storage-path`. Account and mailbox overrides live in the account record in the
+metadata database, next to lifecycle, local access, and non-secret
+authentication settings. The `[[accounts]]` and `[[accounts.mailboxes]]` TOML
+sections are an import/export and one-time legacy bootstrap format; they are not
+a second runtime source once the account exists. `policy set -g` and
+`policy unset -g` edit the configuration file atomically; the account and
+mailbox forms write the account record directly.
 
 `PolicyRegistry` remains the resolution owner. It stores the effective policy
 snapshot behind a read-write lock. A reload builds a complete replacement and
@@ -1278,8 +1286,14 @@ without changing the IMAP handler, the database schema, or the session pool.
 The CLI, native GUI, and web GUI use the same policy service:
 
 - `policy show` / `policy get` report effective values and inheritance.
-- `policy set`, `policy unset`, and `policy reset` validate before writing and
-  deliver the change through the control socket when the server is running.
+- `policy set -g OPTION VALUE`, `policy set ACCOUNT -a OPTION VALUE`, and
+  `policy set ACCOUNT MAILBOX OPTION VALUE` select global, account, and mailbox
+  scope. `policy unset` uses the same scope prefix without a value.
+- Global edits rewrite the configuration file atomically; account and mailbox
+  edits update the account record. `policy reset` removes all overrides for a
+  scope.
+- All mutations validate before writing and deliver the change through the
+  control socket when the server is running.
 - `policy validate` checks without writing.
 - `policy gui` opens the policy dashboard.
 - The GUI dashboard supports listing global, account, and mailbox policy,
@@ -2028,6 +2042,16 @@ connections may reuse it without unlocking Secret Service. A periodic reaper
 removes expired entries, and lookups also reject them. The TTL is fixed, not
 sliding. Zero is the default and preserves the one-use path.
 
+The sealing construction is defined in `src/auth/secret_memory.rs`. A
+256-bit key is generated from `rand::rngs::OsRng` once per process and held in
+`Zeroizing<[u8; 32]>`. Each value gets a fresh 96-bit nonce from `OsRng` and is
+encrypted with `ring::aead::LessSafeKey` using AES-256-GCM and empty additional
+authenticated data. The ciphertext and GCM tag are stored in
+`Zeroizing<Vec<u8>>`; decryption returns another zeroizing buffer. The key is
+never written to disk, never serialized, and never exposed through the public
+API. A second process cannot open a sealed value because it has a different
+random key.
+
 The random key lives in the same process memory as the ciphertext. Sealing and
 `Zeroizing` reduce exposure of the credential map and plaintext buffers, but a
 full process-memory compromise recovers the key too. This feature is not a
@@ -2071,9 +2095,12 @@ prompt if Secret Service cannot provide the password.
   QRESYNC connections all count against the account limit.
 - `src/upstream/sync.rs` runs scheduled, client-demanded, and lazy content work
   through `sync_account_with_pool`, `sync_configured_accounts_with_pool`, and
-  `sync_demanded_mailbox_with_pool`. QRESYNC auxiliary selection takes a counted
-  pool slot when one is free and falls back to complete UID reconciliation
-  otherwise. A session remains usable after its one-use password is gone.
+  `sync_demanded_mailbox_with_pool`. The demanded path uses only unreserved
+  capacity, observes the interactive waiter counter between metadata batches,
+  and returns a yielded demand to the queue. QRESYNC auxiliary selection takes a
+  counted pool slot when one is free and falls back to complete UID
+  reconciliation otherwise. A session remains usable after its one-use password
+  is gone.
 - `src/control.rs` verifies password and auto-password submissions with one
   `connect_with_credential` login, adopts the authenticated connection, and
   either removes the password or stores it with the configured TTL.
@@ -2252,17 +2279,20 @@ copy is untouched. The policy is part of the effective account policy, so
 
 Policy editing supports global, account, and mailbox scopes.
 
-- Global defaults live in the configuration file.
+- Global defaults live in the configuration file, alongside `user`, `data`,
+  `database-path`, and `storage-path`.
 - Account and mailbox overrides are stored with the account record in the
   metadata database.
 - `policy show` reports effective values and their source.
 - `policy get` reports one scope.
-- `policy set` creates or updates an account override, or a mailbox override
-  when `--mailbox` is given.
-- `policy unset` resets account overrides, or removes one mailbox override when
-  `--mailbox` is given.
+- `policy set` uses one positional grammar: `-g OPTION VALUE`,
+  `ACCOUNT -a OPTION VALUE`, or `ACCOUNT MAILBOX OPTION VALUE`.
+- `policy unset` removes one option with `-g OPTION`, `ACCOUNT -a OPTION`, or
+  `ACCOUNT MAILBOX OPTION`.
 - `policy reset` removes all overrides for a scope.
 - `policy validate` checks without writing.
+- Option names accept underscore or hyphen spelling. Global edits preserve
+  unrelated keys and comments in the configuration file.
 
 Every mutation is validated by the same policy loader used at startup before it
 is applied. Account and mailbox edits use the database transaction path. A

@@ -9,6 +9,7 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::error::{Error, Result};
 
+use super::policy_command::{PolicyOption, PolicyValue};
 use super::{load_accounts_file, load_config_file};
 
 /// Mailbox policy fields to write. `None` leaves the field unchanged.
@@ -85,6 +86,96 @@ pub fn unset_mailbox_policy(
         }
         Ok(())
     })
+}
+
+/// Set one global policy default in the configuration file.
+pub fn set_global_policy(path: &Path, option: PolicyOption, value: PolicyValue) -> Result<()> {
+    edit_file(path, true, |document| {
+        set_global_value(document, option, value)
+    })
+}
+
+/// Remove one global policy default so the built-in default applies again.
+pub fn unset_global_policy(path: &Path, option: PolicyOption) -> Result<()> {
+    edit_file(path, true, |document| unset_global_value(document, option))
+}
+
+fn set_global_value(
+    document: &mut DocumentMut,
+    option: PolicyOption,
+    value: PolicyValue,
+) -> Result<()> {
+    let (key, nested) = option.global_config_key().ok_or_else(|| {
+        Error::Config(format!(
+            "policy option {} is not valid at global scope",
+            option.name()
+        ))
+    })?;
+    let value = toml_value(value)?;
+    if !nested {
+        document[key] = Item::Value(value);
+        return Ok(());
+    }
+    match document.get_mut("sync_policy") {
+        Some(item) => {
+            if let Some(table) = item.as_table_mut() {
+                table.insert(key, Item::Value(value));
+            } else if let Some(table) = item.as_inline_table_mut() {
+                table.insert(key, value);
+            } else {
+                return Err(Error::Config(
+                    "sync_policy must be a table in the configuration file".to_string(),
+                ));
+            }
+        }
+        None => {
+            let mut table = Table::new();
+            table.insert(key, Item::Value(value));
+            document["sync_policy"] = Item::Table(table);
+        }
+    }
+    Ok(())
+}
+
+fn unset_global_value(document: &mut DocumentMut, option: PolicyOption) -> Result<()> {
+    let (key, nested) = option.global_config_key().ok_or_else(|| {
+        Error::Config(format!(
+            "policy option {} is not valid at global scope",
+            option.name()
+        ))
+    })?;
+    if !nested {
+        document.remove(key);
+        return Ok(());
+    }
+    let Some(item) = document.get_mut("sync_policy") else {
+        return Ok(());
+    };
+    let empty = if let Some(table) = item.as_table_mut() {
+        table.remove(key);
+        table.is_empty()
+    } else if let Some(table) = item.as_inline_table_mut() {
+        table.remove(key);
+        table.is_empty()
+    } else {
+        return Err(Error::Config(
+            "sync_policy must be a table in the configuration file".to_string(),
+        ));
+    };
+    if empty {
+        document.remove("sync_policy");
+    }
+    Ok(())
+}
+
+fn toml_value(value: PolicyValue) -> Result<Value> {
+    match value {
+        PolicyValue::U16(value) => Ok(Value::from(i64::from(value))),
+        PolicyValue::U64(value) => i64::try_from(value)
+            .map(Value::from)
+            .map_err(|_| Error::Config("policy value is too large for TOML".to_string())),
+        PolicyValue::Bool(value) => Ok(Value::from(value)),
+    }
 }
 
 /// Validate a configuration or accounts file without writing.
@@ -349,6 +440,93 @@ auth_reference = "work-credentials"
         )
         .unwrap_err();
         assert!(error.to_string().contains("not configured"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        fs::remove_file(path).unwrap();
+    }
+
+    const CONFIG: &str = r#"
+user = "alice"
+data = "/tmp/imapcacheproxy-data"
+database-path = "/tmp/imapcacheproxy-data/imapcacheproxy.db"
+storage-path = "/tmp/imapcacheproxy-data/messages"
+
+[sync_policy]
+headers_recent_days = 30
+"#;
+
+    #[test]
+    fn sets_and_unsets_global_policy_in_the_same_config_file() {
+        let path = temp_file(CONFIG);
+        set_global_policy(&path, PolicyOption::HeadersRecentDays, PolicyValue::U64(90)).unwrap();
+        set_global_policy(
+            &path,
+            PolicyOption::DownloadOnDemand,
+            PolicyValue::Bool(false),
+        )
+        .unwrap();
+        set_global_policy(
+            &path,
+            PolicyOption::ContentRetentionDays,
+            PolicyValue::U64(30),
+        )
+        .unwrap();
+
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("user = \"alice\""), "{contents}");
+        assert!(contents.contains("database-path ="), "{contents}");
+        assert!(contents.contains("storage-path ="), "{contents}");
+        assert!(contents.contains("headers_recent_days = 90"), "{contents}");
+        assert!(
+            contents.contains("download_on_demand = false"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains("content_retention_days = 30"),
+            "{contents}"
+        );
+
+        let config = load_config_file(&path).unwrap();
+        assert_eq!(config.sync_policy.headers_recent_days, Some(90));
+        assert!(!config.sync_policy.download_on_demand);
+        assert_eq!(
+            config.retention.content_retention,
+            Some(Duration::from_secs(30 * 86_400))
+        );
+
+        unset_global_policy(&path, PolicyOption::HeadersRecentDays).unwrap();
+        unset_global_policy(&path, PolicyOption::DownloadOnDemand).unwrap();
+        unset_global_policy(&path, PolicyOption::ContentRetentionDays).unwrap();
+        let config = load_config_file(&path).unwrap();
+        assert_eq!(config.sync_policy.headers_recent_days, None);
+        assert!(config.sync_policy.download_on_demand);
+        assert_eq!(config.retention.content_retention, None);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn creates_a_sync_policy_table_when_the_config_file_has_none() {
+        let path = temp_file(
+            "user = \"alice\"\ndatabase-path = \"/tmp/imapcacheproxy-data/metadata.db\"\n\
+             storage-path = \"/tmp/imapcacheproxy-data/messages\"\n",
+        );
+        set_global_policy(
+            &path,
+            PolicyOption::InteractiveReserveConnections,
+            PolicyValue::U16(2),
+        )
+        .unwrap();
+        let config = load_config_file(&path).unwrap();
+        assert_eq!(config.sync_policy.interactive_reserve_connections, 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_an_account_only_option_at_global_scope() {
+        let path = temp_file(CONFIG);
+        let before = fs::read_to_string(&path).unwrap();
+        let error = set_global_policy(&path, PolicyOption::ConnectionLimit, PolicyValue::U16(2))
+            .unwrap_err();
+        assert!(error.to_string().contains("not valid at global scope"));
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_file(path).unwrap();
     }

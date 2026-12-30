@@ -284,11 +284,9 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     let policy = run(&[
         "policy",
         "set",
-        "--account",
         "work",
-        "--mailbox",
         "INBOX",
-        "--download-recent-days",
+        "download_recent_days",
         "7",
         "--yes",
         "--database-path",
@@ -298,26 +296,27 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
     ]);
     assert!(policy.status.success(), "{policy:?}");
 
-    let account_policy = run(&[
-        "policy",
-        "set",
-        "--account",
-        "work",
-        "--connection-limit",
-        "3",
-        "--interactive-reserve-connections",
-        "1",
-        "--download-on-demand",
-        "false",
-        "--interactive-max-wait-seconds",
-        "15",
-        "--yes",
-        "--database-path",
-        &database_arg,
-        "--control-socket",
-        &socket_arg,
-    ]);
-    assert!(account_policy.status.success(), "{account_policy:?}");
+    for (option, value) in [
+        ("connection_limit", "3"),
+        ("interactive_reserve_connections", "1"),
+        ("download_on_demand", "false"),
+        ("interactive_max_wait_seconds", "15"),
+    ] {
+        let account_policy = run(&[
+            "policy",
+            "set",
+            "work",
+            "-a",
+            option,
+            value,
+            "--yes",
+            "--database-path",
+            &database_arg,
+            "--control-socket",
+            &socket_arg,
+        ]);
+        assert!(account_policy.status.success(), "{account_policy:?}");
+    }
 
     let export = dir.0.join("accounts.toml");
     let export_arg = export.to_string_lossy().to_string();
@@ -489,6 +488,76 @@ fn server_starts_with_zero_accounts_and_accepts_runtime_changes() {
 
     child.kill().unwrap();
     let _ = child.wait();
+}
+
+#[test]
+fn policy_set_global_edits_the_shared_config_file() {
+    let dir = TestDir::new("global-policy");
+    let config = dir.0.join("config.toml");
+    std::fs::write(
+        &config,
+        "database-path = 'metadata.db'\nstorage-path = 'messages'\nuser = 'alice'\n\
+         [sync_policy]\nheaders_recent_days = 30\n",
+    )
+    .unwrap();
+    let config_arg = config.to_string_lossy().to_string();
+
+    let set = run(&[
+        "policy",
+        "set",
+        "-g",
+        "headers_recent_days",
+        "45",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(set.status.success(), "{set:?}");
+    let set = run(&[
+        "policy",
+        "set",
+        "-g",
+        "content_retention_days",
+        "30",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(set.status.success(), "{set:?}");
+
+    let contents = std::fs::read_to_string(&config).unwrap();
+    assert!(contents.contains("user = 'alice'"), "{contents}");
+    assert!(
+        contents.contains("database-path = 'metadata.db'"),
+        "{contents}"
+    );
+    assert!(contents.contains("storage-path = 'messages'"), "{contents}");
+    assert!(contents.contains("headers_recent_days = 45"), "{contents}");
+    assert!(
+        contents.contains("content_retention_days = 30"),
+        "{contents}"
+    );
+
+    let shown = run(&["config", "show", "--config-file", &config_arg]);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["retention"]["content_retention_days"], 30);
+
+    let unset = run(&[
+        "policy",
+        "unset",
+        "-g",
+        "headers_recent_days",
+        "--yes",
+        "--config-file",
+        &config_arg,
+    ]);
+    assert!(unset.status.success(), "{unset:?}");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    assert!(!contents.contains("headers_recent_days"), "{contents}");
+    assert!(
+        contents.contains("content_retention_days = 30"),
+        "{contents}"
+    );
 }
 
 #[test]

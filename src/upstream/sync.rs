@@ -623,7 +623,17 @@ pub async fn sync_demanded_mailbox_with_pool(
 ) -> Result<bool> {
     let endpoint = AccountEndpointConfig::for_account(account);
     pool.ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
-    let Some(mut lease) = pool.try_checkout(account.id, account.connection_limit)? else {
+    let policy = service.account_policy(account.id);
+    let reserve = if policy.interactive_priority {
+        policy.interactive_reserve_connections
+    } else {
+        0
+    };
+    let interactive_waiters =
+        pool.interactive_waiter_counter(account.id, account.connection_limit)?;
+    let Some(mut lease) =
+        pool.try_checkout_background(account.id, account.connection_limit, reserve)?
+    else {
         return Ok(false);
     };
     let cancellation = lease.cancellation();
@@ -637,7 +647,8 @@ pub async fn sync_demanded_mailbox_with_pool(
             }
             let context = AccountSyncContext::new(service)
                 .with_mailbox_timeout(Some(DEMAND_MAILBOX_TIMEOUT))
-                .with_newest_first(true);
+                .with_newest_first(true)
+                .with_interactive_waiters(std::sync::Arc::clone(&interactive_waiters));
             let access = QresyncAccess {
                 config: &config,
                 username: &account.username,
@@ -668,7 +679,14 @@ pub async fn sync_demanded_mailbox_with_pool(
                     service.mark_mailbox_sync_failed(mailbox.id, &error.to_string()).await?;
                     Err(error)
                 }
-                MailboxBounded::Preempted | MailboxBounded::Yielded => Ok(true),
+                MailboxBounded::Preempted | MailboxBounded::Yielded => {
+                    log::debug!(
+                        "demanded mailbox {} for account {} yielded to an interactive fetch or a newer demand",
+                        mailbox.remote_name,
+                        account.id.get()
+                    );
+                    Ok(false)
+                }
             }
         } => result,
     };
@@ -2373,6 +2391,56 @@ mod tests {
         let _first = pool.checkout(account.id, 2).await.unwrap();
         let _second = pool.checkout(account.id, 2).await.unwrap();
         assert!(!sync_demanded_mailbox_with_pool(
+            &service,
+            &credentials,
+            &tls,
+            &pool,
+            &account,
+            mailbox.id,
+        )
+        .await
+        .unwrap());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn demanded_sync_yields_to_an_interactive_fetch_and_is_requeued() {
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database = database(&dir).await;
+        let service = make_service(&database, &dir);
+        let (mut account, _) = accounts(&database, server.addr.port(), 993).await;
+        account.connection_limit = 1;
+        let credentials = StaticCredentialProvider::new("secret");
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let pool = SessionPool::new();
+        sync_account_with_pool(&pool, &service, &credentials, &tls, &account, None)
+            .await
+            .unwrap();
+        let mailbox = database
+            .list_mailboxes(account.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|mailbox| mailbox.remote_name == "INBOX")
+            .unwrap();
+        let waiters = pool
+            .interactive_waiter_counter(account.id, account.connection_limit)
+            .unwrap();
+        waiters.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(!sync_demanded_mailbox_with_pool(
+            &service,
+            &credentials,
+            &tls,
+            &pool,
+            &account,
+            mailbox.id,
+        )
+        .await
+        .unwrap());
+        waiters.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(sync_demanded_mailbox_with_pool(
             &service,
             &credentials,
             &tls,

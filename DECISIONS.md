@@ -244,8 +244,10 @@ in locked mode and does not start upstream synchronization.
 | D094 | The client controls which FETCH items it requests; the proxy does not hide or rewrite requested metadata. The proxy controls background pre-fetch, whether a cache miss is fetched on demand, the priority and wait bound, and the response when content is unavailable. Uncached body content is not returned as `NIL` while on-demand is enabled and upstream is reachable. | IMAP clients request whatever items they need, so the proxy cannot dictate the client's item list. It can only decide what to pre-cache and how to satisfy a miss. Returning `NIL` for an existing message while retrieval is possible caused misleading client errors and violates the existing “do not report an uncached message as nonexistent” rule. | **Decided**; G147, G148, G151, milestone 40; `REQUIREMENTS.md` §3.3, §3.4.1; `DESIGN.md` §3.5 |
 | D095 | Background header and body decisions go through a `SyncPlanner` boundary. The initial implementation is `PolicySyncPlanner` (date windows). Future `RuleBasedPlanner` implementations may use sender domain, `List-Id`, `List-Unsubscribe`, `Precedence`, `Auto-Submitted`, subject, size, and attachments. Content rules are deferred; the planner is the extension point. | The operator wants content-based syncing later without intermixing it with protocol or storage code. A small trait isolates decisions, avoids speculative rules now, and keeps the fallback deterministic. | **Decided**; G146, G147, milestone 40; `REQUIREMENTS.md` §4.1.3; `DESIGN.md` §3.8 |
 | D096 | The CLI and both operator GUIs use the same policy service and validation. The CLI exposes `policy show/get/set/unset/reset/validate/gui`; the native and web dashboards list scopes, show inheritance, edit fields, reset overrides, and report validation errors. No UI writes the database or TOML directly. | The operator asked for CLI and GUI policy configuration. A single service prevents divergent policy semantics and preserves the control-socket, atomic-write, and validation rules. | **Decided**; G149, G150, milestone 40; `REQUIREMENTS.md` §4.1.2, §4.6, §11.1; `DESIGN.md` §3.9, §11.1.4, §11.1.6 |
-| D097 | Global policy defaults stay in the configuration file. Account and mailbox overrides are stored in the account record in the metadata database, not in a separate policy file or cache directory. The `[[accounts]]` TOML format remains an import/export and legacy bootstrap format; once an account exists, its account and mailbox policy is read from and written to the account record. `policy set` and `policy unset` update that record directly, and the running server reloads the validated snapshot. | The operator asked for account policy to live where the account lives. Account records already own lifecycle, local access, and non-secret settings, so keeping policy there avoids a second source of truth. Global defaults remain declarative because they apply before any account exists. | **Decided**; G149, milestone 40; `REQUIREMENTS.md` §4.1.1, §4.1.2; `DESIGN.md` §3.6, §11.1.4 |
+| D097 | Global policy defaults stay in the configuration file. Account and mailbox overrides are stored in the account record in the metadata database, not in a separate policy file or cache directory. The `[[accounts]]` TOML format remains an import/export and legacy bootstrap format; once an account exists, its account and mailbox policy is read from and written to the account record. The account and mailbox forms of `policy set` and `policy unset` update that record directly, and the running server reloads the validated snapshot. | The operator asked for account policy to live where the account lives. Account records already own lifecycle, local access, and non-secret settings, so keeping policy there avoids a second source of truth. Global defaults remain declarative because they apply before any account exists. | **Decided**; G149, milestone 40; `REQUIREMENTS.md` §4.1.1, §4.1.2; `DESIGN.md` §3.6, §11.1.4 |
 | D098 | Submitted password and auto-password secrets may be retained in process memory for a configured fixed lifetime. `secret_memory_ttl_seconds = 0` is the default and keeps the D089 one-use behavior. A positive value seals the password in the credential map with AES-256-GCM under a random process-local key, reuses it for new connections until the submission time plus the TTL, and removes it through access checks plus a periodic reaper. The key and plaintext buffers are zeroized. Non-password credentials keep their existing runtime storage. | The operator reported frequent Secret Service unlock prompts and asked for an optional memory window while preserving a strict no-retention choice. Encryption limits incidental exposure of the credential map, but a full process-memory compromise also exposes the process key, so this is not a boundary against that attacker. | **Decided**; G152, milestone 41; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2; D089 |
+| D099 | The `policy` CLI uses one positional scope grammar. `-g OPTION VALUE` edits global defaults in the configuration file that also holds `user`, `data`, `database-path`, and `storage-path`; `ACCOUNT -a OPTION VALUE` edits the account scope; `ACCOUNT MAILBOX OPTION VALUE` edits one mailbox override. `policy unset` uses the same scope prefix without a value and removes one option. Global edits preserve unrelated keys and comments, validate with the startup loader, and replace the file atomically. Control-plane and file-watcher reloads read global defaults from the configuration source. | The operator asked to abandon the old `--account/--mailbox/--option` form for a compact positional grammar and to keep global policy in the same configuration file as the other global settings. One grammar avoids ambiguous scope flags, makes `-g` and `-a` explicit, and keeps global edits declarative. Re-reading the configuration source on reload fixes the previous behavior where a running server kept the startup global policy. | **Decided**; G153, milestone 42; `REQUIREMENTS.md` §4.1.2; `DESIGN.md` §3.9, §11.1.4, §11.1.5; `README.md` policy overrides; D096, D097 |
+| D100 | Client-demanded mailbox synchronization is background work for interactive priority. It uses `try_checkout_background` with the policy reserve, passes the account's interactive waiter counter into its `AccountSyncContext`, yields between metadata batches when a client is waiting for content, checks its authenticated session back into the pool, and requeues a `Yielded` or `Preempted` demand instead of clearing it. | The operator reported that clicking an uncached message produced a Claws Mail network failure. The demand worker could hold the account's only connection while the interactive `FETCH BODY[]` waited; the fetch then returned `NO [UNAVAILABLE]` after `interactive_max_wait_seconds`. G148 covered the scheduled pass but not the demand worker. Requeueing preserves the demand after the interactive fetch finishes. | **Decided**; G154, milestone 43; `REQUIREMENTS.md` §3.4.1; `DESIGN.md` §3.5, §3.7; D093, D094 |
 
 ## 10. Open questions for the operator
 
@@ -278,6 +280,8 @@ plan, and process documents.
 | §2.4 synchronization engine | D006, D013, D014, D015 |
 | §2.5 search and indexing | D016 |
 | §3 caching strategy; §3.5 cache miss; §3.6 retention | D028, D038, D043, D060, D064 |
+| §3.4.1 interactive content fetching | D093, D094, D100 |
+| §4.1.1–§4.1.2 policy scope and control surfaces | D091, D096, D097, D099 |
 | §4.2 storage limits | D064 |
 | §4 configuration; §4.3 multiple accounts | D007, D009, D010, D019, D024, D025 |
 | §4.4 account lifecycle | D007, D008, D009, D010, D021, D022, D025 |
@@ -307,8 +311,10 @@ plan, and process documents.
 | §2.5 synchronization engine | D006, D015, D072 |
 | §2.7 search and indexing | D016 |
 | §2.9 account lifecycle and control plane | D007, D008, D009, D010, D021, D022, D025 |
-| §3.5 cache miss behaviour | D028, D038, D060 |
-| §3.6 policy model and storage | D091, D097 |
+| §3.5 cache miss behaviour | D028, D038, D060, D100 |
+| §3.7 background and interactive lanes | D093, D100 |
+| §3.6 policy model and storage | D091, D097, D099 |
+| §3.9 policy control surfaces | D096, D099 |
 | §5.1 UID and sequence numbers | D059, D071 |
 | §5.4 capabilities | D039, D040, D054 |
 | §7 process architecture | D013, D014 |
@@ -321,9 +327,9 @@ plan, and process documents.
 | §11.1.1 policy hot reload | D017 |
 | §11.1.2 per-mailbox storage limits | D064 |
 | §11.1.3 local-destination move policy | D018 |
-| §11.1.4 policy editing | D017, D019, D097 |
-| §11.1.5 CLI architecture | D019, D055, D084 |
-| §12 architectural decisions | D001–D098 |
+| §11.1.4 policy editing | D017, D019, D097, D099 |
+| §11.1.5 CLI architecture | D019, D055, D084, D099 |
+| §12 architectural decisions | D001–D100 |
 
 | D073 | Synchronization state is observable and manually triggerable. `server status` reports scheduler liveness and job counts; `sync status` adds per-account credential and scheduler state; `sync run` queues a manual job and reports queued versus already-running. | After a restart the account had a credential but no synchronization occurred and the operator could not tell whether the scheduler was running, idle, or blocked. Credentials and the scheduler are runtime state, so status must expose them directly and a manual command must give the operator a recovery path without a restart. | G132; `REQUIREMENTS.md` §7.5; `DESIGN.md` §2.9 |
 | D074 | Synchronization jobs have a bounded execution time. The scheduler abandons a job after ten minutes, records a failure, clears the active slot, notifies the operator, and continues with queued work. | A single blocked upstream read or body download left `active_jobs` permanently set and prevented every later mailbox from synchronizing, including Sent Items. A per-mailbox retry cannot help when the operation never returns. | G133; `REQUIREMENTS.md` §7.5; `DESIGN.md` §7 |
@@ -389,6 +395,8 @@ plan, and process documents.
 | G144 Guix native GUI library discovery | D065, D087, D088 |
 | G145–G151 tiered policy and control surfaces | D091, D092, D093, D094, D095, D096, D097 |
 | G152 optional encrypted password retention | D098 |
+| G153 positional policy CLI and global configuration editing | D099 |
+| G154 demand-driven sync yields to interactive content fetch | D100 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
 
