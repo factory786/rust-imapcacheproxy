@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use eframe::egui::{self, ComboBox, Grid, RichText, ScrollArea, TextEdit, Ui};
+use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroize;
 
 use crate::cli::{ConfigArgs, GuiArgs};
 
-use super::operator::{AddAccountRequest, Operator, RevokeRequest, Snapshot, StartAuthRequest};
+use super::operator::{
+    AddAccountRequest, Operator, RevokeRequest, SavePasswordRequest, Snapshot, StartAuthRequest,
+};
 use super::GuiPage;
 
 /// Start a one-shot native authentication prompt for one account.
@@ -81,6 +84,17 @@ enum WorkerMessage {
         message: String,
     },
     Detail(std::result::Result<String, String>),
+    AuthVerified {
+        result: std::result::Result<String, String>,
+        account: String,
+        save: Option<SecretString>,
+    },
+}
+
+/// A verified password waiting for the operator's save decision.
+struct PendingSave {
+    account: String,
+    secret: SecretString,
 }
 
 struct AccountForm {
@@ -162,6 +176,7 @@ struct NativeApp {
     focus_password: bool,
     focus_attempts_remaining: u8,
     close_prompt: bool,
+    pending_save: Option<PendingSave>,
 }
 
 impl NativeApp {
@@ -184,6 +199,7 @@ impl NativeApp {
             focus_password: false,
             focus_attempts_remaining: 0,
             close_prompt: false,
+            pending_save: None,
         };
         app.refresh();
         app
@@ -271,6 +287,32 @@ impl NativeApp {
                     self.busy = false;
                     match result {
                         Ok(detail) => self.detail = Some(detail),
+                        Err(error) => self.set_error(error),
+                    }
+                }
+                WorkerMessage::AuthVerified {
+                    result,
+                    account,
+                    save,
+                } => {
+                    self.busy = false;
+                    match result {
+                        Ok(message) => {
+                            self.auth_form.clear_secrets();
+                            self.notice = Some((message, false));
+                            match save {
+                                Some(secret) => {
+                                    self.pending_save = Some(PendingSave { account, secret })
+                                }
+                                None => {
+                                    if self.prompt_mode {
+                                        self.close_prompt = true;
+                                        break;
+                                    }
+                                    self.refresh();
+                                }
+                            }
+                        }
                         Err(error) => self.set_error(error),
                     }
                 }
@@ -371,10 +413,71 @@ impl NativeApp {
             oauth_client_id: optional(&self.auth_form.oauth_client_id),
             oauth_scope: optional(&self.auth_form.oauth_scope),
         };
-        self.action(
-            "Authentication supplied for this server run.",
-            move |operator| operator.start_auth(request).map(|_| String::new()),
-        );
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let operator = self.operator.clone();
+        let sender = self.sender.clone();
+        let account = request.account.clone();
+        let secret = request.secret.as_deref().map(SecretString::from);
+        thread::spawn(move || {
+            let result = operator.start_auth(request);
+            let message = match &result {
+                Ok(value) => Ok(auth_result_message(value)),
+                Err(error) => Err(error.to_string()),
+            };
+            let offer = result
+                .ok()
+                .and_then(|value| value.get("save_password_offer")?.as_bool())
+                .unwrap_or(false);
+            let _ = sender.send(WorkerMessage::AuthVerified {
+                result: message,
+                account,
+                save: if offer { secret } else { None },
+            });
+        });
+    }
+
+    fn save_password(&mut self, pending: PendingSave) {
+        let request = SavePasswordRequest {
+            account: pending.account,
+            secret: pending.secret.expose_secret().to_string(),
+        };
+        self.action("Keyring result.", move |operator| {
+            operator
+                .save_password(request)
+                .map(|value| save_result_message(&value))
+        });
+    }
+
+    fn render_pending_save(&mut self, ui: &mut Ui) {
+        let Some(pending) = self.pending_save.take() else {
+            return;
+        };
+        ui.separator();
+        ui.label(format!(
+            "Save the verified password for {} in the system keyring?",
+            pending.account
+        ));
+        let mut decision = None;
+        ui.horizontal(|ui| {
+            if ui.button("Save password").clicked() {
+                decision = Some(true);
+            }
+            if ui.button("Not now").clicked() {
+                decision = Some(false);
+            }
+        });
+        match decision {
+            Some(true) => self.save_password(pending),
+            Some(false) => {
+                if self.prompt_mode {
+                    self.close_prompt = true;
+                }
+            }
+            None => self.pending_save = Some(pending),
+        }
     }
 
     fn revoke_auth(&mut self, account: String) {
@@ -591,7 +694,9 @@ impl NativeApp {
                 }
             }
         }
-        ui.label("Secrets are held in server memory and are not written to disk.");
+        ui.label(
+            "The password is used once to verify this login and is not kept for later connections. After a successful login you can choose to save it in the system keyring.",
+        );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Sign in").clicked() {
@@ -609,6 +714,7 @@ impl NativeApp {
                 self.focus_attempts_remaining = self.focus_attempts_remaining.saturating_sub(1);
             }
         }
+        self.render_pending_save(ui);
         if submit {
             self.submit_auth();
         }
@@ -676,8 +782,13 @@ impl NativeApp {
                     text_field(ui, "OAuth client ID", &mut self.auth_form.oauth_client_id);
                     text_field(ui, "OAuth scope", &mut self.auth_form.oauth_scope);
                 });
-            ui.label("Passwords are used only to verify and adopt the authenticated session; the in-memory credential store is not populated.");
-            ui.checkbox(&mut self.auth_form.save_password, "Save password in system keyring after verification");
+            ui.label(
+                "Passwords are used once to verify this login and adopt the session; they are not kept in server memory or the runtime credential store. After a successful login you are asked whether to save the password in the system keyring.",
+            );
+            ui.checkbox(
+                &mut self.auth_form.save_password,
+                "Save the password without asking after verification",
+            );
             if ui.button("Authenticate for this server run").clicked() {
                 submit = true;
             }
@@ -689,6 +800,7 @@ impl NativeApp {
                 self.focus_attempts_remaining = self.focus_attempts_remaining.saturating_sub(1);
             }
         }
+        self.render_pending_save(ui);
         if submit {
             self.submit_auth();
         }
@@ -821,6 +933,49 @@ impl eframe::App for NativeApp {
     }
 }
 
+fn auth_result_message(value: &serde_json::Value) -> String {
+    let mut message = match value
+        .get("password_saved")
+        .and_then(|saved| saved.as_bool())
+    {
+        Some(true) => "Authentication verified; password saved in the system keyring.".to_string(),
+        Some(false) => "Authentication verified, but the password was not saved.".to_string(),
+        None => "Authentication verified for this server run.".to_string(),
+    };
+    append_warnings(&mut message, value);
+    message
+}
+
+fn save_result_message(value: &serde_json::Value) -> String {
+    let mut message = match value
+        .get("password_saved")
+        .and_then(|saved| saved.as_bool())
+    {
+        Some(true) => "Password saved in the system keyring.".to_string(),
+        _ => "The password was not saved in the system keyring.".to_string(),
+    };
+    append_warnings(&mut message, value);
+    message
+}
+
+fn append_warnings(message: &mut String, value: &serde_json::Value) {
+    let warnings = value
+        .get("warnings")
+        .and_then(|warnings| warnings.as_array())
+        .map(|warnings| {
+            warnings
+                .iter()
+                .filter_map(|warning| warning.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    if !warnings.is_empty() {
+        message.push(' ');
+        message.push_str(&warnings);
+    }
+}
+
 fn optional(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -877,4 +1032,49 @@ fn combo_owned(
             }
         });
     ui.end_row();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auth_result_message;
+
+    #[test]
+    fn auth_result_reports_saved_password_state() {
+        let saved = serde_json::json!({ "password_saved": true });
+        assert_eq!(
+            auth_result_message(&saved),
+            "Authentication verified; password saved in the system keyring."
+        );
+
+        let unsaved =
+            serde_json::json!({ "password_saved": false, "warnings": ["keyring locked"] });
+        assert_eq!(
+            auth_result_message(&unsaved),
+            "Authentication verified, but the password was not saved. keyring locked"
+        );
+
+        let no_consent = serde_json::json!({ "password_saved": null });
+        assert_eq!(
+            auth_result_message(&no_consent),
+            "Authentication verified for this server run."
+        );
+    }
+
+    #[test]
+    fn save_result_reports_keyring_outcome() {
+        let saved = serde_json::json!({ "password_saved": true, "warnings": [] });
+        assert_eq!(
+            super::save_result_message(&saved),
+            "Password saved in the system keyring."
+        );
+
+        let failed = serde_json::json!({
+            "password_saved": false,
+            "warnings": ["the password could not be saved in the system keyring: locked"]
+        });
+        assert_eq!(
+            super::save_result_message(&failed),
+            "The password was not saved in the system keyring. the password could not be saved in the system keyring: locked"
+        );
+    }
 }

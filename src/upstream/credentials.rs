@@ -3,8 +3,8 @@
 //! Account records contain only an opaque reference. The secret is supplied at
 //! runtime and is never persisted by this crate.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use secrecy::SecretString;
@@ -104,6 +104,16 @@ pub trait CredentialProvider: Send + Sync {
         self.credential(reference).await.is_ok()
     }
 
+    /// Whether the account can authenticate right now, including a live
+    /// authenticated session that does not require the password again.
+    async fn is_authenticated(&self, reference: &AuthReference) -> bool {
+        self.is_available(reference).await
+    }
+
+    /// Remember that upstream rejected the credential so a saved password is
+    /// not offered again until the operator supplies a new one.
+    async fn note_authentication_failure(&self, _reference: &AuthReference) {}
+
     /// Drop cached tokens after credentials change.
     async fn invalidate(&self) {}
 }
@@ -128,7 +138,9 @@ pub struct PromptCredentialProvider {
     store: Arc<CredentialStore>,
     fallback: EnvironmentCredentialProvider,
     vault: Arc<dyn PasswordVault>,
+    sessions: Option<Arc<crate::upstream::session_pool::SessionPool>>,
     tokens: Arc<Mutex<HashMap<String, CachedAccessToken>>>,
+    rejected: Arc<StdMutex<HashSet<String>>>,
 }
 
 struct CachedAccessToken {
@@ -146,8 +158,28 @@ impl PromptCredentialProvider {
             store,
             fallback: EnvironmentCredentialProvider,
             vault,
+            sessions: None,
             tokens: Arc::new(Mutex::new(HashMap::new())),
+            rejected: Arc::new(StdMutex::new(HashSet::new())),
         }
+    }
+
+    pub fn with_vault_and_pool(
+        store: Arc<CredentialStore>,
+        vault: Arc<dyn PasswordVault>,
+        sessions: Arc<crate::upstream::session_pool::SessionPool>,
+    ) -> Self {
+        Self {
+            sessions: Some(sessions),
+            ..Self::with_vault(store, vault)
+        }
+    }
+
+    fn is_rejected(&self, reference: &AuthReference) -> bool {
+        self.rejected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(reference.as_str())
     }
 
     async fn access_token(
@@ -269,6 +301,14 @@ impl CredentialProvider for PromptCredentialProvider {
     }
 
     async fn credential(&self, reference: &AuthReference) -> Result<UpstreamCredential> {
+        if self.is_rejected(reference) {
+            return Err(Error::Authentication(
+                "upstream rejected the previous credential; supply a new one".to_string(),
+            ));
+        }
+        if let Some(credential) = self.store.take_one_use_password(reference.as_str()) {
+            return self.resolve_stored(reference, credential).await;
+        }
         if let Some(credential) = self.store.get(reference.as_str()) {
             return self.resolve_stored(reference, credential).await;
         }
@@ -286,13 +326,40 @@ impl CredentialProvider for PromptCredentialProvider {
     }
 
     async fn is_available(&self, reference: &AuthReference) -> bool {
+        if self.is_rejected(reference) {
+            return false;
+        }
         self.store.get(reference.as_str()).is_some()
             || self.vault.contains(reference.as_str()).await
             || std::env::var_os(environment_key(reference.as_str())).is_some()
     }
 
+    async fn is_authenticated(&self, reference: &AuthReference) -> bool {
+        if self.is_rejected(reference) {
+            return false;
+        }
+        if self.is_available(reference).await {
+            return true;
+        }
+        self.sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.has_authenticated_session(reference.as_str()))
+    }
+
+    async fn note_authentication_failure(&self, reference: &AuthReference) {
+        self.rejected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(reference.as_str().to_string());
+        self.tokens.lock().await.clear();
+    }
+
     async fn invalidate(&self) {
         self.tokens.lock().await.clear();
+        self.rejected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
     }
 }
 
@@ -454,6 +521,47 @@ mod tests {
             panic!("expected a password");
         };
         assert_eq!(password.expose_secret(), "from-environment");
+    }
+
+    #[tokio::test]
+    async fn one_use_password_is_consumed_by_the_first_lookup() {
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            "one-use-test",
+            StoredCredential::password(AuthMethod::Password, SecretString::from("one-use")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let reference = AuthReference::new("one-use-test").unwrap();
+        assert!(provider.is_available(&reference).await);
+        assert!(provider.is_authenticated(&reference).await);
+        let credential = provider.credential(&reference).await.unwrap();
+        let UpstreamCredential::Password(password) = credential else {
+            panic!("expected a password");
+        };
+        assert_eq!(password.expose_secret(), "one-use");
+        assert!(store.get("one-use-test").is_none());
+        assert!(!provider.is_available(&reference).await);
+        assert!(provider.credential(&reference).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejected_credential_is_not_offered_again_until_invalidated() {
+        let store = Arc::new(CredentialStore::new());
+        store.set(
+            "rejected-test",
+            StoredCredential::password(AuthMethod::Password, SecretString::from("stale")),
+        );
+        let provider = PromptCredentialProvider::new(Arc::clone(&store));
+        let reference = AuthReference::new("rejected-test").unwrap();
+        provider.note_authentication_failure(&reference).await;
+        assert!(!provider.is_authenticated(&reference).await);
+        let error = provider.credential(&reference).await.unwrap_err();
+        assert!(error.to_string().contains("rejected"));
+        assert!(store.get("rejected-test").is_some());
+
+        provider.invalidate().await;
+        assert!(provider.is_authenticated(&reference).await);
+        assert!(provider.credential(&reference).await.is_ok());
     }
 
     #[tokio::test]

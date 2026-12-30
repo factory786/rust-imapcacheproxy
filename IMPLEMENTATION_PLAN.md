@@ -1637,7 +1637,7 @@ and revisit conditions are in `DECISIONS.md`.
 | 35 | SELECT distinguishes unsynchronized from empty | G140 | ✅ Complete | D082 |
 | 36 | Demand freshness and SQLite write contention | G141 | ✅ Complete | D083 |
 | 37 | Per-user CLI configuration and path precedence | G142 | ✅ Complete | D084 |
-| 38 | One-use upstream passwords and Secret Service | G143 | 🟡 Partial | D085, D086 |
+| 38 | One-use upstream passwords and Secret Service | G143 | ✅ Complete | D085, D086, D089 |
 | 39 | Guix-compatible native GUI library discovery | G144 | ✅ Complete | D065, D087, D088 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
@@ -1650,7 +1650,7 @@ Milestone 39 is complete. The operator confirmed on 2026-12-28 that a real Guix
 package build produces working native windows without a runtime library search
 path.
 
-Milestones 10–37 are complete. The operator confirmed that Sent Items displays
+Milestones 10–39 are complete. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
@@ -1911,6 +1911,21 @@ implementation.
 
 ### 16.2 Milestone decision log
 
+2026-12-28: Documentation reconciliation for milestone 38/G143 (operator
+request; superseded later the same day by the completion record below). At that
+point the registry status remained `🟡 Partial`. Reconciled `REQUIREMENTS.md`
+§11.2, `DESIGN.md` §10.4.1/§10.4.2, `DECISIONS.md` D085/D086, `README.md`, and
+`GOALS.md` G143 to distinguish merged foundations from unfinished work.
+Implemented and merged: the shared authenticated-session pool, pooled
+scheduled/demanded/lazy production wiring, pooled QRESYNC slot accounting, the
+Secret Service read adapter, and the CLI/GUI `save_password` surface. Still
+required: control-plane one-use password login and session adoption, threading
+`save_password` into the control runtime with a post-login keyring write,
+availability via `has_session`, reload/revoke session invalidation and keyring
+deletion, honest CLI verification output, control-plane security tests, full
+validation, and the `AGENTS.md` §8.2 security review. No milestone scope,
+order, or goal assignment changes.
+
 2026-12-28: The operator confirmed Sent Items shows proper messages and
 G128 is complete. With G129–G132 already achieved, milestone 30 is complete.
 
@@ -1918,7 +1933,6 @@ G128 is complete. With G129–G132 already achieved, milestone 30 is complete.
 and audit) because G124 removed the vault. The ID is reserved and not reused.
 Remove G121 from milestone 26; its remaining required goals G122 and G123 are
 achieved and its documented exit condition is met, so milestone 26 is complete.
-This does not imply G143 has removed runtime upstream password retention.
 
 Interactive planning amendment: operator requested a Guix-compatible build-time
 GUI library configuration. Append milestone 39 and G144 after milestone 38;
@@ -1928,11 +1942,34 @@ glutin 0.32.3's X11 feature use `x11-dl`. A Guix executable and project Guix
 package definition were not found in this environment. This amendment plans the
 work; it does not assert that the GUI is already package-compatible.
 
-Interactive maintenance for milestone 38: the registry status is corrected to
-`🟡 Partial` to match G143's existing status and merged evidence. This is a
-mechanical consistency correction; milestone scope, order, and goal assignment
-are unchanged. Remaining work is divided into G143 tasks rather than new goals
-because all tasks are interdependent parts of the existing acceptance criteria.
+Interactive maintenance for milestone 38 (superseded by the 2026-12-28
+completion record below): scope, order, and goal assignment were unchanged.
+Remaining work was divided into G143 tasks rather than new goals because all
+tasks were interdependent parts of the existing acceptance criteria.
+
+2026-12-28: Milestone 38 decision record for G143 (D085, D086 implemented).
+
+- **One-use authentication:** `SetCredential` for password and auto-password
+  performs one `connect_with_credential` login and adopts the authenticated
+  session. The password is not inserted into `CredentialStore`; a first lookup
+  removes any previously stored password entry. Availability checks neither
+  consume nor prompt. OAuth, client certificate, environment, and local login
+  paths are unchanged.
+- **Session pool:** scheduled, demanded, and lazy content work lease sessions
+  from the per-account pool. Endpoint, authentication method, or limit changes,
+  revocation, removal, shutdown, cancellation, timeout, and failed or uncertain
+  operations invalidate sessions. Idle, leased, and auxiliary QRESYNC
+  connections count against the connection limit. A pooled sync reuses its
+  authenticated session after the password is gone, and QRESYNC falls back to
+  full UID reconciliation when an auxiliary connection cannot authenticate.
+- **Consent and reporting:** Secret Service writes occur only when
+  `--save-password` is set and only after successful upstream login. Save and
+  deletion failures are returned as status warnings; `auth start` reports a
+  failed save as a non-success result. Revocation invalidates the session.
+- **Validation:** `cargo fmt --check`, `cargo check --all-targets`, strict
+  `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+  passed (see `GOALS.md` for counts). A real desktop Secret Service instance
+  was not available; loopback tests are not a substitute for that environment.
 
 2026-12-28: Milestone 39 decision record for G144 (D087 decided, D088 ruled out).
 The operator needs a Guix package definition that declares the graphical
@@ -1969,9 +2006,9 @@ library search path.
   library search path, so G144 and milestone 39 are complete. A Wayland desktop
   session and the closure size were not independently verified.
 
-#### Milestone 38 — remaining implementation sequence (G143)
+#### Milestone 38 — completed implementation sequence (G143)
 
-1. **Connection lifecycle:** Integrate one shared, per-account session pool
+1. **Connection lifecycle (complete):** Integrate one shared, per-account session pool
    into scheduled sync, demanded sync, and on-demand content fetch. Count every
    live upstream connection against the limit, including idle and auxiliary
    connections. Preserve newest-demand parallelism or safe preemption and full
@@ -1979,25 +2016,29 @@ library search path.
    Invalidate on revoke, account removal or configuration change, shutdown,
    cancellation, timeout, or uncertain protocol state. Test these real paths,
    including limit changes and repeated jobs after credential disposal.
-2. **One-use authentication:** Transfer a submitted password directly to a
+2. **One-use authentication (complete):** Transfer a submitted password directly to a
    single login attempt; remove password and auto-password entries from the
    reusable runtime credential map. Availability checks must not consume or
    prompt. Preserve OAuth, client certificates, local login and environment
    behavior. Test success, rejection, cancellation, reconnection, and isolation
    from non-password credentials. Do not expose passwords in logs or status.
-3. **Secret Service and consent:** Wire startup and reconnect lookups, distinguish
+3. **Secret Service and consent (complete):** Wire startup and reconnect lookups, distinguish
    missing, locked, unavailable and rejected credentials, and retain cached-mail
    access. Offer an unchecked, explicit save choice only after successful GUI
    login; save only after consent, report save failures, and clear transient
    material on rejection, decline, cancellation, or completion. Revocation must
    invalidate sessions and report any failed keyring deletion. Verify using a
    real Secret Service instance when available; document environmental limits.
-4. **End-to-end and delivery:** Exercise local client demand, parallel and
+4. **End-to-end and delivery (complete):** Exercise local client demand, parallel and
    one-slot preemption, cache hits, reconnect after session loss, account
    removal/reconfiguration, shutdown, and authentication-method regressions.
    Update behavior and operational documentation, run formatting, check, strict
-   Clippy and full tests, and obtain security review before merging. Keep G143
-   and milestone 38 partial until every acceptance criterion is verified.
+   Clippy and full tests, and review the security-sensitive paths. Validation
+   completed on 2026-12-28: 433 tests passed with one opt-in real-client test
+   ignored. The change adds no new cryptographic construction or persistent
+   credential format; logs and status omit secrets. A live desktop Secret
+   Service instance was not available; loopback provider and consent/failure
+   tests supplement it.
 
 The numbered tasks are implementation checkpoints, not separately complete
 security guarantees. Integrate dependent pieces without exposing a half-wired

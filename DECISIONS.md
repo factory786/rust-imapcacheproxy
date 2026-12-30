@@ -236,6 +236,8 @@ in locked mode and does not start upstream synchronization.
 | D062 | Requiring a server restart for account lifecycle changes. | The control plane exists specifically to apply changes at runtime. | Never for supported account operations. | G116 |
 | D063 | Automatic movement of submitted Outbox mail into Sent. | The current product contract leaves Sent placement to the client or a future explicit policy. | A Sent-mail policy is specified and tested. | G93 |
 | D088 | Patching `x11-dl`, `x11rb`, `xkbcommon-dl`, `wayland-sys`, and glutin to link their GUI libraries at build time instead of calling `dlopen`. | `x11-dl` 2.21.0 declares no linking feature at all, and the other crates hardcode their loaders, so removing `dlopen` requires vendoring five patched crates and tracking each upstream. A package definition would then have to consume patched sources instead of published crates, and the GUI would diverge from the maintained stack for no behavioral gain once the libraries are pinned. | An upstream release adds a build-time linking option, or the maintained stack changes its loading model. | G144, D087 |
+| D089 | One-use upstream passwords follow the operator's three rules: no password is kept in process memory, a password is obtained only when a connection needs it, and Secret Service storage is offered for later retrieval. The save choice is applied only after the login succeeds, and the result is reported separately from the login result. | The operator required these behaviours for G143 and milestone 38. The CLI and both GUIs report whether the password was saved. The offer mechanics were superseded by D090. | **Partially superseded by D090**; G143, milestone 38; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2 |
+| D090 | The save question is asked after the login succeeds instead of being answered in advance. The server keeps no password once the login returns, so the client that still holds the submitted value asks `Save this password in the system keyring?` and, on approval, sends it once to `ControlRequest::SavePassword`, which performs the keyring write. `--save-password` saves without asking, `--no-save-password` suppresses the offer, JSON output never prompts and reports `save_password_offer`, and an account whose password is already stored is not asked again. | The operator reported that a checked save option did not ask after a verified login and expected the question afterwards. Asking afterwards needs the password to survive the login call, which the client already does; keeping it in the server would break D089 rule one. `SavePassword` therefore refuses methods that do not use a password and accounts without a verified login, and saving keeps the adopted session because the stored password is the one just verified. | **Decided**; G143, milestone 38; `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2; D089 |
 
 ## 10. Open questions for the operator
 
@@ -281,7 +283,7 @@ plan, and process documents.
 | §10 process and module architecture | D013, D014, D058 |
 | §11 security requirements | D011, D012, D021, D022, D023, D030, D031, D041, D047, D052, D053, D057 |
 | §11.1 CLI structure | D019, D055 |
-| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071 |
+| §11.2 credential vault and authentication | D023, D030, D031, D041, D045, D046, D047, D052, D057, D068, D070, D071, D085, D086, D089, D090 |
 | §12 reliability and performance | D013, D014, D017, D026 |
 
 ### 11.2 DESIGN.md
@@ -326,8 +328,8 @@ plan, and process documents.
 | D082 | `SELECT`/`EXAMINE` waits up to ten seconds for a never-synchronized, locally empty mailbox. If synchronization still has not completed, it returns `NO [UNAVAILABLE]` with the last error. A completed empty synchronization returns `0 EXISTS`; `STATUS` never waits. | Discovery examines every mailbox and stores UIDVALIDITY before any message synchronization. A client opening such a mailbox therefore received a valid-looking `0 EXISTS`, and Claws Mail showed an empty folder even though the mailbox had never been synchronized. Deleting the client profile could not change the cached server response. | G140; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 | D083 | Demanded mailboxes use a ten-minute slice and fetch newest UIDs first. The pass skips a mailbox already claimed by the demand worker. SQLite keeps WAL and raises the busy timeout from five to sixty seconds. | A sixty-second demand slice stopped in the middle of an old backlog, so Claws Mail showed some Sent Items messages but not the latest. Concurrent pass and demand writes also produced `database is locked` and aborted the account pass. | G141; `REQUIREMENTS.md` §2.4; `DESIGN.md` §8 |
 | D084 | CLI database and storage paths override TOML; use the explicit file or the per-user file, then the legacy pair if its database exists, otherwise the home cache pair. TOML may set the local username but never a password. | Server and operator commands must find the same database without repeating arguments. Existing database and message-store defaults stay paired. | G142; Milestone 37; `REQUIREMENTS.md` §4; `DESIGN.md` §11.1.5 |
-| D085 | For G143, Secret Service or the existing prompt supplies upstream passwords on demand. No upstream password cache or automatic keyring write. | An authenticated session does not need the password again; operator-approved Secret Service storage is the only persistent password source. This supersedes D023/D066 for upstream passwords when implemented. | **Decided**; G143, milestone 38 |
-| D086 | Reuse an authenticated upstream session across synchronization jobs; obtain a credential again only when opening a new connection. | The operator chose reuse to avoid prompting at every periodic job without caching the password. Sessions must obey connection limits, be discarded after protocol uncertainty, and be closed on revocation or shutdown. | **Decided**; G143, milestone 38 |
+| D085 | For G143, Secret Service or the existing prompt supplies upstream passwords on demand. No upstream password cache or automatic keyring write. | An authenticated session does not need the password again; operator-approved Secret Service storage is the only persistent password source. This supersedes D023/D066 for upstream passwords when implemented. | **Decided**; G143, milestone 38. Implementation complete (2026-12-28). One-use submission and session adoption, consent-gated Secret Service write, revocation with keyring deletion, pooled session invalidation, and post-login reporting are implemented. A live desktop Secret Service instance was not available for validation (see `GOALS.md` G143). |
+| D086 | Reuse an authenticated upstream session across synchronization jobs; obtain a credential again only when opening a new connection. | The operator chose reuse to avoid prompting at every periodic job without caching the password. Sessions must obey connection limits, be discarded after protocol uncertainty, and be closed on revocation or shutdown. | **Decided**; G143, milestone 38. Implementation complete (2026-12-28). The pool serves scheduled, demanded, and lazy paths; control-plane adoption, revoke/reload invalidation, limit and endpoint changes, shutdown, cancellation, and uncertain-state disposal are implemented and tested (see `GOALS.md` G143). |
 
 ### 11.3 GOALS.md
 
@@ -374,7 +376,7 @@ plan, and process documents.
 | G140 SELECT distinguishes unsynchronized from empty | D082 |
 | G141 recent messages and write contention on demand | D083 |
 | G142 shared per-user CLI configuration | D084 |
-| G143 one-use upstream passwords | D085, D086 |
+| G143 one-use upstream passwords | D085, D086, D089, D090 |
 | G144 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.4 IMPLEMENTATION_PLAN.md
@@ -405,7 +407,7 @@ plan, and process documents.
 | Milestone 35 SELECT distinguishes unsynchronized from empty | D082 |
 | Milestone 36 demand freshness and SQLite write contention | D083 |
 | Milestone 37 per-user CLI configuration | D084 |
-| Milestone 38 one-use upstream passwords | D085, D086 |
+| Milestone 38 one-use upstream passwords | D085, D086, D089, D090 |
 | Milestone 39 Guix native GUI library discovery | D065, D087, D088 |
 
 ### 11.5 Process and overview documents

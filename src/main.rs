@@ -36,8 +36,8 @@ use imapcacheproxy::sync::{epoch_seconds, run_demand_worker, run_scheduler, Sync
 use imapcacheproxy::upstream::scheduler::{SchedulerConfig, SyncScheduler};
 use imapcacheproxy::upstream::{
     environment_key, sync_configured_accounts_with_pool, sync_demanded_mailbox_with_pool,
-    CredentialProvider, ImapUpstream, PromptCredentialProvider, SessionPool, TlsConnectorFactory,
-    UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
+    AccountEndpointConfig, CredentialProvider, ImapUpstream, PromptCredentialProvider, SessionPool,
+    TlsConnectorFactory, UpstreamConnectionConfig, DEFAULT_CONNECTION_TIMEOUT,
 };
 
 struct LazyContentSource {
@@ -62,6 +62,9 @@ impl UpstreamContentSource for LazyContentSource {
             allow_plaintext: account.tls.allow_plaintext,
             connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
         };
+        let endpoint = AccountEndpointConfig::for_account(account);
+        self.sessions
+            .ensure_endpoint(account.id, account.connection_limit, &endpoint)?;
         let mut lease = self
             .sessions
             .checkout(account.id, account.connection_limit)
@@ -88,6 +91,12 @@ impl UpstreamContentSource for LazyContentSource {
         };
         if result.is_ok() {
             lease.checkin();
+        }
+        if matches!(&result, Err(Error::Authentication(_))) {
+            self.credentials
+                .note_authentication_failure(&account.auth)
+                .await;
+            self.sessions.invalidate(account.id);
         }
         result
     }
@@ -143,7 +152,7 @@ async fn start_sync_scheduler(
             );
             continue;
         }
-        if credentials.is_available(&account.auth).await {
+        if credentials.is_authenticated(&account.auth).await {
             scheduler.register_account_with_backoff(
                 account.id,
                 epoch_seconds(),
@@ -944,7 +953,8 @@ async fn start_account_auth_from_add(args: &imapcacheproxy::cli::AccountAddArgs)
         oauth_token_endpoint: args.oauth_token_endpoint.clone(),
         oauth_client_id: args.oauth_client_id.clone(),
         oauth_scope: args.oauth_scope.clone(),
-        save_password: false,
+        save_password: args.save_password,
+        no_save_password: !args.save_password,
         output: args.output.clone(),
     })
     .await
@@ -1805,6 +1815,7 @@ async fn main() -> Result<()> {
             AuthCommand::List(args) => auth_list(&args).await,
             AuthCommand::Start(args) => auth_start(&args).await,
             AuthCommand::Revoke(args) => auth_revoke(&args).await,
+            AuthCommand::SavePassword(args) => auth_save_password(&args).await,
             AuthCommand::Gui(args) => gui::run(GuiPage::Auth, &args).await,
             AuthCommand::Prompt(args) => gui::run_prompt(&args).await,
         },
@@ -1997,6 +2008,9 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             )
         };
 
+    let save_candidate = secret
+        .as_ref()
+        .map(|value| secrecy::SecretString::from(value.as_str()));
     let response = control_request(
         &config,
         &ControlRequest::SetCredential {
@@ -2007,6 +2021,7 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
             oauth_token_endpoint,
             oauth_client_id,
             oauth_scope,
+            save_password: args.save_password,
         },
     )
     .await?
@@ -2016,6 +2031,20 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
         )
     })?;
     ensure_control_ok(&response)?;
+    let status = response.status.as_ref();
+    let warnings = status
+        .map(|status| status.warnings.clone())
+        .unwrap_or_default();
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    let mut password_saved = status.and_then(|status| status.saved_password);
+    let save_password_offer = status.is_some_and(|status| status.save_password_offer);
+    if args.save_password && password_saved == Some(false) {
+        anyhow::bail!(
+            "upstream authentication succeeded, but the password was not saved in the system keyring"
+        );
+    }
     if args.output.json {
         println!(
             "{}",
@@ -2024,20 +2053,118 @@ async fn auth_start(args: &imapcacheproxy::cli::AuthStartArgs) -> Result<()> {
                 "method": method.as_str(),
                 "state": "authenticated",
                 "upstream_verification": "succeeded",
+                "password_saved": password_saved,
+                "save_password_offer": save_password_offer,
+                "warnings": warnings,
             })
         );
-    } else {
-        println!(
-            "account {} upstream authentication succeeded ({}){}",
-            args.name,
-            method.as_str(),
-            if args.save_password {
-                "; password saved in the system keyring"
-            } else {
-                ""
-            }
-        );
+        return Ok(());
     }
+    println!(
+        "account {} upstream authentication succeeded ({})",
+        args.name,
+        method.as_str()
+    );
+    if save_password_offer
+        && !args.save_password
+        && !args.no_save_password
+        && confirm_prompt(&format!(
+            "Save this password in the system keyring for account {}?",
+            args.name
+        ))?
+    {
+        if let Some(secret) = save_candidate {
+            let saved = send_save_password(&config, &args.name, secret).await?;
+            for warning in &saved.warnings {
+                eprintln!("warning: {warning}");
+            }
+            password_saved = saved.saved_password;
+        }
+    }
+    match password_saved {
+        Some(true) => println!("password saved in the system keyring"),
+        Some(false) => eprintln!("warning: the password was not saved in the system keyring"),
+        None if args.no_save_password => {}
+        None => eprintln!(
+            "hint: run `auth save-password {}` to store this password in the system keyring",
+            args.name
+        ),
+    }
+    Ok(())
+}
+
+/// Ask a yes/no question on the terminal.
+///
+/// A non-interactive stdin answers no, so scripts never block on the prompt.
+fn confirm_prompt(question: &str) -> Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+async fn send_save_password(
+    config: &imapcacheproxy::config::Config,
+    name: &str,
+    secret: secrecy::SecretString,
+) -> Result<imapcacheproxy::control::ControlStatus> {
+    use secrecy::ExposeSecret;
+    let response = control_request(
+        config,
+        &ControlRequest::SavePassword {
+            name: name.to_string(),
+            secret: secret.expose_secret().to_string(),
+        },
+    )
+    .await?
+    .ok_or_else(|| {
+        anyhow::anyhow!("no running server control socket was found; start `server run` first")
+    })?;
+    ensure_control_ok(&response)?;
+    response
+        .status
+        .ok_or_else(|| anyhow::anyhow!("control response omitted status"))
+}
+
+async fn auth_save_password(args: &imapcacheproxy::cli::AuthSavePasswordArgs) -> Result<()> {
+    let config = args.config.load()?;
+    let secret = auth_secret_input(
+        &args.secret_file,
+        args.secret_fd,
+        args.secret_prompt,
+        "upstream secret",
+    )?
+    .read_labeled(&format!("Upstream secret for {}", args.name))?;
+    let status = send_save_password(&config, &args.name, secret).await?;
+    for warning in &status.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if args.output.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "account": args.name,
+                "password_saved": status.saved_password,
+                "warnings": status.warnings,
+            })
+        );
+        return Ok(());
+    }
+    if status.saved_password != Some(true) {
+        anyhow::bail!("the password was not saved in the system keyring");
+    }
+    println!(
+        "password saved in the system keyring for account {}",
+        args.name
+    );
     Ok(())
 }
 
@@ -2052,10 +2179,22 @@ async fn auth_revoke(args: &imapcacheproxy::cli::AuthRevokeArgs) -> Result<()> {
     .await?
     .ok_or_else(|| anyhow::anyhow!("no running server control socket was found"))?;
     ensure_control_ok(&response)?;
+    let warnings = response
+        .status
+        .as_ref()
+        .map(|status| status.warnings.clone())
+        .unwrap_or_default();
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
     if args.output.json {
         println!(
             "{}",
-            serde_json::json!({"account": args.name, "state": "pending"})
+            serde_json::json!({
+                "account": args.name,
+                "state": "pending",
+                "warnings": warnings,
+            })
         );
     } else {
         println!("revoked runtime credential for account {}", args.name);
@@ -2308,11 +2447,13 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         password_vault.as_ref(),
     )
     .await;
-    let credentials: Arc<dyn CredentialProvider> = Arc::new(PromptCredentialProvider::with_vault(
-        Arc::clone(&credential_store),
-        Arc::clone(&password_vault) as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
-    ));
     let sessions = Arc::new(SessionPool::new());
+    let credentials: Arc<dyn CredentialProvider> =
+        Arc::new(PromptCredentialProvider::with_vault_and_pool(
+            Arc::clone(&credential_store),
+            Arc::clone(&password_vault) as Arc<dyn imapcacheproxy::keyring::PasswordVault>,
+            Arc::clone(&sessions),
+        ));
     let tls = Arc::new(TlsConnectorFactory::from_system(None).context("initialize upstream TLS")?);
     let store: Arc<dyn MessageStore> = Arc::new(store);
     let mut service = MailboxService::new(Arc::clone(&database), Arc::clone(&store))

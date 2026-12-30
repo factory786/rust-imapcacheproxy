@@ -1777,28 +1777,50 @@ checks use a ten-minute window; client-login checks use a one-minute window so
 a user action can prompt again after a missed or dismissed startup prompt. A
 failed authentication also removes the account from the scheduler.
 
-Credential submission reports storage and verification separately. The control
-runtime logs and notifies that a credential was stored, then the first
-successful synchronization for that account logs and notifies upstream
-acceptance. An upstream rejection logs and notifies the failure and removes the
-The legacy pending-verification behavior is superseded for passwords by G143.
-Password and auto-password submission performs a real login before activating
-the account. `auth start` reports `authenticated` with
-`upstream_verification: succeeded` only after acceptance. It never places
-those passwords in the runtime credential store. OAuth, client-certificate,
-Kerberos, and environment behavior remain unchanged.
+Credential submission currently reports storage and verification separately
+only in the sense that the runtime logs and notifies that a credential was
+stored, then the first successful synchronization for that account logs and
+notifies upstream acceptance. An upstream rejection logs and notifies the
+failure and removes the account from the scheduler.
+
+Implemented behavior (G143): password and auto-password submission performs a
+real login before activating the account. `auth start` reports
+`authenticated` only after acceptance and never places those passwords in the
+runtime credential store. The accepted connection is adopted into the shared
+pool, and the credential store is not consulted for that password again.
+Rejection leaves the account pending and reports the failure. OAuth,
+client-certificate, Kerberos, and environment behavior remain unchanged.
 
 **Decision references:** D068, D071, D075, D076.
 
-### 10.4.2 One-use upstream passwords and Secret Service (G143)
+### 10.4.2 One-use upstream passwords and Secret Service (G143, D089)
 
 Passwords must not be cached in the runtime credential store. An upstream
 password may exist transiently while supplied to a connection attempt and, on
-success, while the operator resolves the existing GUI's one-time save offer.
-Secret Service owns any explicitly saved password; the proxy does not copy
-it into SQLite or TOML. A connection that is already authenticated never
-requires the password again. For new connections, the password path uses
+success, in the client that asked for it while the operator answers the save
+offer (D090). Secret Service owns any explicitly saved password; the proxy does
+not copy it into SQLite or TOML. A connection that is already authenticated
+never requires the password again. For new connections, the password path uses
 Secret Service or the existing prompt, subject to the account's prompt policy.
+
+The save offer is resolved after verification:
+
+```text
+auth start <account>            (CLI: prompt on a terminal)
+GUI authentication form         (native window or web dialog)
+  -> control SetCredential { ... }
+  -> one real upstream login, session adopted
+  -> status: saved_password = null, save_password_offer = true
+  -> client asks "save this password in the system keyring?"
+  -> on approval: control SavePassword { name, secret } -> keyring write
+```
+
+The server keeps no password after the login, so the client that still holds
+the submitted value asks the question and, if the operator approves, sends it
+once more for the keyring write. `SavePassword` refuses an account whose
+method does not use a password and an account without a verified login.
+`--save-password` saves without asking; `--no-save-password` suppresses the
+offer; JSON output never prompts and reports `save_password_offer` instead.
 
 The implementation must reuse an authenticated session across synchronization
 jobs while respecting the per-account connection limit (D086). Revoke,
@@ -1807,6 +1829,57 @@ must invalidate the relevant session. Credential availability checks must not
 consume a one-use password or prompt the operator. Do not save or replace a
 password before upstream acceptance. A new connection can require another
 prompt if Secret Service cannot provide the password.
+
+**Implementation status (2026-12-28, G143 achieved).**
+
+- `src/upstream/session_pool.rs` implements the per-account pool, connection
+  accounting, endpoint binding, authenticated-session adoption,
+  `retain_if_current`/`retain_accounts` invalidation, `clear`, and
+  authenticated-lease cancellation/check-in. Idle, leased, and auxiliary
+  QRESYNC connections all count against the account limit.
+- `src/upstream/sync.rs` runs scheduled, client-demanded, and lazy content work
+  through `sync_account_with_pool`, `sync_configured_accounts_with_pool`, and
+  `sync_demanded_mailbox_with_pool`. QRESYNC auxiliary selection takes a counted
+  pool slot when one is free and falls back to complete UID reconciliation
+  otherwise. A session remains usable after its one-use password is gone.
+- `src/control.rs` verifies password and auto-password submissions with one
+  `connect_with_credential` login, adopts the authenticated connection, and
+  avoids `CredentialStore::set` for that material. `save_password` is threaded
+  through `ControlRequest::SetCredential`; Secret Service is written only after
+  successful login. Revocation, method changes, reconfiguration, account
+  removal, limit changes, shutdown, cancellation, timeout, and uncertain state
+  invalidate pooled sessions. Revocation reports a failed keyring deletion.
+- `src/upstream/credentials.rs` removes one-use password entries on first
+  lookup, does not consume or prompt during availability checks, and withholds
+  a rejected saved credential until new credentials are supplied.
+- `src/keyring.rs` provides the Secret Service read, consent-gated write, and
+  deletion paths; `NoPasswordVault` is used when no system keyring is
+  configured.
+- `src/main.rs` shares one `Arc<SessionPool>` across scheduled sync, the demand
+  worker, and lazy content fetch, and clears it on shutdown. `auth start`
+  reports `saved_password` and warnings after the login, in text and JSON
+  output, and `auth revoke` surfaces deletion warnings. Status remains free of
+  secret material.
+- `src/gui/native.rs` and `src/gui/assets/app.js` read the `auth start` result
+  and report verification, whether the password was saved, and any save
+  warning, instead of assuming the password was stored (D089). Both ask the
+  save question after success: the native window shows an inline decision and
+  the web GUI a confirmation dialog, then call `auth save-password` (D090).
+- `src/control.rs` adds `ControlRequest::SavePassword`, `save_password_offer`,
+  and `AccountStatus::password_stored`. Saving after the fact keeps the adopted
+  session, because the stored password is the one just verified.
+- `src/cli.rs`/`src/main.rs` add `auth save-password` and the interactive
+  `[y/N]` offer on `auth start`, with `--save-password` for an unprompted save
+  and `--no-save-password` to suppress the offer.
+
+**Verification:** loopback tests cover acceptance, rejection, one-use
+consumption, session adoption, scheduler registration, revocation, endpoint
+invalidation, and auxiliary connection accounting. `cargo fmt --check`,
+`cargo check --all-targets`, strict Clippy, and `cargo test` passed
+(438 passed; one opt-in real-client test ignored), including the
+post-verification save offer. A live desktop Secret Service instance was not
+available; loopback provider and consent/failure tests supplement that
+environment verification.
 
 ## 10.5 Operator GUI
 

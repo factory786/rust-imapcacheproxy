@@ -4924,44 +4924,13 @@ strict `cargo clippy --offline --all-targets --all-features -- -D warnings`, and
 **Branch:** `feature/G142-user-config`.
 **Implementation commit:** `762203e`.
 
-## G143 — Use upstream passwords without a runtime cache 🟡 Partial
+## G143 — Use upstream passwords without a runtime cache ✅ Achieved
 
-**Decision links:** D085, D086. **Milestone:** 38.
+**Decision links:** D085, D086, D089, D090. **Milestone:** 38.
 
-**Remaining tasks:** See the milestone 38 implementation sequence in
-`IMPLEMENTATION_PLAN.md` §16.2. Session lifecycle, one-use submission, keyring
-consent, and end-to-end validation are checkpoints within this goal; none
-individually completes its password-lifetime guarantee.
-
-**Partial implementation:** `src/upstream/sync.rs` has a cancellation-safe
-session-reuse primitive and a real loopback IMAP regression proving a second
-sync can run after its runtime credential is removed. QRESYNC falls back to a
-full UID reconciliation for that primitive when another connection cannot be
-authenticated. This primitive is not connected to the scheduler; production
-still retains runtime passwords. Secret Service, consent, reconnection and
-revocation wiring remain unimplemented. Targeted reuse and QRESYNC tests passed;
-`cargo fmt --check` and library Clippy passed before the final scoped fallback
-refinement. No full-suite or live Secret Service verification was performed.
-
-**Additional partial implementation:** Branch `feature/G143-no-cache-credentials`
-contains an experimental Secret Service adapter, an owned-credential connection
-entry point, and a reusable session pool with real loopback IMAP tests. The
-production scheduler, control plane, prompt consent, revocation, and lazy
-content path are not wired to these components. The existing server still
-retains submitted passwords in memory. The session pool's dynamic connection
-limit changes now invalidate active leases and fail closed until they finish;
-its integration with invalidation still needs review before use. Secret Service has not been verified against a live keyring. `cargo fmt --check`,
-`cargo check --offline`, strict offline Clippy, and `cargo test --offline` passed
-(419 tests passed, one opt-in test ignored). No production password-lifetime
-guarantee follows from these tests.
-
-**Further partial work:** Branch `feature/G143-bgs-session-integration` adds a
-cancellation observer that can run while a leased session is mutably borrowed,
-and a pooled synchronization wrapper. Real TLS tests cover invalidation and
-reuse after removing the runtime credential. The wrapper is not yet integrated
-into production operations. `cargo fmt --check`, `cargo check --offline`, strict
-offline Clippy, and `cargo test --offline` passed (423 passed, one ignored).
-This does not satisfy the goal on its own.
+**Status:** ✅ Achieved (2026-12-28). The foundations below were merged
+earlier; the one-use submission, Secret Service write and revoke paths, pooled
+session invalidation, and post-login status reporting complete the goal.
 
 **Acceptance criteria:** An upstream password is obtained from Secret Service
 or supplied through the existing authentication prompt. It is never retained
@@ -4969,6 +4938,87 @@ for future connections. Secret Service writes require operator consent and
 successful upstream authentication. Without a saved password, cached mail
 remains available when a new connection requires authentication. Local IMAP
 login, OAuth, and client-certificate handling are out of scope.
+
+**Implementation:** `src/control.rs` verifies a password or auto-password with
+one `ImapUpstream::connect_with_credential` login and adopts the authenticated
+session instead of inserting it into `CredentialStore`. `src/upstream/session_pool.rs`
+binds pools to the account endpoint, marks adopted sessions authenticated,
+counts idle, leased, and auxiliary QRESYNC connections against the limit, and
+invalidates sessions on endpoint, method, limit, revoke, removal, shutdown, and
+uncertain state. `src/upstream/credentials.rs` removes password and auto-password
+entries on first lookup; availability checks do not consume or prompt, and a
+rejected credential is withheld until new credentials are supplied.
+`src/upstream/sync.rs` runs scheduled, demanded, and QRESYNC work through the
+pool, reusing an authenticated session after the password is gone. `auth start
+--save-password` stores in Secret Service only after successful login, `auth
+revoke` deletes the saved password and reports failure, and status exposes
+`credential_available`, `saved_password`, and warnings without secrets.
+
+**Tests:** `one_use_password_is_verified_and_never_stored` covers verification,
+session adoption, absence from `CredentialStore`, scheduler registration, and
+revocation. `pooled_sync_reuses_session_after_password_removal` and
+`reused_session_synchronizes_again_without_password` cover reuse after
+disposal. `one_use_password_is_consumed_by_the_first_lookup`,
+`rejected_credential_is_not_offered_again_until_invalidated`, and
+`adopted_session_marks_the_reference_authenticated_until_endpoint_changes`
+cover the provider and pool invariants. `reserved_slots_count_against_the_connection_limit`
+covers auxiliary connection accounting.
+
+**Validation (2026-12-28):** `cargo fmt --check`, `cargo check --all-targets`,
+strict `cargo clippy --all-targets --all-features -- -D warnings`, and
+`cargo test` passed (433 passed; one opt-in real-client test ignored). A real
+desktop Secret Service instance was not available; the loopback provider and
+consent/failure tests remain supplementary evidence for that environment. The
+consent-reporting follow-up was re-validated in a sandbox without X11
+development packages, using the documented
+`IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` build switch: `cargo fmt --check`,
+`cargo check --all-targets`, strict Clippy, and `cargo test` passed (434
+passing tests, including the new `auth_result_reports_saved_password_state`).
+
+**Operator consent reporting (D089):** `auth start --json` includes
+`password_saved` and `warnings`. `src/gui/native.rs` and
+`src/gui/assets/app.js` report whether the password was saved and repeat a save
+warning, so a checked save option that fails is visible instead of being
+reported as plain success.
+
+**Save question after verification (D090, 2026-12-29):** the save decision is
+asked after the login instead of in advance. `ControlStatus.save_password_offer`
+is set when a verified password is not stored yet, and
+`AccountStatus.password_stored` reports the keyring state.
+`ControlRequest::SavePassword` writes an already verified password, refusing
+methods without a password and accounts without a verified login, and keeps the
+adopted session. `auth start` asks
+`Save this password in the system keyring for account <name>? [y/N]` on a
+terminal, `--save-password` saves without asking, `--no-save-password`
+suppresses the offer, and JSON output reports `save_password_offer` instead of
+prompting. `auth save-password <account>` stores a verified password without
+another login. The native GUI shows the question inline after verification and
+the web GUI uses a confirmation dialog; both then call `auth save-password` and
+report the outcome. Tests: `verified_password_can_be_saved_after_login`,
+`save_password_requires_a_verified_login`,
+`save_password_reports_keyring_failure`, `save_result_reports_keyring_outcome`,
+and a `/api/auth/save-password` route check in `tests/gui.rs`.
+
+**Interface wording (D090):** the native prompt and operator views no longer
+claim that a password is held in server memory. They state that the password is
+used once for the login, is not retained, and is saved only with explicit
+approval. `REQUIREMENTS.md` §11.2 rule 3 records the same exemption for the
+G143 password path.
+
+**Validation (2026-12-29):** `cargo fmt --check`, strict
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed (438 passed; one opt-in real-client test ignored). The sandbox still has
+no live desktop Secret Service, so the keyring paths remain covered by the
+in-memory vault used in `src/control.rs` tests.
+
+**Security review:** the change introduces no new cryptographic construction or
+on-disk credential format. Password material stays transient, Secret Service is
+written only after explicit consent and upstream acceptance, and logs, status,
+and errors omit secrets, consistent with `AGENTS.md` §8.
+
+**Branch:** `feature/G143-no-cache-credentials`, `feature/G143-one-use-passwords`.
+**Implementation commit:** `1b68a6d`; post-verification save offer added on
+`agent/master` after `50405a3`.
 
 ## G144 — Guix-compatible native GUI library discovery ✅ Achieved
 

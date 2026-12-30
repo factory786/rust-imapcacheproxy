@@ -1057,12 +1057,31 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior (G143, D085):** Obtain upstream passwords from
-Secret Service or the existing prompt, use them for the current login, and
-never keep a reusable in-memory password. An unchecked save option must offer
-one explicit choice after a successful GUI login. A rejected password is never
-saved. This requirement takes precedence over the runtime-store behavior below
-for upstream passwords.
+**Password behavior target (G143, D085, D089, D090; implemented):** Obtain
+upstream passwords from Secret Service or the existing prompt, use them for the
+current login, and never keep a reusable in-memory password. After a successful
+login the operator must be asked whether to save the password in Secret
+Service; the answer decides the keyring write. A rejected password is never
+saved, and an account whose password is already saved is not asked again. This
+target takes precedence over the runtime-store behavior below for upstream
+passwords.
+
+**Implementation status (2026-12-28):** Achieved. Password and auto-password
+submissions through `auth start`/the GUI perform one real upstream login and
+adopt the authenticated session; they are not retained in the runtime
+`CredentialStore`. Availability checks neither consume a one-use password nor
+prompt. Scheduled sync, client-demanded sync, and lazy content fetches reuse the
+session. The keyring write happens only after the login succeeds. The CLI asks
+`Save this password in the system keyring ... [y/N]` after a verified login,
+and both GUIs ask the same question in a dialog; approval sends the already
+verified password once to `auth save-password`. `--save-password` saves without
+asking and `--no-save-password` suppresses the offer. The CLI and both GUIs
+report the save outcome separately from the login result (D089, D090), and
+`auth revoke` invalidates copied sessions and requests keyring deletion. Status
+reports credential availability, saved-password state, and warnings without
+secret material. Requirement 5 and the
+target paragraph above are met. A live desktop Secret Service instance was not
+available in the validation environment.
 
 Requirements:
 
@@ -1075,10 +1094,13 @@ Requirements:
    arguments, logs, diagnostics, URLs, or persistent GUI state.
 3. Secrets live only in the server process memory and are discarded when the
    process exits. There is no encrypted credential store and no vault
-   passphrase.
+   passphrase. The G143 password target is stricter than this rule: one login
+   consumes the password and it is not retained afterwards, so no interface may
+   claim that a password is held in memory for later use.
 4. `server run` must not prompt for upstream credentials on the terminal during
    startup. Once the control socket and local listener are ready, each active or
-   pending account without a runtime credential or environment fallback follows
+   pending account without a runtime credential, a saved Secret Service
+   password, or an environment fallback follows
    its `auth_prompt` policy: `ask` may open the native GUI prompt when a
    graphical display is available, `notify` sends a desktop notification, and
    `silent` logs the `auth start` command. Startup always prints the command

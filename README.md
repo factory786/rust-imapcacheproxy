@@ -257,6 +257,7 @@ cargo run -- server run
 cargo run -- auth start work --secret-prompt
 cargo run -- auth start work --secret-file ./upstream.pass
 cargo run -- auth list
+cargo run -- auth save-password work --secret-prompt
 cargo run -- auth revoke work
 ```
 
@@ -264,15 +265,21 @@ Secrets passed with `--secret-file` must come from a file that is not
 group/world writable. `--secret-fd` supplies a secret through an inherited file
 descriptor. The environment variable
 `IMAPCACHEPROXY_PASSWORD_<NORMALIZED_REFERENCE>` remains a non-interactive
-fallback. Password and auto-password submissions are verified immediately by a
-real upstream IMAP login. The password is not copied into `CredentialStore`;
-the authenticated session is reused by scheduled sync, client-demanded sync,
-and lazy content fetches. A new connection uses the system Secret Service, the
-environment fallback, or a new prompt when no saved password is available.
-Cached mail remains readable without upstream access. Use `--save-password`
-to opt in to Secret Service persistence after successful login; it is disabled
-by default. `auth revoke` invalidates the session and requests deletion of any
-saved password without deleting cached data.
+fallback.
+
+G143 is achieved. Password submissions through `auth start` or the GUI perform
+one real upstream login and adopt that authenticated session into the shared
+pool; the password is not retained in the runtime `CredentialStore`. Scheduled
+sync, client-demanded sync, and lazy content fetches reuse the session. New
+connections consult the system Secret Service through
+`PromptCredentialProvider`. Secret Service is written only after successful
+login: `auth start` asks `Save this password in the system keyring for account
+<name>? [y/N]` on a terminal and both GUIs ask in a dialog, while
+`--save-password` saves without asking and `--no-save-password` suppresses the
+offer. `auth save-password <account>` stores a verified password later without
+another login. `auth revoke` invalidates the pooled session, removes the
+runtime credential, and requests Secret Service deletion. Cached mail remains
+readable without upstream access.
 
 ### Dynamic authentication attention
 
@@ -281,10 +288,9 @@ listener are ready, missing credentials and later upstream authentication
 rejections trigger the account's prompt policy. A successful local IMAP client
 login for an account that still has no runtime credential applies the same
 policy, so a mail client can open the authentication window when it starts
-using an account. Supplying a password performs an immediate upstream login;
-only successful verification activates the account and adopts its authenticated
-session. Rejection and Secret Service save failures are reported without being
-reported as authentication success. The server prints the `auth start` command and keeps serving
+using an account. Supplying a password verifies it with an immediate upstream
+login and adopts the authenticated session without retaining the password. The
+server prints the `auth start` command and keeps serving
 cached data. A successful start also sends a best-effort desktop notification
 with the local listener address. Local message listing uses UID ranges, so
 `UID FETCH 1:*` works for mailboxes with large UIDs, including Sent and archive
@@ -374,14 +380,17 @@ protected PEM file and kept in memory only.
 
 ### Secret Service password persistence
 
-Password saving is opt-in with `auth start ACCOUNT --secret-prompt
---save-password`, or the unchecked **Save password in system keyring after
-verification** GUI choice. The FreeDesktop Secret Service is used outside the
-project database and runtime credential map. A locked, unavailable, or missing
+Saved Secret Service passwords are read on demand for new connections through
+`PromptCredentialProvider::with_vault`. After a verified login, `auth start
+ACCOUNT --secret-prompt` asks whether to save the password, and the native and
+web GUIs ask the same question in a dialog; `--save-password` saves without
+asking, `--no-save-password` suppresses the offer, and `auth save-password
+ACCOUNT --secret-prompt` stores a verified password without another login.
+`auth revoke` requests keyring deletion. Save or deletion failures are reported
+as warnings without exposing the password. A locked, unavailable, or missing
 keyring leaves cached-mail access intact; the next new upstream connection may
-require authentication again. A real desktop Secret Service was not available
-in the validation environment, so its loopback credential-provider and
-consent/failure tests supplement—not replace—desktop verification.
+require authentication again. No live desktop Secret Service verification has
+been performed; loopback provider and consent/failure tests supplement it.
 
 ### Operator GUI
 

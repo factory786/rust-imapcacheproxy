@@ -24,7 +24,10 @@ use crate::server::EnvPasswordAuthenticator;
 use crate::storage::{recover_storage, MessageStore};
 use crate::sync::epoch_seconds;
 use crate::upstream::scheduler::{SyncJobKind, SyncScheduler};
-use crate::upstream::{CredentialProvider, SessionPool, TlsConnectorFactory};
+use crate::upstream::{
+    AccountEndpointConfig, CredentialProvider, ImapUpstream, SessionPool, TlsConnectorFactory,
+    UpstreamConnectionConfig, UpstreamCredential, DEFAULT_CONNECTION_TIMEOUT,
+};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -150,6 +153,13 @@ pub enum ControlRequest {
         oauth_token_endpoint: Option<String>,
         oauth_client_id: Option<String>,
         oauth_scope: Option<String>,
+        #[serde(default)]
+        save_password: bool,
+    },
+    /// Save an already verified password in the system keyring.
+    SavePassword {
+        name: String,
+        secret: String,
     },
     ClearCredential {
         name: String,
@@ -175,6 +185,7 @@ impl std::fmt::Debug for ControlRequest {
             Self::SetAuthPrompt { .. } => "SetAuthPrompt",
             Self::PurgeAccount { .. } => "PurgeAccount",
             Self::SetCredential { .. } => "SetCredential(<redacted>)",
+            Self::SavePassword { .. } => "SavePassword(<redacted>)",
             Self::ClearCredential { .. } => "ClearCredential",
             Self::SetAccountAuth { .. } => "SetAccountAuth",
             Self::SyncNow { .. } => "SyncNow",
@@ -192,6 +203,9 @@ pub struct AccountStatus {
     pub status: String,
     pub cached_only_serving: bool,
     pub credential_available: bool,
+    /// A password for this account is stored in the system keyring.
+    #[serde(default)]
+    pub password_stored: bool,
 }
 
 /// Server state returned by a status request.
@@ -214,6 +228,14 @@ pub struct ControlStatus {
     pub sync_control_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_request: Option<SyncRequestStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_password: Option<bool>,
+    /// The verified login used a password that is not saved yet, so the
+    /// operator can be asked whether to save it.
+    #[serde(default)]
+    pub save_password_offer: bool,
 }
 
 /// Result of a manual synchronization request.
@@ -259,6 +281,7 @@ struct CredentialInput {
     oauth_token_endpoint: Option<String>,
     oauth_client_id: Option<String>,
     oauth_scope: Option<String>,
+    save_password: bool,
 }
 
 /// Shared runtime state updated by control requests.
@@ -360,6 +383,7 @@ impl ControlRuntime {
                 oauth_token_endpoint,
                 oauth_client_id,
                 oauth_scope,
+                save_password,
             } => {
                 let status_name = name.clone();
                 let result = self
@@ -371,6 +395,7 @@ impl ControlRuntime {
                         oauth_token_endpoint,
                         oauth_client_id,
                         oauth_scope,
+                        save_password,
                     })
                     .await;
                 if let Err(error) = &result {
@@ -382,18 +407,34 @@ impl ControlRuntime {
                 }
                 result
             }
+            ControlRequest::SavePassword { name, secret } => {
+                self.save_verified_password(&name, secret).await
+            }
             ControlRequest::ClearCredential { name } => {
                 let account = self.database.account_config_by_name(&name).await?;
                 let reference = AuthReference::new(account.auth_reference)?
                     .as_str()
                     .to_string();
                 self.credential_store.remove(&reference);
+                if let Ok(account_id) = self.account_id(&name).await {
+                    self.sessions.invalidate(account_id);
+                }
                 let method = self.database.account_auth_method(&name).await?;
+                let mut warnings = Vec::new();
+                if matches!(method, AuthMethod::Password | AuthMethod::Auto) {
+                    if let Err(error) = self.password_vault.remove(&reference).await {
+                        warnings.push(format!(
+                            "saved password could not be removed from the system keyring: {error}"
+                        ));
+                    }
+                }
                 self.database
                     .set_account_auth(&name, method, AuthState::Pending)
                     .await?;
                 self.credentials.invalidate().await;
-                self.reload().await
+                let mut status = self.reload().await?;
+                status.warnings = warnings;
+                Ok(status)
             }
             ControlRequest::SetAccountAuth {
                 name,
@@ -403,6 +444,10 @@ impl ControlRuntime {
                 self.database
                     .set_account_auth(&name, method.parse()?, state.parse()?)
                     .await?;
+                if let Ok(account_id) = self.account_id(&name).await {
+                    self.sessions.invalidate(account_id);
+                }
+                self.credentials.invalidate().await;
                 self.reload().await
             }
             ControlRequest::PurgeAccount { name } => {
@@ -445,7 +490,7 @@ impl ControlRuntime {
                     let Ok(reference) = AuthReference::new(&config.auth_reference) else {
                         continue;
                     };
-                    if !self.credentials.is_available(&reference).await {
+                    if !self.credentials.is_authenticated(&reference).await {
                         if account.is_some() {
                             return Err(Error::Authentication(format!(
                                 "account {} has no upstream credential; run auth start {}",
@@ -483,9 +528,14 @@ impl ControlRuntime {
         let models = self.database.list_account_models().await?;
         let mut accounts = Vec::with_capacity(models.len());
         for model in models {
-            let credential_available = match AuthReference::new(model.auth_reference.clone()) {
-                Ok(reference) => self.credentials.is_available(&reference).await,
-                Err(_) => false,
+            let reference = AuthReference::new(model.auth_reference.clone()).ok();
+            let credential_available = match &reference {
+                Some(reference) => self.credentials.is_authenticated(reference).await,
+                None => false,
+            };
+            let password_stored = match &reference {
+                Some(reference) => self.password_vault.contains(reference.as_str()).await,
+                None => false,
             };
             accounts.push(AccountStatus {
                 name: model.local_name,
@@ -494,6 +544,7 @@ impl ControlRuntime {
                 status: model.status,
                 cached_only_serving: model.cached_only_serving,
                 credential_available,
+                password_stored,
             });
         }
         Ok(ControlStatus {
@@ -517,6 +568,9 @@ impl ControlRuntime {
                 .map_or(0, |scheduler| scheduler.active_jobs()),
             sync_control_version: 1,
             sync_request: None,
+            warnings: Vec::new(),
+            saved_password: None,
+            save_password_offer: false,
         })
     }
 
@@ -529,6 +583,7 @@ impl ControlRuntime {
             oauth_token_endpoint,
             oauth_client_id,
             oauth_scope,
+            save_password,
         } = input;
         let method: AuthMethod = method.parse()?;
         if method == AuthMethod::Kerberos {
@@ -567,11 +622,19 @@ impl ControlRuntime {
             None
         };
         let account = self.database.account_config_by_name(&name).await?;
-        let reference = AuthReference::new(account.auth_reference.clone())?
-            .as_str()
-            .to_string();
+        let reference = AuthReference::new(account.auth_reference.clone())?;
+        let reference_string = reference.as_str().to_string();
+
+        if kind == CredentialKind::Password
+            && matches!(method, AuthMethod::Password | AuthMethod::Auto)
+        {
+            return self
+                .adopt_one_use_password(&name, &account, method, secret, save_password)
+                .await;
+        }
+
         self.credential_store.set(
-            reference,
+            reference_string,
             StoredCredential {
                 method,
                 kind,
@@ -580,6 +643,9 @@ impl ControlRuntime {
                 oauth,
             },
         );
+        if let Ok(account_id) = self.account_id(&name).await {
+            self.sessions.invalidate(account_id);
+        }
         self.database
             .set_account_auth(&name, method, AuthState::Authenticated)
             .await?;
@@ -592,6 +658,140 @@ impl ControlRuntime {
             attention.credential_stored(&name, method).await;
         }
         Ok(status)
+    }
+
+    /// Verify a submitted password with one real login and keep only the
+    /// authenticated session. The password is not put in the credential store.
+    async fn adopt_one_use_password(
+        &self,
+        name: &str,
+        account: &AccountConfig,
+        method: AuthMethod,
+        secret: secrecy::SecretString,
+        save_password: bool,
+    ) -> Result<ControlStatus> {
+        let reference = AuthReference::new(account.auth_reference.clone())?;
+        let account_id = self.account_id(name).await?;
+        let endpoint = endpoint_config(account);
+        let connection = upstream_connection_config(account);
+        let credential = match method {
+            AuthMethod::Auto => UpstreamCredential::Auto {
+                password: Some(secret.clone()),
+                oauth: None,
+                client_certificate: None,
+            },
+            _ => UpstreamCredential::Password(secret.clone()),
+        };
+        let session = match ImapUpstream::connect_with_credential(
+            &connection,
+            &account.upstream.username,
+            credential,
+            self.tls.as_ref(),
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                if matches!(error, Error::Authentication(_)) {
+                    self.credentials
+                        .note_authentication_failure(&reference)
+                        .await;
+                    self.sessions.invalidate(account_id);
+                    self.database
+                        .set_account_auth(name, method, AuthState::Failed)
+                        .await?;
+                }
+                return Err(error);
+            }
+        };
+        self.sessions
+            .adopt_authenticated(account_id, account.connection_limit, &endpoint, session)
+            .await?;
+        let mut warnings = Vec::new();
+        let saved_password = if save_password {
+            match self.password_vault.store(reference.as_str(), secret).await {
+                Ok(()) => Some(true),
+                Err(error) => {
+                    warnings.push(format!(
+                        "authentication succeeded, but the password could not be saved in the system keyring: {error}"
+                    ));
+                    Some(false)
+                }
+            }
+        } else {
+            None
+        };
+        self.credential_store.remove(reference.as_str());
+        self.database
+            .set_account_auth(name, method, AuthState::Authenticated)
+            .await?;
+        self.database
+            .set_account_lifecycle(name, crate::config::AccountLifecycle::Active)
+            .await?;
+        self.credentials.invalidate().await;
+        let mut status = self.reload().await?;
+        status.save_password_offer = saved_password.is_none()
+            && matches!(method, AuthMethod::Password | AuthMethod::Auto)
+            && !self.password_vault.contains(reference.as_str()).await;
+        status.warnings = warnings;
+        status.saved_password = saved_password;
+        if let Some(attention) = &self.attention {
+            attention.credential_accepted(name, method).await;
+        }
+        Ok(status)
+    }
+
+    /// Save a password that a verified login already accepted.
+    ///
+    /// The operator answers the save offer after the login returns, so the
+    /// client that still holds the credential sends it here. The server keeps
+    /// no copy beyond the keyring write.
+    async fn save_verified_password(&self, name: &str, secret: String) -> Result<ControlStatus> {
+        let account = self.database.account_config_by_name(name).await?;
+        let method = self.database.account_auth_method(name).await?;
+        if !matches!(method, AuthMethod::Password | AuthMethod::Auto) {
+            return Err(Error::InvalidData(format!(
+                "account {name} does not authenticate with a password"
+            )));
+        }
+        let authenticated = self
+            .database
+            .list_account_auth()
+            .await?
+            .into_iter()
+            .find(|record| record.name == name)
+            .is_some_and(|record| record.state == AuthState::Authenticated.as_str());
+        if !authenticated {
+            return Err(Error::Authentication(format!(
+                "account {name} has no verified login; run auth start {name} first"
+            )));
+        }
+        let reference = AuthReference::new(account.auth_reference.clone())?;
+        let stored = self
+            .password_vault
+            .store(reference.as_str(), secrecy::SecretString::from(secret))
+            .await;
+        let mut status = self.reload().await?;
+        match stored {
+            Ok(()) => status.saved_password = Some(true),
+            Err(error) => {
+                status.saved_password = Some(false);
+                status.warnings.push(format!(
+                    "the password could not be saved in the system keyring: {error}"
+                ));
+            }
+        }
+        Ok(status)
+    }
+
+    async fn account_id(&self, name: &str) -> Result<AccountId> {
+        self.database
+            .list_account_models()
+            .await?
+            .into_iter()
+            .find(|model| model.local_name == name)
+            .map(|model| AccountId::new(model.id as u64))
+            .ok_or_else(|| Error::NotFound(format!("no account named {name}")))
     }
 
     async fn reload(&self) -> Result<ControlStatus> {
@@ -619,6 +819,17 @@ impl ControlRuntime {
             .collect::<Vec<_>>();
         self.auth.update_accounts(allowed);
 
+        let configured: std::collections::HashSet<AccountId> =
+            account_ids.iter().map(|(_, id)| *id).collect();
+        self.sessions.retain_accounts(&configured);
+        for config in &configs {
+            let Some((_, id)) = account_ids.iter().find(|(name, _)| name == &config.name) else {
+                continue;
+            };
+            self.sessions
+                .retain_if_current(*id, config.connection_limit, &endpoint_config(config));
+        }
+
         if let Some(scheduler) = &self.scheduler {
             for account in scheduler.registered_accounts() {
                 scheduler.unregister_account(account);
@@ -634,7 +845,7 @@ impl ControlRuntime {
                 let Ok(reference) = AuthReference::new(&config.auth_reference) else {
                     continue;
                 };
-                if !self.credentials.is_available(&reference).await {
+                if !self.credentials.is_authenticated(&reference).await {
                     continue;
                 }
                 scheduler.register_account_with_backoff(
@@ -652,6 +863,31 @@ impl ControlRuntime {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = updated;
         self.status().await
+    }
+}
+
+fn endpoint_config(account: &AccountConfig) -> AccountEndpointConfig {
+    AccountEndpointConfig {
+        host: account.upstream.host.clone(),
+        port: account.upstream.port,
+        username: account.upstream.username.clone(),
+        auth_reference: account.auth_reference.clone(),
+        tls_server_name: account.tls_server_name.clone(),
+    }
+}
+
+fn upstream_connection_config(account: &AccountConfig) -> UpstreamConnectionConfig {
+    UpstreamConnectionConfig {
+        host: account.upstream.host.clone(),
+        port: account.upstream.port,
+        security: match account.upstream.security {
+            SecurityMode::Tls => crate::mailbox::TlsMode::Implicit,
+            SecurityMode::StartTls => crate::mailbox::TlsMode::StartTls,
+            SecurityMode::Plaintext => crate::mailbox::TlsMode::Plaintext,
+        },
+        tls_server_name: account.tls_server_name.clone(),
+        allow_plaintext: account.allow_plaintext,
+        connection_timeout: DEFAULT_CONNECTION_TIMEOUT,
     }
 }
 
@@ -963,12 +1199,13 @@ mod tests {
             &socket,
             &ControlRequest::SetCredential {
                 name: "work".to_string(),
-                method: "password".to_string(),
+                method: "oauth".to_string(),
                 secret: Some("runtime-secret".to_string()),
                 certificate: None,
-                oauth_token_endpoint: None,
-                oauth_client_id: None,
+                oauth_token_endpoint: Some("https://example.invalid/token".to_string()),
+                oauth_client_id: Some("client".to_string()),
                 oauth_scope: None,
+                save_password: false,
             },
         )
         .await
@@ -1102,12 +1339,13 @@ mod tests {
         let response = runtime
             .handle(ControlRequest::SetCredential {
                 name: "work".to_string(),
-                method: "password".to_string(),
+                method: "oauth".to_string(),
                 secret: Some("runtime-secret".to_string()),
                 certificate: None,
-                oauth_token_endpoint: None,
-                oauth_client_id: None,
+                oauth_token_endpoint: Some("https://example.invalid/token".to_string()),
+                oauth_client_id: Some("client".to_string()),
                 oauth_scope: None,
+                save_password: false,
             })
             .await;
         assert!(response.ok, "{:?}", response.error);
@@ -1126,12 +1364,13 @@ mod tests {
             "{:?}",
             ControlRequest::SetCredential {
                 name: "work".to_string(),
-                method: "password".to_string(),
+                method: "oauth".to_string(),
                 secret: Some("runtime-secret".to_string()),
                 certificate: None,
-                oauth_token_endpoint: None,
-                oauth_client_id: None,
+                oauth_token_endpoint: Some("https://example.invalid/token".to_string()),
+                oauth_client_id: Some("client".to_string()),
                 oauth_scope: None,
+                save_password: false,
             }
         )
         .contains("runtime-secret"));
@@ -1168,12 +1407,13 @@ mod tests {
         let response = runtime
             .handle(ControlRequest::SetCredential {
                 name: "work".to_string(),
-                method: "password".to_string(),
+                method: "oauth".to_string(),
                 secret: Some("runtime-secret".to_string()),
                 certificate: None,
-                oauth_token_endpoint: None,
-                oauth_client_id: None,
+                oauth_token_endpoint: Some("https://example.invalid/token".to_string()),
+                oauth_client_id: Some("client".to_string()),
                 oauth_scope: None,
+                save_password: false,
             })
             .await;
         assert!(response.ok, "{:?}", response.error);
@@ -1225,6 +1465,312 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|error| error.contains("no upstream credential")));
+    }
+
+    #[tokio::test]
+    async fn one_use_password_is_verified_and_never_stored() {
+        use crate::keyring::NoPasswordVault;
+        use crate::upstream::test_server::{spawn_tls, TestServerOptions};
+        use crate::upstream::PromptCredentialProvider;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let dir = TestDir::new();
+        let database =
+            Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
+                .await
+                .unwrap();
+        database.run_migrations().await.unwrap();
+        let database = Arc::new(database);
+        let auth = Arc::new(EnvPasswordAuthenticator::new("local", "secret", Vec::new()).unwrap());
+        let scheduler = Arc::new(SyncScheduler::new(SchedulerConfig::default()));
+        let store: Arc<dyn MessageStore> =
+            Arc::new(crate::storage::FilesystemMessageStore::open(dir.0.join("messages")).unwrap());
+        let policies = Arc::new(RwLock::new(
+            PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
+        ));
+        let credential_store = Arc::new(CredentialStore::new());
+        let sessions = Arc::new(SessionPool::new());
+        let credentials: Arc<dyn CredentialProvider> =
+            Arc::new(PromptCredentialProvider::with_vault_and_pool(
+                Arc::clone(&credential_store),
+                Arc::new(NoPasswordVault),
+                Arc::clone(&sessions),
+            ));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let runtime = Arc::new(ControlRuntime::new(ControlRuntimeConfig {
+            database: Arc::clone(&database),
+            store,
+            auth,
+            scheduler: Some(scheduler),
+            policies,
+            local_user: "local".to_string(),
+            global_retention: None,
+            cached_only_serving_allowed: false,
+            credentials,
+            credential_store: Arc::clone(&credential_store),
+            sessions: Arc::clone(&sessions),
+            tls: Arc::new(tls),
+            password_vault: Arc::new(NoPasswordVault),
+            attention: None,
+        }));
+        let mut account = spec("work");
+        account.host = "localhost".to_string();
+        account.port = server.addr.port();
+        account.username = "user@example.com".to_string();
+        account.tls_server_name = Some("localhost".to_string());
+        let response = runtime.handle(ControlRequest::AddAccount { account }).await;
+        assert!(response.ok, "{:?}", response.error);
+
+        let response = runtime
+            .handle(ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+                save_password: false,
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let status = response.status.unwrap();
+        assert!(status.accounts[0].credential_available);
+        assert_eq!(status.saved_password, None);
+        assert!(status.warnings.is_empty());
+        assert!(credential_store.get("work-credentials").is_none());
+        assert!(sessions.has_authenticated_session("work-credentials"));
+        assert_eq!(
+            runtime
+                .scheduler
+                .as_ref()
+                .unwrap()
+                .registered_accounts()
+                .len(),
+            1
+        );
+
+        let response = runtime
+            .handle(ControlRequest::ClearCredential {
+                name: "work".to_string(),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        assert!(response.status.unwrap().warnings.is_empty());
+        assert!(!sessions.has_authenticated_session("work-credentials"));
+        database.close().await.unwrap();
+    }
+
+    struct MemoryVault {
+        secret: std::sync::Mutex<Option<String>>,
+        fail: bool,
+    }
+
+    impl MemoryVault {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                secret: std::sync::Mutex::new(None),
+                fail: false,
+            })
+        }
+
+        fn failing() -> Arc<Self> {
+            Arc::new(Self {
+                secret: std::sync::Mutex::new(None),
+                fail: true,
+            })
+        }
+
+        fn stored(&self) -> Option<String> {
+            self.secret.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::keyring::PasswordVault for MemoryVault {
+        async fn load(&self, _reference: &str) -> Result<Option<secrecy::SecretString>> {
+            Ok(self.stored().map(secrecy::SecretString::from))
+        }
+
+        async fn contains(&self, _reference: &str) -> bool {
+            self.stored().is_some()
+        }
+
+        async fn store(&self, _reference: &str, password: secrecy::SecretString) -> Result<()> {
+            use secrecy::ExposeSecret;
+            if self.fail {
+                return Err(Error::Unavailable("keyring is locked".to_string()));
+            }
+            *self.secret.lock().unwrap() = Some(password.expose_secret().to_string());
+            Ok(())
+        }
+
+        async fn remove(&self, _reference: &str) -> Result<()> {
+            *self.secret.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    async fn runtime_with_vault(
+        dir: &TestDir,
+        vault: Arc<dyn crate::keyring::PasswordVault>,
+    ) -> (
+        Arc<ControlRuntime>,
+        crate::upstream::test_server::TestServer,
+    ) {
+        use crate::upstream::test_server::{spawn_tls, TestServerOptions};
+        use crate::upstream::PromptCredentialProvider;
+
+        let server = spawn_tls(TestServerOptions::default()).await;
+        let database =
+            Database::connect(&DatabaseConfig::sqlite(dir.0.join("metadata.db")).unwrap())
+                .await
+                .unwrap();
+        database.run_migrations().await.unwrap();
+        let database = Arc::new(database);
+        let auth = Arc::new(EnvPasswordAuthenticator::new("local", "secret", Vec::new()).unwrap());
+        let scheduler = Arc::new(SyncScheduler::new(SchedulerConfig::default()));
+        let store: Arc<dyn MessageStore> =
+            Arc::new(crate::storage::FilesystemMessageStore::open(dir.0.join("messages")).unwrap());
+        let policies = Arc::new(RwLock::new(
+            PolicyRegistry::from_account_configs(&[], &[], None).unwrap(),
+        ));
+        let credential_store = Arc::new(CredentialStore::new());
+        let sessions = Arc::new(SessionPool::new());
+        let credentials: Arc<dyn CredentialProvider> =
+            Arc::new(PromptCredentialProvider::with_vault_and_pool(
+                Arc::clone(&credential_store),
+                Arc::clone(&vault),
+                Arc::clone(&sessions),
+            ));
+        let tls =
+            TlsConnectorFactory::with_extra_roots(None, vec![server.certificate.clone()]).unwrap();
+        let runtime = Arc::new(ControlRuntime::new(ControlRuntimeConfig {
+            database,
+            store,
+            auth,
+            scheduler: Some(scheduler),
+            policies,
+            local_user: "local".to_string(),
+            global_retention: None,
+            cached_only_serving_allowed: false,
+            credentials,
+            credential_store,
+            sessions,
+            tls: Arc::new(tls),
+            password_vault: vault,
+            attention: None,
+        }));
+        (runtime, server)
+    }
+
+    async fn add_local_account(
+        runtime: &ControlRuntime,
+        server: &crate::upstream::test_server::TestServer,
+    ) {
+        let mut account = spec("work");
+        account.host = "localhost".to_string();
+        account.port = server.addr.port();
+        account.username = "user@example.com".to_string();
+        account.tls_server_name = Some("localhost".to_string());
+        let response = runtime.handle(ControlRequest::AddAccount { account }).await;
+        assert!(response.ok, "{:?}", response.error);
+    }
+
+    async fn verify_password(runtime: &ControlRuntime, save_password: bool) -> ControlStatus {
+        let response = runtime
+            .handle(ControlRequest::SetCredential {
+                name: "work".to_string(),
+                method: "password".to_string(),
+                secret: Some("secret".to_string()),
+                certificate: None,
+                oauth_token_endpoint: None,
+                oauth_client_id: None,
+                oauth_scope: None,
+                save_password,
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        response.status.unwrap()
+    }
+
+    #[tokio::test]
+    async fn verified_password_can_be_saved_after_login() {
+        let dir = TestDir::new();
+        let vault = MemoryVault::new();
+        let (runtime, server) = runtime_with_vault(&dir, vault.clone()).await;
+        add_local_account(&runtime, &server).await;
+
+        let status = verify_password(&runtime, false).await;
+        assert_eq!(status.saved_password, None);
+        assert!(status.save_password_offer);
+        assert!(!status.accounts[0].password_stored);
+        assert!(vault.stored().is_none());
+
+        let response = runtime
+            .handle(ControlRequest::SavePassword {
+                name: "work".to_string(),
+                secret: "secret".to_string(),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let status = response.status.unwrap();
+        assert_eq!(status.saved_password, Some(true));
+        assert!(status.accounts[0].password_stored);
+        assert!(status.warnings.is_empty());
+        assert_eq!(vault.stored().as_deref(), Some("secret"));
+
+        let status = verify_password(&runtime, false).await;
+        assert!(!status.save_password_offer);
+        assert!(status.accounts[0].password_stored);
+    }
+
+    #[tokio::test]
+    async fn save_password_requires_a_verified_login() {
+        let dir = TestDir::new();
+        let vault = MemoryVault::new();
+        let (runtime, server) = runtime_with_vault(&dir, vault.clone()).await;
+        add_local_account(&runtime, &server).await;
+
+        let response = runtime
+            .handle(ControlRequest::SavePassword {
+                name: "work".to_string(),
+                secret: "secret".to_string(),
+            })
+            .await;
+        assert!(!response.ok);
+        assert!(response
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("no verified login")));
+        assert!(vault.stored().is_none());
+    }
+
+    #[tokio::test]
+    async fn save_password_reports_keyring_failure() {
+        let dir = TestDir::new();
+        let vault = MemoryVault::failing();
+        let (runtime, server) = runtime_with_vault(&dir, vault.clone()).await;
+        add_local_account(&runtime, &server).await;
+        let status = verify_password(&runtime, false).await;
+        assert!(status.save_password_offer);
+
+        let response = runtime
+            .handle(ControlRequest::SavePassword {
+                name: "work".to_string(),
+                secret: "secret".to_string(),
+            })
+            .await;
+        assert!(response.ok, "{:?}", response.error);
+        let status = response.status.unwrap();
+        assert_eq!(status.saved_password, Some(false));
+        assert!(!status.accounts[0].password_stored);
+        assert!(status
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("could not be saved")));
+        assert!(vault.stored().is_none());
     }
 
     #[test]

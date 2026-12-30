@@ -277,4 +277,14 @@ async fn web_gui_requires_token_and_cookie_and_manages_accounts_and_auth() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = server
+        .request(
+            Method::POST,
+            "/api/auth/save-password",
+            Some(json!({"account": "demo", "secret": "upstream-password"})),
+            true,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
