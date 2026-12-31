@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. Material
 decisions behind these changes are tracked in `DECISIONS.md`; relevant IDs
-include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, D102, and D103.
+include D001, D003, D007, D008, D011, D012, D019, D020, D021, D064, D065, D066, D067, D068, D069, D070, D071, D072, D073, D074, D075, D076, D077, D078, D079, D080, D097, D098, D099, D100, D101, D102, D103, D104, and D105.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added an optional inbound SMTP submission multiplexer listener configured by
+  global `[smtp_listener]` and `[smtp_fallback]` blocks. It starts only with
+  explicit `enabled = true`, binds to loopback only, selects exactly one of
+  plaintext, STARTTLS, or implicit TLS, and requires SMTP AUTH with the local
+  IMAP credentials. Messages route by normalized `From` to exactly one account
+  SMTP identity and queue in that account's Outbox; unmatched messages use an
+  explicitly enabled global fallback profile with a warning and a dedicated
+  global Outbox. Message size, recipient count, rate, and loop limits are
+  enforced, and success is returned only after durable queueing (G159; D105).
 - `policy show` now accepts positional scopes: `ACCOUNT`, `ACCOUNT MAILBOX`,
   and `ACCOUNT MAILBOX OPTION`. `config show` prints startup settings and
   accounts as aligned tables, `config show OPTION` prints one value, and
@@ -79,13 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   option/value tables with friendly units; `--json` keeps the existing
   machine-readable output. Configuration files continue to use underscore
   keys (G156; D102).
-- `policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl` now
-  manage `secret_memory_ttl_seconds` in the shared configuration file. The
-  aliases `secret_ttl`, `sttl`, `ttl`, and `secret_memory_ttl_seconds` are
-  accepted; account and mailbox scopes reject the option. A running server
-  reloads the value, reloading to zero clears retained finite-lifetime entries,
-  and the credential reaper now runs even when the startup value is zero
-  (G155; D101).
+- The credential reaper now runs even when the startup retention value is
+  zero, so a reload from zero to a positive value is honored (G155; D101).
 - A client-demanded mailbox synchronization now counts as background work for
   interactive priority. It uses only unreserved connection capacity, yields
   between metadata batches when an interactive body fetch is waiting, and

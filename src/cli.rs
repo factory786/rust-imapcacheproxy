@@ -523,14 +523,16 @@ const CONFIG_OPTION_HELP: &str = r#"Configuration options (global config file on
   cached-only-serving                     true/false       Serve retained cached-only accounts
   log-level                               FILTER           Default log filter
   control-socket                          PATH             Unix control socket path
+  secret-ttl                              SECONDS          Retain submitted passwords in encrypted memory; 0 = disabled
 
 Examples:
   imapcacheproxy config set polling-interval-seconds 120 --yes
   imapcacheproxy config set log-level debug --yes
+  imapcacheproxy config set secret-ttl 3600 --yes
   imapcacheproxy config unset polling-interval-seconds --yes
 
-Run `imapcacheproxy config show` to see effective values. These are startup
-settings; restart the server after changing them.
+Run `imapcacheproxy config show` to see effective values. Most settings apply
+after restart; `secret-ttl` reloads the running server immediately.
 "#;
 
 #[derive(Args, Debug, Clone)]
@@ -581,7 +583,6 @@ const POLICY_OPTION_HELP: &str = r#"Policy options (use hyphens, not underscores
   interactive-max-bytes             global, account, mailbox  Largest interactive body; 0 = unlimited
   content-retention-days            global, account, mailbox  Evict content older than this many days; 0 = disabled
   storage-limit-bytes               global, mailbox           Evict oldest content above this size; 0 = unlimited
-  secret-ttl                        global                    Retain submitted passwords in encrypted memory; 0 = disabled
 
 Scopes:
   -g OPTION VALUE                  Update global defaults in the configuration file
@@ -592,7 +593,6 @@ For `policy unset`, omit VALUE.
 
 Examples:
   imapcacheproxy policy set -g headers-recent-days 365 --yes
-  imapcacheproxy policy set -g secret-ttl 3600 --yes
   imapcacheproxy policy set work -a download-recent-days 14 --yes
   imapcacheproxy policy set work INBOX download-on-demand false --yes
   imapcacheproxy policy unset work INBOX storage-limit-bytes --yes

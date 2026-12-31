@@ -89,10 +89,17 @@ storage-path = "/tmp/imapcacheproxy-data/messages"
             ConfigValue::String("debug".to_string()),
         )
         .unwrap();
+        set_global_config(
+            &path,
+            ConfigOption::SecretMemoryTtlSeconds,
+            ConfigValue::U64(3600),
+        )
+        .unwrap();
         let config = load_config_file(&path).unwrap();
         assert_eq!(config.polling_interval.as_secs(), 120);
         assert!(config.cached_only_serving);
         assert_eq!(config.log_level, "debug");
+        assert_eq!(config.secret_memory_ttl.as_secs(), 3600);
         let contents = fs::read_to_string(&path).unwrap();
         assert!(contents.contains("user = \"alice\""), "{contents}");
         assert!(
@@ -103,10 +110,12 @@ storage-path = "/tmp/imapcacheproxy-data/messages"
         unset_global_config(&path, ConfigOption::PollingIntervalSeconds).unwrap();
         unset_global_config(&path, ConfigOption::CachedOnlyServing).unwrap();
         unset_global_config(&path, ConfigOption::LogLevel).unwrap();
+        unset_global_config(&path, ConfigOption::SecretMemoryTtlSeconds).unwrap();
         let config = load_config_file(&path).unwrap();
         assert_eq!(config.polling_interval.as_secs(), 300);
         assert!(!config.cached_only_serving);
         assert_eq!(config.log_level, "info");
+        assert_eq!(config.secret_memory_ttl.as_secs(), 0);
         fs::remove_file(path).unwrap();
     }
 

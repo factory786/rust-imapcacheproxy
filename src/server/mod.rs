@@ -249,7 +249,10 @@ pub async fn bind_with_sync_demand(
     })
 }
 
-fn load_server_tls(cert: &std::path::Path, key: &std::path::Path) -> Result<rustls::ServerConfig> {
+pub(crate) fn load_server_tls(
+    cert: &std::path::Path,
+    key: &std::path::Path,
+) -> Result<rustls::ServerConfig> {
     let cert_file = File::open(cert)
         .map_err(|error| Error::Tls(format!("open TLS certificate {}: {error}", cert.display())))?;
     let certificates = rustls_pemfile::certs(&mut BufReader::new(cert_file))

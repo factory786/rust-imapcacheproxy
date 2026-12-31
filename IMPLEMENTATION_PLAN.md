@@ -1643,9 +1643,11 @@ and revisit conditions are in `DECISIONS.md`.
 | 41 | Optional encrypted password retention in process memory | G152 | ✅ Complete | D098 |
 | 42 | Positional policy CLI and global configuration editing | G153 | ✅ Complete | D099 |
 | 43 | Demand-driven sync yields to interactive content fetch | G154 | ✅ Complete | D100 |
-| 44 | Manage secret memory TTL through the policy CLI | G155 | ✅ Complete | D101 |
+| 44 | Manage secret memory TTL through the policy CLI | G155 | ⏸️ Deferred (superseded by milestone 47) | D101, D104 |
 | 45 | Policy CLI discoverability and readable policy tables | G156 | ✅ Complete | D102 |
 | 46 | Scoped policy display and global config CLI | G157 | ✅ Complete | D103 |
+| 47 | Move secret TTL management to the global config CLI | G158 | ✅ Complete | D104 |
+| 48 | SMTP submission multiplexer listener | G159 | ✅ Complete | D105 |
 
 Milestone 39 exit condition: the native operator GUI and one-shot prompt run
 from a representative Guix package using its declared graphical inputs, with
@@ -1679,12 +1681,11 @@ into the pool, and requeues the demand. The interactive fetch reuses the
 session within `interactive_max_wait_seconds` instead of failing with
 `NO [UNAVAILABLE]`. G154 is implemented and validated.
 
-Milestone 44 exit condition: `policy set -g secret-ttl SECONDS` and
-`policy unset -g secret-ttl` edit the top-level `secret_memory_ttl_seconds`
-key in the shared configuration file, accept the documented aliases, reject
-account and mailbox scope, and update a running server's retention window on
-reload. The credential reaper runs even when the startup value is zero. G155 is
-implemented and validated.
+Milestone 44 exit condition: deferred. G155 originally placed `secret-ttl` in
+the policy CLI. The operator withdrew that placement because the value is a
+global configuration setting, not an account or mailbox policy field. The
+credential retention behavior and command surface are delivered by G158 in
+milestone 47.
 
 Milestone 45 exit condition: `policy set -h` and `policy unset -h` list every
 policy option with its scope and description, using hyphenated names. `policy
@@ -1698,6 +1699,25 @@ settings and accounts as tables, `config show OPTION` prints one value, and
 `config set`/`config unset` edit and validate non-secret global startup
 settings. G157 is implemented and validated.
 
+Milestone 47 exit condition: `config set secret-ttl SECONDS` and
+`config unset secret-ttl` edit the top-level `secret_memory_ttl_seconds` key,
+`config show` lists and prints it, and the policy command surface no longer
+accepts or displays it. A running server reloads the value immediately. G158 is
+implemented and validated.
+
+Milestone 48 exit condition: an optional SMTP submission listener accepts
+messages, routes a normalized `From` mailbox to exactly one matching account
+SMTP profile, queues through the M1-service, and uses an explicitly enabled
+global fallback only with a warning notification. The listener is loopback-only,
+starts only with `enabled = true`, requires SMTP AUTH using the local IMAP
+credentials, never acts as an open relay, enforces message and recipient limits,
+and returns success only after durable queueing. The global fallback uses a
+dedicated M1-owned global Outbox. D105 is decided: global fallback may send to
+any recipient for the authenticated local user, account identities must be
+unique, `From` and `MAIL FROM` must normalize to the same mailbox for account
+routing, and fallback rewrites the envelope sender to the fallback `from`.
+G159 is implemented and validated.
+
 Milestone 40 exit condition: the effective global, account, and mailbox policy
 resolves and reloads atomically; background sync stores message-list metadata
 for all messages, raw headers for the 365-day default window, and complete
@@ -1710,8 +1730,10 @@ reset, and validate all policy scopes; the native and web GUI policy dashboards
 use the same policy service; and the planner boundary is documented and tested
 without implementing content-based rules.
 
-Milestones 10–39, 41, 42, 43, 44, 45, and 46 are complete. Milestone 40 remains open for its
-GUI and end-to-end validation goals. The operator confirmed that Sent Items displays
+Milestones 10–39, 41, 42, 43, 45, 46, and 47 are complete. Milestone 40
+remains open for its GUI and end-to-end validation goals. Milestone 44 is
+deferred and superseded by milestone 47. Milestone 48 is complete; G159 is
+implemented and validated. The operator confirmed that Sent Items displays
 messages, completing G128 and milestone 30. Milestone 24's encrypted vault
 and Milestone 25's multi-user vault were removed by G124. Milestone 27 replaces
 them with runtime-only upstream credentials and one local IMAP login. Milestone
@@ -1971,6 +1993,24 @@ implementation.
   complete; see the 2026-12-15 entry above.
 
 ### 16.2 Milestone decision log
+
+2026-12-30: D105 decided for G159. The listener uses exactly one selected
+transport mode, explicit `enabled = true`, loopback binding, and SMTP AUTH with
+`IMAPCACHEPROXY_LOCAL_USER`/`IMAPCACHEPROXY_LOCAL_PASSWORD`. Account SMTP
+identities are normalized and unique; `From` and `MAIL FROM` must match for
+account routing. Global fallback uses a dedicated M1-owned Outbox, may send to
+any recipient for the authenticated local user, preserves the `From` header,
+and sets the envelope sender to the fallback `from`. No implementation code has
+been written.
+
+2026-12-30: Interactive requirement capture for the proposed SMTP submission
+multiplexer (operator request). Append milestone 48 and G159 after milestone
+47; no existing milestone scope or order changes. The requirement defines
+optional listener activation, account routing by normalized `From` mailbox,
+per-account SMTP credential fallback, and a global fallback SMTP profile with a
+warning notification. D105 records the routing intent and the unresolved
+security and activation questions. No implementation code is authorized until
+the operator answers them.
 
 2026-12-30: Interactive planning amendment for Milestone 40 (operator request).
 Append Milestone 40 and goals G145–G151 after Milestone 39; no existing

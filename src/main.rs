@@ -26,11 +26,16 @@ use imapcacheproxy::internal::imap_sync::{bind as bind_sync, SyncServerConfig};
 #[cfg(unix)]
 use imapcacheproxy::internal::rpc::{bind as bind_rpc, RpcServerConfig};
 use imapcacheproxy::mailbox::{Account, AccountId, AccountStatus, AuthReference, Mailbox};
-use imapcacheproxy::notifications::{DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink};
+use imapcacheproxy::notifications::{
+    DesktopNoticeSink, Notice, NoticeSeverity, NoticeSink, NotificationService,
+};
 use imapcacheproxy::secrets::SecretInput;
 use imapcacheproxy::server::{EnvPasswordAuthenticator, ServerConfig};
 use imapcacheproxy::service::{MailboxService, UpstreamContentSource};
-use imapcacheproxy::smtp::{start_outbox_worker, OutboxAccount};
+use imapcacheproxy::smtp::{
+    bind_smtp_listener, start_outbox_worker_with_global, GlobalOutboxRoute, OutboxAccount,
+    SmtpFallbackRoute, SmtpRoute,
+};
 use imapcacheproxy::storage::{
     evict_content_with_policies, measure_storage, recover_storage, FilesystemMessageStore,
     MessageStore, RetentionPolicy,
@@ -484,7 +489,6 @@ const POLICY_DISPLAY_FIELDS: &[(&str, &str)] = &[
     ("content_retention_days", "content-retention-days"),
     ("storage_limit_bytes", "storage-limit-bytes"),
     ("local_move_policy", "local-move-policy"),
-    ("secret_memory_ttl_seconds", "secret-ttl"),
 ];
 
 fn policy_table_lines(policy: &serde_json::Value, indent: &str) -> Vec<String> {
@@ -528,10 +532,6 @@ fn format_policy_value(key: &str, value: &serde_json::Value) -> String {
         "interactive_max_bytes" | "storage_limit_bytes" => match value.as_u64() {
             Some(0) | None => "unlimited".to_string(),
             Some(bytes) => format_bytes(bytes),
-        },
-        "secret_memory_ttl_seconds" => match value.as_u64() {
-            Some(0) | None => "disabled".to_string(),
-            Some(seconds) => format_seconds(seconds),
         },
         "download_on_demand" | "interactive_priority" => value
             .as_bool()
@@ -844,6 +844,7 @@ const CONFIG_OPTIONS: &[ConfigOption] = &[
     ConfigOption::CachedOnlyServing,
     ConfigOption::LogLevel,
     ConfigOption::ControlSocket,
+    ConfigOption::SecretMemoryTtlSeconds,
 ];
 
 fn show_config(args: &imapcacheproxy::cli::ConfigShowArgs) -> Result<()> {
@@ -935,10 +936,6 @@ fn show_config(args: &imapcacheproxy::cli::ConfigShowArgs) -> Result<()> {
             format_bytes(config.rpc_max_frame_bytes),
         ],
         vec![
-            "secret-ttl".to_string(),
-            format_ttl(config.secret_memory_ttl.as_secs()),
-        ],
-        vec![
             "content-retention-days".to_string(),
             config
                 .retention
@@ -997,7 +994,7 @@ fn show_config(args: &imapcacheproxy::cli::ConfigShowArgs) -> Result<()> {
     Ok(())
 }
 
-fn config_set(args: &imapcacheproxy::cli::ConfigSetArgs) -> Result<()> {
+async fn config_set(args: &imapcacheproxy::cli::ConfigSetArgs) -> Result<()> {
     if !args.yes {
         anyhow::bail!("config set updates the configuration; pass --yes to confirm");
     }
@@ -1006,11 +1003,16 @@ fn config_set(args: &imapcacheproxy::cli::ConfigSetArgs) -> Result<()> {
     let (path, _) = args.file.source()?;
     set_global_config(&path, option, value.clone())?;
     println!("{} set to {} in {}", option.name(), value, path.display());
-    println!("restart the server to apply this setting");
+    if option == ConfigOption::SecretMemoryTtlSeconds {
+        reload_policy_runtime(&load_config_file(&path)?).await?;
+        println!("a running server applies the new retention window immediately");
+    } else {
+        println!("restart the server to apply this setting");
+    }
     Ok(())
 }
 
-fn config_unset(args: &imapcacheproxy::cli::ConfigUnsetArgs) -> Result<()> {
+async fn config_unset(args: &imapcacheproxy::cli::ConfigUnsetArgs) -> Result<()> {
     if !args.yes {
         anyhow::bail!("config unset updates the configuration; pass --yes to confirm");
     }
@@ -1018,7 +1020,12 @@ fn config_unset(args: &imapcacheproxy::cli::ConfigUnsetArgs) -> Result<()> {
     let (path, _) = args.file.source()?;
     unset_global_config(&path, option)?;
     println!("{} unset in {}", option.name(), path.display());
-    println!("the default applies on the next server start");
+    if option == ConfigOption::SecretMemoryTtlSeconds {
+        reload_policy_runtime(&load_config_file(&path)?).await?;
+        println!("a running server applies the new retention window immediately");
+    } else {
+        println!("the default applies on the next server start");
+    }
     Ok(())
 }
 
@@ -1041,6 +1048,9 @@ fn config_option_value(config: &Config, option: ConfigOption) -> serde_json::Val
             .control_socket
             .as_ref()
             .map(|path| path.display().to_string())),
+        ConfigOption::SecretMemoryTtlSeconds => {
+            serde_json::json!(config.secret_memory_ttl.as_secs())
+        }
     }
 }
 
@@ -1070,6 +1080,10 @@ fn format_config_option_value(option: ConfigOption, value: &serde_json::Value) -
             value.as_str().unwrap_or_default().to_string()
         }
         ConfigOption::ControlSocket => value.as_str().unwrap_or("disabled").to_string(),
+        ConfigOption::SecretMemoryTtlSeconds => value
+            .as_u64()
+            .map(format_ttl)
+            .unwrap_or_else(|| value.to_string()),
         _ => value.to_string(),
     }
 }
@@ -1996,13 +2010,7 @@ async fn policy_show(args: &imapcacheproxy::cli::PolicyShowArgs) -> Result<()> {
             })
         })
         .collect::<Vec<_>>();
-    let mut global = policy_json(policies.global_policy());
-    if let Some(object) = global.as_object_mut() {
-        object.insert(
-            "secret_memory_ttl_seconds".to_string(),
-            serde_json::json!(config.secret_memory_ttl.as_secs()),
-        );
-    }
+    let global = policy_json(policies.global_policy());
     if args.output.json {
         match &target {
             PolicyShowTarget::All => println!(
@@ -2443,8 +2451,8 @@ async fn main() -> Result<()> {
         },
         Some(Command::Config { command }) => match command {
             ConfigCommand::Show(args) => show_config(&args),
-            ConfigCommand::Set(args) => config_set(&args),
-            ConfigCommand::Unset(args) => config_unset(&args),
+            ConfigCommand::Set(args) => config_set(&args).await,
+            ConfigCommand::Unset(args) => config_unset(&args).await,
             ConfigCommand::Validate(args) => check_config(&args),
         },
         Some(Command::Account { command }) => match command {
@@ -3126,6 +3134,8 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         .account_configs()
         .await
         .context("failed to reload account definitions after authentication")?;
+    imapcacheproxy::config::validate_smtp_identities(&account_configs)
+        .context("validate account SMTP identities")?;
     let password_vault = Arc::new(imapcacheproxy::keyring::SecretServiceVault::default());
     activate_environment_credentials(
         &database,
@@ -3175,6 +3185,11 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         Ok(count) => log::info!("outbox recovery: requeued {count} interrupted message(s)"),
         Err(error) => log::warn!("outbox recovery failed: {error}"),
     }
+    match service.recover_interrupted_global_outbox().await {
+        Ok(0) => {}
+        Ok(count) => log::info!("global outbox recovery: requeued {count} interrupted message(s)"),
+        Err(error) => log::warn!("global outbox recovery failed: {error}"),
+    }
     let outbox_worker = if mode != RunMode::Full {
         None
     } else {
@@ -3206,16 +3221,34 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
                         auth_reference,
                     });
                 }
-                if outbox_accounts.is_empty() {
+                let global_route = config
+                    .smtp_fallback
+                    .as_ref()
+                    .filter(|fallback| fallback.enabled)
+                    .map(|fallback| {
+                        let reference = if fallback.smtp.auth_reference.trim().is_empty() {
+                            "global-smtp"
+                        } else {
+                            fallback.smtp.auth_reference.as_str()
+                        };
+                        Ok::<GlobalOutboxRoute, anyhow::Error>(GlobalOutboxRoute {
+                            smtp: fallback.smtp.clone(),
+                            auth_reference: AuthReference::new(reference)?,
+                        })
+                    })
+                    .transpose()?;
+                if outbox_accounts.is_empty() && global_route.is_none() {
                     None
                 } else {
                     log::info!(
-                        "outbox worker: {} account(s), polling every 30s",
-                        outbox_accounts.len()
+                        "outbox worker: {} account(s), global fallback: {}, polling every 30s",
+                        outbox_accounts.len(),
+                        global_route.is_some()
                     );
-                    Some(start_outbox_worker(
+                    Some(start_outbox_worker_with_global(
                         Arc::clone(&service),
                         outbox_accounts,
+                        global_route,
                         Arc::clone(&credentials),
                         tls,
                         Duration::from_secs(30),
@@ -3368,6 +3401,55 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
         EnvPasswordAuthenticator::from_env(local_user.clone(), allowed_ids)
             .context("local IMAP authentication configuration")?,
     );
+    let smtp_routes = account_configs
+        .iter()
+        .filter_map(|configured| {
+            let smtp = configured.smtp.as_ref()?;
+            let (_, account_id) = account_ids
+                .iter()
+                .find(|(name, _)| name == &configured.name)?;
+            let identity = imapcacheproxy::config::parse_smtp_mailbox(&smtp.from).ok()?;
+            Some(SmtpRoute {
+                account: *account_id,
+                outbox_name: format!("{}/Outbox", configured.name),
+                identity,
+            })
+        })
+        .collect::<Vec<_>>();
+    let smtp_fallback_route = config
+        .smtp_fallback
+        .as_ref()
+        .filter(|fallback| fallback.enabled)
+        .map(|fallback| {
+            Ok::<SmtpFallbackRoute, anyhow::Error>(SmtpFallbackRoute {
+                envelope_from: imapcacheproxy::config::parse_smtp_mailbox(&fallback.smtp.from)?,
+            })
+        })
+        .transpose()?;
+    let smtp_listener = if config.smtp_listener.enabled {
+        let notifications = Arc::new(NotificationService::desktop(Duration::ZERO));
+        Some(
+            bind_smtp_listener(
+                config.smtp_listener.clone(),
+                Arc::clone(&service),
+                auth.clone(),
+                smtp_routes,
+                smtp_fallback_route,
+                notifications,
+            )
+            .await
+            .context("failed to start SMTP submission listener")?,
+        )
+    } else {
+        None
+    };
+    if let Some(listener) = &smtp_listener {
+        println!(
+            "imapcacheproxy: SMTP submission listener ready at {}",
+            listener.local_addr
+        );
+        log::info!("SMTP submission listener: {}", listener.local_addr);
+    }
     let _control_task = if mode == RunMode::Full {
         let control_runtime = Arc::new(ControlRuntime::new(
             imapcacheproxy::control::ControlRuntimeConfig {
@@ -3477,6 +3559,9 @@ async fn run_server(config: Config, mode: RunMode) -> Result<()> {
     if let Some(runtime) = outbox_worker {
         runtime.request_shutdown();
     }
+    if let Some(listener) = &smtp_listener {
+        listener.request_shutdown();
+    }
     if let Some(task) = policy_reload {
         task.abort();
     }
@@ -3504,8 +3589,7 @@ mod tests {
             "interactive_reserve_connections": 1,
             "content_retention_days": null,
             "storage_limit_bytes": 4096,
-            "local_move_policy": "reject",
-            "secret_memory_ttl_seconds": 3600
+            "local_move_policy": "reject"
         });
         let table = policy_table_lines(&policy, "").join("\n");
         assert!(table.contains("headers-recent-days"), "{table}");
@@ -3516,8 +3600,6 @@ mod tests {
         assert!(table.contains("365 days"), "{table}");
         assert!(table.contains("interactive-priority"), "{table}");
         assert!(table.contains("no"), "{table}");
-        assert!(table.contains("secret-ttl"), "{table}");
-        assert!(table.contains("1 h"), "{table}");
         assert!(table.contains("4 KiB"), "{table}");
         assert!(!table.contains('{'), "{table}");
         assert!(!table.contains("headers_recent_days"), "{table}");

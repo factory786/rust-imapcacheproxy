@@ -5631,51 +5631,31 @@ that bound still returns `NO [UNAVAILABLE]`.
 
 ---
 
-## G155 — Manage secret memory TTL through the policy CLI ✅ Achieved
+## G155 — Manage secret memory TTL through the policy CLI ⏸️ Deferred
 
-**Decision links:** D101. **Milestone:** 44. **Dependencies:** G152, G153.
+**Decision links:** D101, D104. **Milestone:** 44 (deferred). **Dependencies:** G152, G153.
 **Requirements/design:** `REQUIREMENTS.md` §11.2; `DESIGN.md` §10.4.2.
 
-**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with the
-same global policy command used for other configuration defaults, using a short
-option name.
+**Goal:** Let the operator set and clear `secret_memory_ttl_seconds` with a
+global CLI command using a short option name.
 
-**Acceptance criteria:**
-- `policy set -g secret-ttl SECONDS` writes the top-level
-  `secret_memory_ttl_seconds` key in the selected configuration file.
-- `policy unset -g secret-ttl` removes the key.
-- `secret-ttl`, `secret_ttl`, `sttl`, `ttl`, and
-  `secret_memory_ttl_seconds` are accepted.
-- Account and mailbox scope reject the option.
-- A running server reloads the value and applies it to new credential
-  retention decisions.
-- The credential reaper runs after a reload from zero to a positive value.
+**Status:** `⏸️ Deferred` (2026-12-30). The operator rejected the policy-CLI
+placement because the value is a global configuration setting, not an account
+or mailbox policy field. The feature remains and is delivered through the
+configuration CLI by G158/D104. Milestone 44 is deferred; milestone 47 replaces
+its CLI placement.
 
-**Status:** `✅ Achieved` (2026-12-30).
-
-**Implementation evidence:**
-- `src/config/policy_command.rs` adds `PolicyOption::SecretMemoryTtlSeconds`
-  with aliases, global-only scope, and the top-level configuration key.
+**Historical implementation evidence (superseded by G158):**
+- G155 originally added `PolicyOption::SecretMemoryTtlSeconds` to
+  `src/config/policy_command.rs` and exposed it through `policy set` and
+  `policy show`.
 - `src/control.rs` stores the runtime TTL in an atomic and updates it during
   control-plane reload from the configuration source.
-- `src/main.rs` always starts the credential reaper, exposes the setting in
-  `config show`, and includes it in `policy show`.
-- `README.md`, `REQUIREMENTS.md`, and `DESIGN.md` document the CLI.
-
-**Tests:**
-- `config::policy_command::tests::parses_secret_ttl_aliases_at_global_scope_only`
-- `control::tests::reload_reads_global_policy_from_the_config_source`
-- `auth::tests::clear_expiring_keeps_non_expiring_credentials`
-- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
-
-**Validation (2026-12-30):** `cargo fmt --all --check`,
-`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
-passed. The full suite reported 468 passed, 0 failed, and 1 ignored.
+- G158 removes the policy option and moves the command surface to
+  `config set`, `config unset`, and `config show`.
 
 **Limitations:** The setting is global-only. It does not change the existing
-threat model: a full process-memory compromise still recovers the sealing key.
-
----
+credential storage model or per-account authentication behavior.
 
 ## G156 — Policy CLI discoverability and readable policy tables ✅ Achieved
 
@@ -5768,10 +5748,173 @@ and manage non-secret global startup settings through `config set` and
 `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
 passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
 
-**Limitations:** `config set` manages non-secret startup settings only. It does
-not edit credentials, tokens, database paths, storage paths, TLS paths, or
-internal listener settings. Startup settings apply after restart; policy
-changes continue to reload through the control socket.
+**Limitations:** `config set` manages global settings only. It does not edit
+credentials, tokens, database paths, storage paths, TLS paths, or internal
+listener settings. Most startup settings apply after restart; policy changes
+continue to reload through the control socket. `secret-ttl` was added to this
+surface by G158.
+
+---
+
+## G158 — Move secret TTL management to the global config CLI ✅ Achieved
+
+**Decision links:** D104. **Milestone:** 47. **Dependencies:** G152, G155, G157.
+**Requirements/design:** `REQUIREMENTS.md` §4.1.2, §11.2; `DESIGN.md` §3.9,
+§10.4.2.
+
+**Goal:** Manage `secret_memory_ttl_seconds` through `config set`, `config
+unset`, and `config show`, and remove it from the policy command surface.
+
+**Acceptance criteria:**
+- `config set secret-ttl SECONDS` writes the top-level
+  `secret_memory_ttl_seconds` key in the selected configuration file.
+- `config unset secret-ttl` removes the key.
+- `config show` lists `secret-ttl` as an editable configuration setting, and
+  `config show secret-ttl` prints its effective value.
+- `config set -h` lists `secret-ttl`.
+- `policy set`, `policy unset`, and `policy show` no longer accept or display
+  `secret-ttl`.
+- A running server reloads the value immediately, including clearing retained
+  finite-lifetime entries when set to zero.
+
+**Status:** `✅ Achieved` (2026-12-30).
+
+**Implementation evidence:**
+- `src/config/config_command.rs` adds
+  `ConfigOption::SecretMemoryTtlSeconds`, aliases, and parsing.
+- `src/main.rs` includes it in `config show`, renders it with friendly units,
+  and reloads the control plane after `config set`/`config unset`.
+- `src/config/policy_command.rs` removes the policy option and its aliases.
+- `src/cli.rs` moves the help entry and example to `config set -h`.
+
+**Tests:**
+- `config::config_command::tests::parses_hyphenated_names_and_values`
+- `tests/control_plane.rs::policy_set_global_edits_the_shared_config_file`
+- `tests/control_plane.rs::policy_set_help_lists_hyphenated_options_and_scopes`
+- `tests/control_plane.rs::config_set_help_lists_hyphenated_options`
+- `tests/control_plane.rs::config_show_prints_tables_and_single_values`
+
+**Validation (2026-12-30):** `cargo fmt --all --check`,
+`cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test`
+passed. The full suite reported 478 passed, 0 failed, and 1 ignored.
+
+**Limitations:** The setting remains global-only and is not a policy field.
+
+---
+
+## G159 — SMTP submission multiplexer listener ✅ Achieved
+
+**Decision links:** D105. **Milestone:** 48. **Dependencies:** G93, G152, G158.
+**Requirements/design:** `REQUIREMENTS.md` §9.1; `DESIGN.md` §10.1, §11.1.6.
+
+**Goal:** Accept messages on an optional SMTP submission listener, route each
+message by its normalized `From` address to the matching account SMTP profile,
+and use an explicitly enabled global fallback profile with a warning
+notification when no account matches.
+
+**Acceptance criteria:**
+- A global `[smtp_listener]` block configures the listener, but it starts only
+  when `enabled = true` is explicit.
+- The listener binds only to a configured loopback address and port and rejects
+  a non-loopback address.
+- The listener requires SMTP AUTH with `IMAPCACHEPROXY_LOCAL_USER` and
+  `IMAPCACHEPROXY_LOCAL_PASSWORD`; anonymous submission is rejected.
+- Exactly one transport mode is selected: plaintext, STARTTLS, or implicit TLS.
+  TLS requires a configured certificate and key.
+- Account SMTP identities are parsed, normalized, and required to be unique at
+  configuration load; duplicate identities fail validation.
+- A message whose single normalized `From` mailbox matches one account's
+  `[accounts.smtp].from` is durably queued in that account's Outbox and
+  submitted through that account's SMTP profile.
+- `MAIL FROM` must normalize to the same mailbox as `From` for account routing;
+  a mismatch is rejected.
+- Matching strips display names, trims, and ASCII-lowercases the address. Alias,
+  plus-address, wildcard, and fuzzy matching are not supported.
+- SMTP username and credential reference fall back to the account IMAP values
+  when the SMTP-specific values are empty.
+- A message with no matching account uses the global fallback profile only when
+  it is configured and enabled, and emits a warning notification.
+- Global fallback preserves the `From` header and uses the fallback profile's
+  `from` address as the envelope sender.
+- An authenticated local user may send to any recipient through the global
+  fallback; no recipient allowlist is required in the first version.
+- A message with no matching account and no global fallback is rejected with a
+  permanent SMTP error.
+- Multiple account matches are rejected as ambiguous.
+- The listener uses SMTP envelope recipients from `RCPT TO` and preserves
+  message headers.
+- SMTP success is returned only after the message and queue record are durably
+  stored.
+- The listener uses the M1-service typed API and never accesses the metadata
+  database or message store directly.
+- The global fallback uses a dedicated M1-owned global Outbox, not an account
+  Outbox.
+- The listener is not an open relay. SMTP AUTH with the local credentials is
+  required; loopback binding alone is not authorization. Global fallback is
+  available only to authenticated local users and keeps recipient and rate
+  limits.
+- Message size, recipient count, rate, and submission-loop limits are enforced.
+- Fallback warnings contain the sender address and no message content or
+  credentials.
+
+**Status:** `✅ Achieved` (2026-12-30). D105 is decided and implemented.
+
+**Commit:** `af4e7f1b54cd2cee93533b2cb2ada3094d5593c6` on
+`feature/G159-smtp-submission-multiplexer`.
+
+**Implementation evidence:**
+- `src/smtp/server.rs` implements the inbound SMTP submission listener with
+  `EHLO`/`HELO`, `AUTH PLAIN`/`AUTH LOGIN`, `STARTTLS`, implicit TLS,
+  `MAIL FROM`, `RCPT TO`, `DATA`, `RSET`, `NOOP`, and `QUIT`. It enforces
+  loopback-only binding, one transport mode, message size, recipient count,
+  per-listener submission rate, and durable queueing before `250`.
+- `src/config/settings.rs` adds `SmtpListenerConfig`, `SmtpFallbackConfig`,
+  SMTP identity parsing/normalization, duplicate-identity validation, loopback
+  validation, fallback credential-reference validation, and submission-loop
+  rejection when an account or fallback SMTP profile points at the listener. `src/config/file.rs`
+  parses the global `[smtp_listener]` and `[smtp_fallback]` blocks.
+- `src/main.rs` starts the listener only when `enabled = true`, builds account
+  routes from `[accounts.smtp].from`, passes the local IMAP authenticator,
+  starts the global fallback worker, and recovers interrupted global Outbox
+  submissions on startup.
+- `src/service.rs` exposes the M1-service typed operations
+  `append_outbox_message`, `enqueue_global_outbox`, and the global Outbox state
+  transitions. The listener never accesses the database or message store.
+- `src/database/global_outbox.rs`, `src/database/entities/global_outbox.rs`,
+  and `src/database/migrations/m20261230_000012_create_global_outbox.rs` add
+  the durable global Outbox and its due/claim/submitted/retry/failed states.
+- `src/smtp/worker.rs` adds `GlobalOutboxRoute` and
+  `submit_due_global_outbox`, and starts account plus global submission from the
+  same worker lifecycle.
+- `src/smtp/mod.rs` exports the listener, route, fallback, and worker APIs.
+
+**Tests:**
+- `tests/smtp_listener.rs`: authentication is required before `MAIL FROM`;
+  account identity routing reaches the account Outbox; `MAIL FROM`/`From`
+  mismatch is rejected; unmatched senders use the global Outbox and emit a
+  warning; no-fallback unmatched senders get a permanent error; recipient and
+  message-size limits are enforced; the submission rate limit is enforced;
+  implicit TLS and STARTTLS both work.
+- `src/smtp/worker.rs` tests: `submits_due_global_outbox_message` verifies
+  global fallback submission through a fake SMTP server, and
+  `startup_requeues_interrupted_global_submissions` verifies restart recovery.
+- `src/config/file.rs` and `src/config/settings.rs` tests: global SMTP listener
+  and fallback parsing, non-loopback rejection, TLS certificate requirement,
+  duplicate identities, address normalization, and fallback credential
+  validation.
+
+**Validation:** `cargo fmt --check`; `cargo check`;
+`cargo clippy --all-targets --all-features -- -D warnings`; `cargo test`
+(496 passed, 0 failed, 1 ignored: the explicit real-client test).
+The validation commands were run with `IMAPCACHEPROXY_GUI_SYSTEM_LIBS=1` because
+this environment has no X11 pkg-config development files.
+
+**Limitations:** The listener is an optional local submission endpoint, not an
+Internet-facing MTA. It has no recipient allowlist for authenticated local
+users, no SPF/DKIM/DMARC handling, no delivery-status notifications, and no
+runtime reload of account SMTP routes; restart the process after changing
+account identities or listener settings. Submitted messages remain in the
+account Outbox or global Outbox with their final status.
 
 ---
 

@@ -1298,17 +1298,16 @@ The CLI, native GUI, and web GUI use the same policy service:
 - All mutations validate before writing and deliver the change through the
   control socket when the server is running.
 - `policy validate` checks without writing.
-- `policy set -g secret-ttl SECONDS` manages the global credential retention
-  window described in §10.4.2. `policy set -h` lists every option with its
-  scope and description.
+- `policy set -h` lists every option with its scope and description.
 - `config show` prints an aligned table of resolved startup settings and
   accounts. `config show OPTION` prints one value; `--json` keeps the
   machine-readable form.
 - `config set OPTION VALUE` and `config unset OPTION` edit the global
   configuration file. They cover non-secret startup settings such as
   `local-addr`, `max-fetch-bytes`, `max-concurrent-fetches`, polling and
-  reconciliation intervals, `cached-only-serving`, `log-level`, and
-  `control-socket`. Startup settings apply after restart; policy changes reload
+  reconciliation intervals, `cached-only-serving`, `log-level`,
+  `control-socket`, and `secret-ttl`. Most settings apply after restart;
+  `secret-ttl` reloads the running server immediately. Policy changes reload
   through the control socket.
 - `config set -h` lists every startup option with its value type and
   description. The editor validates the whole configuration file before
@@ -1787,8 +1786,12 @@ Required handling:
 6. Accept the residual risk that a compromised service account or root can read
    cached mail and queued Outbox messages. The application does not defend
    against a compromised host.
+7. The SMTP submission multiplexer (§11.1.6) adds an inbound SMTP trust
+   boundary. It must not be enabled as an unauthenticated relay. Its
+   client authentication, fallback authorization, bind defaults, and recipient
+   restrictions must be resolved under D105 before implementation.
 
-**Decision references:** D012, D023, D033, D034.
+**Decision references:** D012, D023, D033, D034, D105.
 
 ## 10.2 Local TLS security review (G109)
 
@@ -2060,14 +2063,15 @@ connections may reuse it without unlocking Secret Service. A periodic reaper
 removes expired entries, and lookups also reject them. The TTL is fixed, not
 sliding. Zero is the default and preserves the one-use path.
 
-The setting is managed through the global policy CLI:
-`policy set -g secret-ttl SECONDS --yes` and
-`policy unset -g secret-ttl --yes`. `secret-ttl`, `secret_ttl`, `sttl`, `ttl`,
+The setting is managed through the global configuration CLI:
+`config set secret-ttl SECONDS --yes` and
+`config unset secret-ttl --yes`. `secret-ttl`, `secret_ttl`, `sttl`, `ttl`,
 and `secret_memory_ttl_seconds` are accepted aliases. The command edits the
-top-level TOML key in the same configuration file as the other global defaults,
-and the running control plane reloads it. Reloading to zero also removes every
-finite-lifetime credential entry. The reaper runs even when the startup value
-is zero so a reload from zero to positive is honored.
+top-level TOML key in the configuration file, and the running control plane
+reloads it immediately. Reloading to zero also removes every finite-lifetime
+credential entry. The reaper runs even when the startup value is zero so a
+reload from zero to positive is honored. This is a global configuration
+setting, not a policy field, so `policy set` rejects `secret-ttl`.
 
 The sealing construction is defined in `src/auth/secret_memory.rs`. A
 256-bit key is generated from `rand::rngs::OsRng` once per process and held in
@@ -2394,6 +2398,67 @@ content or credentials. The web dashboard keeps the existing loopback,
 session-token, CSRF-header, and content-security-policy protections.
 
 **Decision references:** D091, D096.
+
+## 11.1.6 SMTP submission multiplexer listener
+
+This component is implemented by G159 in `src/smtp/server.rs`, with the global
+queue in `src/database/global_outbox.rs` and the M1-service operations in
+`src/service.rs`. D105 is decided.
+
+The listener is a separate inbound SMTP submission endpoint. It
+accepts SMTP envelopes, parses the message headers, selects an outbound route,
+and durably queues the message through the M1-service. It must not write
+mailbox tables or message files directly, and it must not share mutable mailbox
+state with the IMAP server.
+
+Routing order:
+
+1. Normalize the `From` mailbox.
+2. Match it against the account SMTP identity (`[accounts.smtp].from`).
+3. Queue a match into that account's local-only `Outbox` and submit through the
+   existing account SMTP profile.
+4. If no account matches and a global fallback profile exists, queue for the
+   global profile and raise a warning notification.
+5. Otherwise reject the message.
+
+The account SMTP profile keeps the existing credential fallback: an explicit
+SMTP `auth_reference` wins, otherwise the account IMAP reference is used. The
+SMTP username falls back to the IMAP username when the SMTP username is empty.
+
+The listener is disabled unless `[smtp_listener].enabled = true`. It binds to
+loopback only and selects exactly one transport mode: plaintext, STARTTLS, or
+implicit TLS with a configured certificate and key. It requires `AUTH PLAIN` or
+`AUTH LOGIN` using the same local credentials as the IMAP listener
+(`IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`) and rejects
+anonymous submission.
+
+Account SMTP identities are parsed and normalized at configuration load. Each
+`[accounts.smtp].from` must contain exactly one mailbox, and normalized
+identities must be unique across accounts. Runtime matching strips the display
+name, trims, ASCII-lowercases the address, and requires exactly one `From`
+mailbox. `MAIL FROM` must normalize to the same mailbox for account routing.
+Alias, plus-address, domain-wildcard, and fuzzy matching are not supported.
+
+The global fallback preserves the `From` header and sets the envelope sender to
+the fallback profile's `from` address. The authenticated local user may send to
+any recipient through the fallback in the first version; recipient-count and
+rate limits still apply. No recipient allowlist is required initially.
+
+The existing `append_local_message` path derives recipients from message
+headers. The listener needs a distinct M1-service operation that accepts the
+SMTP envelope recipients, the account or global route, and the complete content,
+and atomically stores the message plus its queue record. The global fallback
+queue is a dedicated M1-owned global Outbox; it must not be represented as an
+arbitrary account's Outbox.
+
+The listener introduces an inbound SMTP trust boundary. It must not be an open
+relay. D105 is decided: explicit activation, local-credential authentication,
+loopback binding, one selected transport mode, a dedicated global Outbox,
+exact normalized `From` matching, and global fallback envelope rewriting are
+recorded and implemented by G159. The requirement is in
+`REQUIREMENTS.md` §9.1.
+
+**Decision references:** D020, D034, D063, D105.
 
 ## 11.2 Multiple Accounts
 

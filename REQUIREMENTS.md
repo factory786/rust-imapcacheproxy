@@ -552,9 +552,9 @@ list every option with its scope and description. `policy show` must present
 the effective policy as readable tables unless `--json` is requested, and it
 must accept `ACCOUNT`, `ACCOUNT MAILBOX`, or `ACCOUNT MAILBOX OPTION` to narrow
 the output. Global edits must preserve unrelated configuration keys and
-comments and must be validated before the file is replaced. The global-only
-`secret-ttl` option manages `secret_memory_ttl_seconds` as described in §11.2;
-account and mailbox scope must reject it.
+comments and must be validated before the file is replaced. `secret-ttl` is a
+global configuration setting, not a policy field, and `policy set` must reject
+it; manage it through `config set` as described in §11.2.
 
 The CLI must also inspect and edit non-secret global startup settings:
 
@@ -565,12 +565,13 @@ The CLI must also inspect and edit non-secret global startup settings:
   configuration file atomically. They must cover `local-addr`,
   `allow-external-listener`, `max-fetch-bytes`, `max-concurrent-fetches`,
   `polling-interval-seconds`, `full-reconciliation-interval-seconds`,
-  `reload-interval-seconds`, `cached-only-serving`, `log-level`, and
-  `control-socket`.
-- `config set -h` must list every editable startup option with its value type
-  and description.
-- Startup settings apply after a server restart. `config set` must not manage
-  credentials, tokens, message content, database paths, or storage paths.
+  `reload-interval-seconds`, `cached-only-serving`, `log-level`,
+  `control-socket`, and `secret-ttl`.
+- `config set -h` must list every editable option with its value type and
+  description.
+- Most startup settings apply after a server restart. `secret-ttl` reloads the
+  running server immediately. `config set` must not manage credentials, tokens,
+  message content, database paths, or storage paths.
 
 #### 4.1.3 Future content-based policy
 
@@ -1018,7 +1019,130 @@ The Outbox is local-only and is skipped by upstream synchronization. Submitted
 messages remain in the Outbox mailbox with status `submitted`; automatic filing
 into a Sent mailbox is not required.
 
-**Decision references:** D020, D034, D063.
+**Decision references:** D020, D034, D063, D105.
+
+### 9.1 SMTP submission multiplexer listener
+
+**Status:** Implemented (G159, 2026-12-30; D105).
+
+The project shall provide an optional SMTP submission listener that accepts
+messages from submission clients and routes each message to a configured
+outbound SMTP profile. It is a submission gateway, not an inbound mail delivery
+agent: accepted messages are queued for outbound submission, not delivered to a
+local mailbox.
+
+**Activation and transport**
+
+- The listener is configured by a global `[smtp_listener]` block and requires
+  an explicit `enabled = true`. The block alone does not start the listener.
+- The listen address and SMTP port must be explicit. The listener must bind to
+  loopback only and must reject a non-loopback listen address.
+- Plaintext and TLS are both permitted on the loopback listener. TLS uses a
+  configured certificate and key. The listener selects exactly one mode:
+  plaintext, STARTTLS, or implicit TLS. Multiple simultaneous modes require
+  separate listener configurations.
+- Clients must authenticate with SMTP AUTH before the listener accepts a
+  sender. Authentication uses the same local credentials as the IMAP listener:
+  `IMAPCACHEPROXY_LOCAL_USER` and `IMAPCACHEPROXY_LOCAL_PASSWORD`. Anonymous
+  submission is rejected. `AUTH PLAIN` and `AUTH LOGIN` are required.
+
+**Account routing**
+
+Each account that can originate through the listener must have:
+
+- an `[accounts.smtp]` outbound profile, and
+- an identity email address, using the existing `from` field.
+
+The account's SMTP username is `[accounts.smtp].username` when set; otherwise it
+falls back to the account's IMAP username. The SMTP credential reference is
+`[accounts.smtp].auth_reference` when set; otherwise it falls back to the
+account's IMAP credential reference. Passwords are resolved through the existing
+credential provider and are never persisted or logged.
+
+**Address normalization and identity validation**
+
+- Each `[accounts.smtp].from` must parse to exactly one mailbox. Display names
+  are removed. Groups and multiple addresses are rejected at configuration
+  load.
+- Normalized account identities must be unique. A duplicate identity is a
+  configuration error, not a runtime ambiguity.
+- Inbound `From` must contain exactly one mailbox. A missing, malformed, group,
+  or multi-address `From` is rejected.
+- Matching uses the address without its display name, trimmed and ASCII
+  lowercased. Local-part matching is therefore case-insensitive.
+- `MAIL FROM` must be present and must normalize to the same mailbox as `From`.
+  A mismatch is rejected for account routing.
+- Plus-address, alias, domain-wildcard, and fuzzy matching are not supported in
+  the first version.
+
+For each accepted message:
+
+1. Parse the message headers and extract the single `From` mailbox, removing
+   any display name.
+2. Normalize the address for comparison.
+3. If exactly one account's SMTP identity email matches, durably queue the
+   message in that account's Outbox and submit it through that account's SMTP
+   profile. The envelope sender must match the same identity.
+4. If no account matches and a global fallback SMTP profile
+   (`[smtp_fallback]`) is configured, durably queue the message for submission
+   through the global profile and emit a warning-level operator notification.
+5. If no account matches and no global fallback is configured, reject the
+   message with a permanent SMTP error.
+6. If more than one account matches, reject the message as ambiguous.
+7. Use the SMTP envelope recipients from `RCPT TO` for delivery. Preserve the
+   message headers unchanged. Reject a message with no envelope recipient.
+8. Return SMTP success only after the selected queue record and message content
+   are durably stored.
+
+The listener must not access the metadata database or message store directly.
+It must use the M1-service typed API. The global fallback uses a dedicated
+global Outbox owned by the M1-service; it must not reuse an arbitrary account's
+Outbox.
+
+**Global fallback**
+
+The global fallback SMTP profile is optional and is configured separately from
+per-account profiles. It has its own host, port, security mode, username,
+credential reference, and envelope sender. It is used only when no account
+identity matches and the operator has explicitly enabled fallback.
+
+The global fallback preserves the message's `From` header but uses the fallback
+profile's `from` address as the SMTP envelope sender. An authenticated local
+user may send to any recipient through the fallback in the first version; no
+recipient allowlist is required. Recipient-count and rate limits still apply.
+
+Every fallback submission must produce an operator-visible warning
+notification. The notification must identify that the global fallback was used
+and the sender address; it must not include message content or credentials.
+
+**Security requirements**
+
+- Matching the `From` header is routing, not authentication. The listener must
+  not operate as an open relay.
+- The listener must authenticate every submission client with the local
+  credentials before accepting `MAIL FROM`. The listener is loopback-only.
+- For account routing, the SMTP envelope sender and the `From` header must
+  identify the same mailbox. A mismatch is rejected.
+- For global fallback, the listener preserves the `From` header and rewrites
+  the envelope sender to the fallback profile's `from` address.
+- Global fallback is available only to authenticated local users and may send
+  to any recipient in the first version. The listener remains loopback-only.
+- The listener must enforce a maximum message size, a maximum recipient count,
+  and a submission rate limit.
+- The listener must reject messages that would cause a submission loop back to
+  itself.
+- SMTP credentials, message content, and recipient lists must not be written to
+  logs.
+
+**Non-goals**
+
+- Final delivery to a local mailbox.
+- Inbound SMTP for receiving mail from the public internet.
+- Spam, virus, DKIM, SPF, or DMARC filtering.
+- Automatic filing into a Sent mailbox.
+- Manual Outbox retry, cancellation, or deletion commands.
+
+**Decision references:** D105.
 
 ## 10. Process and Module Architecture
 
@@ -1236,18 +1360,19 @@ Command rules:
 
 The proxy must not persist secrets in its own storage.
 
-**Password behavior target (G143, G152, G155, D085, D089, D090, D098, D101):**
+**Password behavior target (G143, G152, G155, G158, D085, D089, D090, D098, D101, D104):**
 Obtain upstream passwords from Secret Service or the existing prompt and use
 them for a real login. The default `secret_memory_ttl_seconds = 0` keeps no
 reusable in-memory password. A positive value may retain the submitted password
 in the process credential map for that many seconds from submission, sealed
 with a random process-local key, so a new connection does not have to unlock
 Secret Service again. The setting is global-only and can be managed through
-`policy set -g secret-ttl SECONDS` and `policy unset -g secret-ttl`; aliases
+`config set secret-ttl SECONDS` and `config unset secret-ttl`; aliases
 `secret_ttl`, `sttl`, and `ttl` are accepted. The running server reloads the
-value from the same configuration source as the other global policy defaults;
-reloading to zero removes currently retained finite-lifetime entries. Expired
-entries must not be returned. After a successful login
+value immediately; reloading to zero removes currently retained finite-lifetime
+entries. `secret-ttl` is a configuration setting, not a policy field, and
+`policy set` must reject it. Expired entries must not be returned. After a
+successful login
 the operator must be asked whether to save the password in Secret Service; the
 answer decides the keyring write. A rejected password is never saved, and an
 account whose password is already saved is not asked again.
