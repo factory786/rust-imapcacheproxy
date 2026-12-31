@@ -7,8 +7,13 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
-use super::accounts_file::{account_config, AccountEntry};
-use super::settings::{Config, GlobalSyncPolicyConfig, RetentionConfig};
+use super::accounts_file::{account_config, parse_security, AccountEntry};
+use super::settings::{
+    Config, GlobalSyncPolicyConfig, RetentionConfig, SmtpConfig, SmtpFallbackConfig,
+    SmtpListenerConfig, DEFAULT_SMTP_LISTENER_MAX_MESSAGE_BYTES,
+    DEFAULT_SMTP_LISTENER_MAX_RECIPIENTS, DEFAULT_SMTP_LISTENER_RATE_LIMIT,
+    DEFAULT_SMTP_MAX_ATTEMPTS, DEFAULT_SMTP_PORT, DEFAULT_SMTP_RETRY_SECONDS,
+};
 
 #[derive(Debug, Default, Deserialize)]
 struct ConfigFile {
@@ -59,7 +64,87 @@ struct ConfigFile {
     #[serde(default)]
     rpc_max_frame_bytes: Option<u64>,
     #[serde(default)]
+    smtp_listener: Option<SmtpListenerEntry>,
+    #[serde(default)]
+    smtp_fallback: Option<SmtpFallbackEntry>,
+    #[serde(default)]
     accounts: Vec<AccountEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SmtpListenerEntry {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    listen: Option<std::net::SocketAddr>,
+    #[serde(default = "default_smtp_listener_security")]
+    security: String,
+    #[serde(default)]
+    tls_cert: Option<PathBuf>,
+    #[serde(default)]
+    tls_key: Option<PathBuf>,
+    #[serde(default = "default_smtp_listener_max_message_bytes")]
+    max_message_bytes: u64,
+    #[serde(default = "default_smtp_listener_max_recipients")]
+    max_recipients: usize,
+    #[serde(default = "default_smtp_listener_rate_limit")]
+    rate_limit_per_minute: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct SmtpFallbackEntry {
+    #[serde(default)]
+    enabled: bool,
+    host: String,
+    #[serde(default = "default_smtp_port")]
+    port: u16,
+    #[serde(default = "default_smtp_security")]
+    security: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    auth_reference: String,
+    from: String,
+    #[serde(default)]
+    tls_server_name: Option<String>,
+    #[serde(default)]
+    allow_plaintext: bool,
+    #[serde(default = "default_smtp_max_attempts")]
+    max_attempts: u32,
+    #[serde(default = "default_smtp_retry_seconds")]
+    retry_backoff_seconds: u64,
+}
+
+fn default_smtp_port() -> u16 {
+    DEFAULT_SMTP_PORT
+}
+
+fn default_smtp_security() -> String {
+    "starttls".to_string()
+}
+
+fn default_smtp_max_attempts() -> u32 {
+    DEFAULT_SMTP_MAX_ATTEMPTS
+}
+
+fn default_smtp_retry_seconds() -> u64 {
+    DEFAULT_SMTP_RETRY_SECONDS
+}
+
+fn default_smtp_listener_security() -> String {
+    "plaintext".to_string()
+}
+
+fn default_smtp_listener_max_message_bytes() -> u64 {
+    DEFAULT_SMTP_LISTENER_MAX_MESSAGE_BYTES
+}
+
+fn default_smtp_listener_max_recipients() -> usize {
+    DEFAULT_SMTP_LISTENER_MAX_RECIPIENTS
+}
+
+fn default_smtp_listener_rate_limit() -> u32 {
+    DEFAULT_SMTP_LISTENER_RATE_LIMIT
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -136,6 +221,39 @@ pub(crate) fn load_config_file_with_paths(
         .into_iter()
         .map(account_config)
         .collect::<Result<Vec<_>>>()?;
+    let smtp_listener = match file.smtp_listener {
+        Some(entry) => SmtpListenerConfig {
+            enabled: entry.enabled,
+            listen: entry.listen,
+            security: parse_security(&entry.security)?,
+            tls_cert: entry.tls_cert.map(expand_home).transpose()?,
+            tls_key: entry.tls_key.map(expand_home).transpose()?,
+            max_message_bytes: entry.max_message_bytes,
+            max_recipients: entry.max_recipients,
+            rate_limit_per_minute: entry.rate_limit_per_minute,
+        },
+        None => SmtpListenerConfig::default(),
+    };
+    let smtp_fallback = file
+        .smtp_fallback
+        .map(|entry| {
+            Ok::<SmtpFallbackConfig, Error>(SmtpFallbackConfig {
+                enabled: entry.enabled,
+                smtp: SmtpConfig {
+                    host: entry.host,
+                    port: entry.port,
+                    security: parse_security(&entry.security)?,
+                    username: entry.username,
+                    auth_reference: entry.auth_reference,
+                    from: entry.from,
+                    tls_server_name: entry.tls_server_name,
+                    allow_plaintext: entry.allow_plaintext,
+                    max_attempts: entry.max_attempts,
+                    retry_backoff: Duration::from_secs(entry.retry_backoff_seconds),
+                },
+            })
+        })
+        .transpose()?;
     Ok(Config {
         local_addr: file.local_addr.unwrap_or(defaults.local_addr),
         allow_external_listener: file
@@ -143,6 +261,8 @@ pub(crate) fn load_config_file_with_paths(
             .unwrap_or(defaults.allow_external_listener),
         local_tls_cert: file.local_tls_cert.map(expand_home).transpose()?,
         local_tls_key: file.local_tls_key.map(expand_home).transpose()?,
+        smtp_listener,
+        smtp_fallback,
         accounts,
         local_user: file.user,
         database_path,
@@ -216,6 +336,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use crate::config::SecurityMode;
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -311,6 +432,69 @@ auth_reference = "work-credentials"
     fn local_tls_requires_both_certificate_and_key() {
         let config = Config {
             local_tls_cert: Some(PathBuf::from("cert.pem")),
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn loads_smtp_listener_and_global_fallback() {
+        let path = temp_file(
+            r#"
+[smtp_listener]
+enabled = true
+listen = "127.0.0.1:2525"
+security = "plaintext"
+max_message_bytes = 1024
+max_recipients = 5
+rate_limit_per_minute = 10
+
+[smtp_fallback]
+enabled = true
+host = "smtp.fallback.example"
+port = 587
+security = "starttls"
+username = "fallback@example.com"
+auth_reference = "FALLBACK_PASSWORD"
+from = "Fallback <Fallback@Example.COM>"
+"#,
+        );
+        let config = load_config_file(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(config.smtp_listener.enabled);
+        assert_eq!(
+            config.smtp_listener.listen,
+            Some("127.0.0.1:2525".parse().unwrap())
+        );
+        assert_eq!(config.smtp_listener.max_recipients, 5);
+        let fallback = config.smtp_fallback.unwrap();
+        assert!(fallback.enabled);
+        assert_eq!(fallback.smtp.host, "smtp.fallback.example");
+        assert_eq!(fallback.smtp.auth_reference, "FALLBACK_PASSWORD");
+    }
+
+    #[test]
+    fn rejects_non_loopback_smtp_listener() {
+        let config = Config {
+            smtp_listener: SmtpListenerConfig {
+                enabled: true,
+                listen: Some("0.0.0.0:2525".parse().unwrap()),
+                ..SmtpListenerConfig::default()
+            },
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_tls_listener_without_certificate() {
+        let config = Config {
+            smtp_listener: SmtpListenerConfig {
+                enabled: true,
+                listen: Some("127.0.0.1:2525".parse().unwrap()),
+                security: SecurityMode::Tls,
+                ..SmtpListenerConfig::default()
+            },
             ..Config::default()
         };
         assert!(config.validate().is_err());

@@ -6,7 +6,7 @@ use std::time::Duration;
 use log::{info, warn};
 
 use crate::config::SmtpConfig;
-use crate::database::OutboxMessage;
+use crate::database::{GlobalOutboxMessage, OutboxMessage};
 use crate::error::Result;
 use crate::mailbox::{AccountId, AuthReference};
 use crate::service::MailboxService;
@@ -19,6 +19,13 @@ use super::client::{submit, SmtpMessage};
 #[derive(Clone)]
 pub struct OutboxAccount {
     pub account: AccountId,
+    pub smtp: SmtpConfig,
+    pub auth_reference: AuthReference,
+}
+
+/// SMTP settings for the global fallback queue.
+#[derive(Clone)]
+pub struct GlobalOutboxRoute {
     pub smtp: SmtpConfig,
     pub auth_reference: AuthReference,
 }
@@ -106,6 +113,95 @@ pub async fn submit_due_outbox(
     report
 }
 
+/// Submit every due message in the global fallback Outbox.
+pub async fn submit_due_global_outbox(
+    service: &MailboxService,
+    route: &GlobalOutboxRoute,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    now: i64,
+) -> OutboxReport {
+    let mut report = OutboxReport::default();
+    loop {
+        let entry = match service.next_due_global_outbox(now).await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => {
+                warn!("global outbox: failed to read due messages: {error}");
+                break;
+            }
+        };
+        match service.mark_global_outbox_submitting(entry.id).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                warn!(
+                    "global outbox: failed to claim message {}: {error}",
+                    entry.id
+                );
+                break;
+            }
+        }
+        match submit_global_one(route, credentials, tls, &entry).await {
+            Ok(()) => {
+                if let Err(error) = service.mark_global_outbox_submitted(entry.id).await {
+                    warn!(
+                        "global outbox: message {} was submitted but status update failed: {error}",
+                        entry.id
+                    );
+                }
+                report.submitted += 1;
+                info!("global outbox: submitted message {}", entry.id);
+            }
+            Err(error) => {
+                let attempts = entry.attempts.saturating_add(1);
+                if attempts >= i32::try_from(route.smtp.max_attempts).unwrap_or(i32::MAX) {
+                    let _ = service
+                        .mark_global_outbox_failed(entry.id, attempts, &error.to_string())
+                        .await;
+                    report.failed += 1;
+                    warn!(
+                        "global outbox: message {} failed permanently after {} attempts: {error}",
+                        entry.id, attempts
+                    );
+                } else {
+                    let next = now.saturating_add(backoff_seconds(&route.smtp, attempts));
+                    let _ = service
+                        .mark_global_outbox_retry(entry.id, attempts, next, &error.to_string())
+                        .await;
+                    report.retried += 1;
+                    warn!(
+                        "global outbox: message {} will retry after {}s: {error}",
+                        entry.id,
+                        next.saturating_sub(now)
+                    );
+                }
+            }
+        }
+    }
+    report
+}
+
+async fn submit_global_one(
+    route: &GlobalOutboxRoute,
+    credentials: &dyn CredentialProvider,
+    tls: &TlsConnectorFactory,
+    entry: &GlobalOutboxMessage,
+) -> Result<()> {
+    submit(
+        &route.smtp,
+        &route.auth_reference,
+        credentials,
+        tls,
+        &SmtpMessage {
+            from: &entry.envelope_from,
+            recipients: &entry.recipients,
+            content: &entry.content,
+        },
+    )
+    .await
+}
+
 async fn submit_one(
     service: &MailboxService,
     account: &OutboxAccount,
@@ -175,6 +271,18 @@ pub fn start_outbox_worker(
     tls: TlsConnectorFactory,
     interval: Duration,
 ) -> OutboxWorkerRuntime {
+    start_outbox_worker_with_global(service, accounts, None, credentials, tls, interval)
+}
+
+/// Start periodic account and global fallback Outbox submission.
+pub fn start_outbox_worker_with_global(
+    service: Arc<MailboxService>,
+    accounts: Vec<OutboxAccount>,
+    global: Option<GlobalOutboxRoute>,
+    credentials: Arc<dyn CredentialProvider>,
+    tls: TlsConnectorFactory,
+    interval: Duration,
+) -> OutboxWorkerRuntime {
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(async move {
         let interval = interval.max(Duration::from_secs(1));
@@ -187,6 +295,17 @@ pub fn start_outbox_worker(
                     "outbox pass: {} submitted, {} retried, {} failed",
                     report.submitted, report.retried, report.failed
                 );
+            }
+            if let Some(route) = &global {
+                let report =
+                    submit_due_global_outbox(&service, route, credentials.as_ref(), &tls, now)
+                        .await;
+                if report != OutboxReport::default() {
+                    info!(
+                        "global outbox pass: {} submitted, {} retried, {} failed",
+                        report.submitted, report.retried, report.failed
+                    );
+                }
             }
             tokio::select! {
                 _ = tokio::time::sleep(interval) => {}
@@ -409,6 +528,63 @@ mod tests {
         assert_eq!(entries[0].status, "retry");
         assert_eq!(entries[0].attempts, 1);
         assert!(entries[0].next_attempt_at > crate::database::now_epoch());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn submits_due_global_outbox_message() {
+        let (service, _, dir) = fixture("global").await;
+        let (addr, captured) = smtp_server(false).await;
+        service
+            .enqueue_global_outbox(
+                "fallback@example.com",
+                &["bob@example.net".to_string()],
+                b"From: Other <other@example.com>\r\nTo: bob@example.net\r\nSubject: global\r\n\r\nbody\r\n",
+            )
+            .await
+            .unwrap();
+        let route = GlobalOutboxRoute {
+            smtp: smtp_config(addr),
+            auth_reference: AuthReference::new("GLOBAL_PASSWORD").unwrap(),
+        };
+        let report = submit_due_global_outbox(
+            &service,
+            &route,
+            &crate::upstream::credentials::StaticCredentialProvider::new("secret"),
+            &tls(),
+            crate::database::now_epoch(),
+        )
+        .await;
+        assert_eq!(report.submitted, 1);
+        let entries = service.list_global_outbox().await.unwrap();
+        assert_eq!(entries[0].status, "submitted");
+        let body = captured.lock().unwrap().clone();
+        assert!(String::from_utf8_lossy(&body).contains("Subject: global"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn startup_requeues_interrupted_global_submissions() {
+        let (service, _, dir) = fixture("global-recover").await;
+        let id = service
+            .enqueue_global_outbox(
+                "fallback@example.com",
+                &["bob@example.net".to_string()],
+                b"From: other@example.com\r\nTo: bob@example.net\r\n\r\nbody\r\n",
+            )
+            .await
+            .unwrap();
+        assert!(service.mark_global_outbox_submitting(id).await.unwrap());
+        assert_eq!(
+            service.recover_interrupted_global_outbox().await.unwrap(),
+            1
+        );
+        let entries = service.list_global_outbox().await.unwrap();
+        assert_eq!(entries[0].status, "retry");
+        assert_eq!(
+            entries[0].last_error.as_deref(),
+            Some("submission interrupted by restart")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

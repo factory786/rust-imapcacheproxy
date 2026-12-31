@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use mailparse::MailAddr;
+
 use crate::error::{Error, Result};
 
 pub const DEFAULT_LOCAL_ADDR: &str = "127.0.0.1:1143";
@@ -21,6 +23,9 @@ pub const DEFAULT_HEADER_WINDOW_DAYS: u64 = 365;
 pub const DEFAULT_DOWNLOAD_WINDOW_DAYS: u64 = 30;
 pub const DEFAULT_INTERACTIVE_MAX_WAIT_SECONDS: u64 = 20;
 pub const DEFAULT_INTERACTIVE_RESERVE_CONNECTIONS: u16 = 1;
+pub const DEFAULT_SMTP_LISTENER_MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_SMTP_LISTENER_MAX_RECIPIENTS: usize = 100;
+pub const DEFAULT_SMTP_LISTENER_RATE_LIMIT: u32 = 60;
 
 /// Policy for moving messages from an upstream mailbox to a local-only mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -222,43 +227,220 @@ impl Default for SmtpConfig {
 
 impl SmtpConfig {
     pub fn validate(&self, account_name: &str) -> Result<()> {
+        self.validate_named(&format!("account {account_name}"))
+    }
+
+    pub fn validate_named(&self, label: &str) -> Result<()> {
         if self.host.trim().is_empty() {
             return Err(Error::Config(format!(
-                "account {account_name} SMTP host must not be empty"
+                "{label} SMTP host must not be empty"
             )));
         }
         if self.host.chars().any(char::is_whitespace) {
             return Err(Error::Config(format!(
-                "account {account_name} SMTP host must not contain whitespace"
+                "{label} SMTP host must not contain whitespace"
             )));
         }
         if self.port == 0 {
-            return Err(Error::Config(format!(
-                "account {account_name} SMTP port must not be zero"
-            )));
+            return Err(Error::Config(format!("{label} SMTP port must not be zero")));
         }
-        if self.from.trim().is_empty() || !self.from.contains('@') {
-            return Err(Error::Config(format!(
-                "account {account_name} SMTP from must be a valid address"
-            )));
-        }
+        parse_smtp_mailbox(&self.from)
+            .map_err(|_| Error::Config(format!("{label} SMTP from must be a valid address")))?;
         if self.security == SecurityMode::Plaintext && !self.allow_plaintext {
             return Err(Error::Config(format!(
-                "account {account_name} SMTP uses plaintext without allow_plaintext"
+                "{label} SMTP uses plaintext without allow_plaintext"
             )));
         }
         if self.max_attempts == 0 {
             return Err(Error::Config(format!(
-                "account {account_name} SMTP max_attempts must be greater than zero"
+                "{label} SMTP max_attempts must be greater than zero"
             )));
         }
         if self.retry_backoff.is_zero() {
             return Err(Error::Config(format!(
-                "account {account_name} SMTP retry_backoff must be greater than zero"
+                "{label} SMTP retry_backoff must be greater than zero"
             )));
         }
         Ok(())
     }
+}
+
+/// Global SMTP submission listener settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpListenerConfig {
+    pub enabled: bool,
+    pub listen: Option<SocketAddr>,
+    pub security: SecurityMode,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub max_message_bytes: u64,
+    pub max_recipients: usize,
+    pub rate_limit_per_minute: u32,
+}
+
+impl Default for SmtpListenerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: None,
+            security: SecurityMode::Plaintext,
+            tls_cert: None,
+            tls_key: None,
+            max_message_bytes: DEFAULT_SMTP_LISTENER_MAX_MESSAGE_BYTES,
+            max_recipients: DEFAULT_SMTP_LISTENER_MAX_RECIPIENTS,
+            rate_limit_per_minute: DEFAULT_SMTP_LISTENER_RATE_LIMIT,
+        }
+    }
+}
+
+impl SmtpListenerConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(Error::Config(
+                "smtp_listener tls_cert and tls_key must be configured together".to_string(),
+            ));
+        }
+        if self.max_message_bytes == 0 {
+            return Err(Error::Config(
+                "smtp_listener max_message_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_recipients == 0 {
+            return Err(Error::Config(
+                "smtp_listener max_recipients must be greater than zero".to_string(),
+            ));
+        }
+        if self.rate_limit_per_minute == 0 {
+            return Err(Error::Config(
+                "smtp_listener rate_limit_per_minute must be greater than zero".to_string(),
+            ));
+        }
+        if !self.enabled {
+            return Ok(());
+        }
+        let listen = self.listen.ok_or_else(|| {
+            Error::Config("smtp_listener listen is required when enabled".to_string())
+        })?;
+        if !listen.ip().is_loopback() {
+            return Err(Error::Config(format!(
+                "smtp_listener {listen} must bind to a loopback address"
+            )));
+        }
+        if self.security != SecurityMode::Plaintext && self.tls_cert.is_none() {
+            return Err(Error::Config(
+                "smtp_listener TLS mode requires tls_cert and tls_key".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Optional global SMTP profile used when no account identity matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpFallbackConfig {
+    pub enabled: bool,
+    pub smtp: SmtpConfig,
+}
+
+impl SmtpFallbackConfig {
+    pub fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        self.smtp.validate_named("global SMTP fallback")?;
+        if !self.smtp.username.trim().is_empty() && self.smtp.auth_reference.trim().is_empty() {
+            return Err(Error::Config(
+                "global SMTP fallback requires auth_reference when username is set".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Parse a single mailbox from a header value, removing a display name.
+pub fn parse_smtp_mailbox(value: &str) -> Result<String> {
+    let addresses = mailparse::addrparse(value)
+        .map_err(|_| Error::Config("invalid SMTP address".to_string()))?;
+    if addresses
+        .iter()
+        .any(|address| matches!(address, MailAddr::Group(_)))
+    {
+        return Err(Error::Config(
+            "SMTP address must not contain a group".to_string(),
+        ));
+    }
+    let mut mailboxes = addresses.iter().filter_map(|address| match address {
+        MailAddr::Single(single) => Some(single.addr.clone()),
+        MailAddr::Group(_) => None,
+    });
+    let mailbox = mailboxes
+        .next()
+        .ok_or_else(|| Error::Config("SMTP address must contain one mailbox".to_string()))?;
+    if mailboxes.next().is_some() {
+        return Err(Error::Config(
+            "SMTP address must contain exactly one mailbox".to_string(),
+        ));
+    }
+    normalize_smtp_address(&mailbox)
+}
+
+/// Normalize one raw SMTP mailbox for exact, case-insensitive matching.
+pub fn normalize_smtp_address(value: &str) -> Result<String> {
+    let address = value
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    if address.is_empty()
+        || address.chars().any(|character| {
+            character.is_whitespace() || character.is_control() || matches!(character, '<' | '>')
+        })
+    {
+        return Err(Error::Config("invalid SMTP address".to_string()));
+    }
+    let (local, domain) = address
+        .rsplit_once('@')
+        .ok_or_else(|| Error::Config("SMTP address must contain @".to_string()))?;
+    if local.is_empty() || domain.is_empty() {
+        return Err(Error::Config("invalid SMTP address".to_string()));
+    }
+    Ok(format!(
+        "{}@{}",
+        local.to_ascii_lowercase(),
+        domain.to_ascii_lowercase()
+    ))
+}
+
+fn smtp_profile_loops_to_listener(smtp: &SmtpConfig, listen: SocketAddr) -> bool {
+    if smtp.port != listen.port() {
+        return false;
+    }
+    let host = smtp
+        .host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return address == listen.ip();
+    }
+    host.eq_ignore_ascii_case("localhost") && listen.ip().is_loopback()
+}
+
+/// Reject duplicate account SMTP identities before the listener starts.
+pub fn validate_smtp_identities(accounts: &[AccountConfig]) -> Result<()> {
+    let mut identities = HashSet::new();
+    for account in accounts {
+        let Some(smtp) = &account.smtp else {
+            continue;
+        };
+        let identity = parse_smtp_mailbox(&smtp.from)?;
+        if !identities.insert(identity.clone()) {
+            return Err(Error::Config(format!(
+                "duplicate account SMTP identity: {identity}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Global synchronization policy defaults.
@@ -550,6 +732,10 @@ pub struct Config {
     pub local_tls_cert: Option<PathBuf>,
     /// PEM private key for the local IMAP listener.
     pub local_tls_key: Option<PathBuf>,
+    /// Optional inbound SMTP submission listener.
+    pub smtp_listener: SmtpListenerConfig,
+    /// Optional global SMTP fallback profile.
+    pub smtp_fallback: Option<SmtpFallbackConfig>,
     pub accounts: Vec<AccountConfig>,
     pub local_user: Option<String>,
     pub database_path: PathBuf,
@@ -602,6 +788,8 @@ impl Default for Config {
             allow_external_listener: false,
             local_tls_cert: None,
             local_tls_key: None,
+            smtp_listener: SmtpListenerConfig::default(),
+            smtp_fallback: None,
             accounts: Vec::new(),
             local_user: None,
             database_path: PathBuf::from(DEFAULT_DATABASE_PATH),
@@ -646,6 +834,32 @@ impl Config {
             return Err(Error::Config(
                 "local_tls_cert and local_tls_key must be configured together".to_string(),
             ));
+        }
+        self.smtp_listener.validate()?;
+        if let Some(fallback) = &self.smtp_fallback {
+            fallback.validate()?;
+        }
+        if self.smtp_listener.enabled {
+            if let Some(listen) = self.smtp_listener.listen {
+                for account in &self.accounts {
+                    if let Some(smtp) = &account.smtp {
+                        if smtp_profile_loops_to_listener(smtp, listen) {
+                            return Err(Error::Config(format!(
+                                "account {} SMTP profile would loop back to the submission listener",
+                                account.name
+                            )));
+                        }
+                    }
+                }
+                if self.smtp_fallback.as_ref().is_some_and(|fallback| {
+                    fallback.enabled && smtp_profile_loops_to_listener(&fallback.smtp, listen)
+                }) {
+                    return Err(Error::Config(
+                        "global SMTP fallback would loop back to the submission listener"
+                            .to_string(),
+                    ));
+                }
+            }
         }
         self.sync_policy.validate()?;
         if self.max_fetch_bytes == 0 {
@@ -726,6 +940,7 @@ impl Config {
                 )));
             }
         }
+        validate_smtp_identities(&self.accounts)?;
 
         if self
             .local_user
@@ -1039,5 +1254,83 @@ mod tests {
         assert!(SecurityMode::Tls.is_encrypted());
         assert!(SecurityMode::StartTls.is_encrypted());
         assert!(!SecurityMode::Plaintext.is_encrypted());
+    }
+
+    #[test]
+    fn parses_and_normalizes_smtp_identity() {
+        assert_eq!(
+            parse_smtp_mailbox("Alice <Alice@Example.COM>").unwrap(),
+            "alice@example.com"
+        );
+        assert!(parse_smtp_mailbox("Alice <a@example.com>, Bob <b@example.com>").is_err());
+        assert!(parse_smtp_mailbox("group: a@example.com, b@example.com;").is_err());
+        assert!(normalize_smtp_address("<A@Example.COM>").is_ok());
+        assert!(normalize_smtp_address("not-an-address").is_err());
+    }
+
+    #[test]
+    fn smtp_profile_cannot_loop_to_the_listener() {
+        let mut account = valid_account();
+        account.smtp = Some(SmtpConfig {
+            host: "127.0.0.1".to_string(),
+            port: 2525,
+            from: "alice@example.com".to_string(),
+            ..SmtpConfig::default()
+        });
+        let config = Config {
+            smtp_listener: SmtpListenerConfig {
+                enabled: true,
+                listen: Some("127.0.0.1:2525".parse().unwrap()),
+                ..SmtpListenerConfig::default()
+            },
+            accounts: vec![account],
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("loop back")
+        ));
+    }
+
+    #[test]
+    fn global_fallback_requires_auth_reference_with_username() {
+        let config = Config {
+            smtp_fallback: Some(SmtpFallbackConfig {
+                enabled: true,
+                smtp: SmtpConfig {
+                    host: "smtp.example.com".to_string(),
+                    username: "fallback@example.com".to_string(),
+                    from: "fallback@example.com".to_string(),
+                    ..SmtpConfig::default()
+                },
+            }),
+            ..Config::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_smtp_identities_are_rejected() {
+        let mut first = valid_account();
+        first.smtp = Some(SmtpConfig {
+            host: "smtp.example.com".to_string(),
+            from: "alice@example.com".to_string(),
+            ..SmtpConfig::default()
+        });
+        let mut second = valid_account();
+        second.name = "second".to_string();
+        second.smtp = Some(SmtpConfig {
+            host: "smtp.example.com".to_string(),
+            from: "Alice <ALICE@example.com>".to_string(),
+            ..SmtpConfig::default()
+        });
+        let config = Config {
+            accounts: vec![first, second],
+            ..Config::default()
+        };
+        assert!(matches!(
+            config.validate().unwrap_err(),
+            Error::Config(message) if message.contains("duplicate account SMTP identity")
+        ));
     }
 }

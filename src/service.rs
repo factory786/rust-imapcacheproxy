@@ -793,6 +793,106 @@ impl MailboxService {
         } else {
             None
         };
+        let message = self
+            .store_appended_message(&scoped, &flags, internal_date, content, parsed)
+            .await?;
+        if let Some((from, recipients)) = outbox {
+            if let Err(error) = self
+                .database
+                .enqueue_outbox(scoped.mailbox.account, message.id, &from, &recipients)
+                .await
+            {
+                let _ = self
+                    .delete_message_by_uid(
+                        &scoped.mailbox,
+                        message.identity.uidvalidity(),
+                        message.identity.uid(),
+                    )
+                    .await;
+                return Err(error);
+            }
+        } else if !scoped.mailbox.local_only {
+            self.database
+                .mark_message_pending_append(message.id, true)
+                .await?;
+            let data = json!({
+                "uid": message.identity.uid(),
+                "flags": flags,
+                "internal_date": internal_date,
+            });
+            if let Err(error) = self
+                .database
+                .enqueue_mailbox_operation(
+                    scoped.mailbox.account,
+                    scoped.mailbox.id,
+                    Some(message.id),
+                    "append",
+                    &data,
+                )
+                .await
+            {
+                let _ = self
+                    .database
+                    .mark_message_pending_append(message.id, false)
+                    .await;
+                return Err(error);
+            }
+        }
+        self.find_message_by_id(message.id).await
+    }
+
+    /// Append an SMTP submission directly to an account's local Outbox.
+    pub async fn append_outbox_message(
+        &self,
+        account: AccountId,
+        local_name: &str,
+        envelope_from: &str,
+        recipients: &[String],
+        content: &[u8],
+    ) -> Result<Message> {
+        if recipients.is_empty() {
+            return Err(Error::InvalidData(
+                "Outbox message requires at least one recipient".to_string(),
+            ));
+        }
+        let scoped = self.resolve_mailbox(&[account], local_name).await?;
+        self.ensure_writable(account).await?;
+        if !scoped.mailbox.local_only || !scoped.mailbox.remote_name.eq_ignore_ascii_case("Outbox")
+        {
+            return Err(Error::InvalidData(format!(
+                "{} is not a local Outbox mailbox",
+                scoped.local_name
+            )));
+        }
+        let parsed = parse_message_metadata(content);
+        let message = self
+            .store_appended_message(&scoped, &Flags::default(), None, content, parsed)
+            .await?;
+        if let Err(error) = self
+            .database
+            .enqueue_outbox(account, message.id, envelope_from, recipients)
+            .await
+        {
+            let _ = self
+                .delete_message_by_uid(
+                    &scoped.mailbox,
+                    message.identity.uidvalidity(),
+                    message.identity.uid(),
+                )
+                .await;
+            return Err(error);
+        }
+        self.find_message_by_id(message.id).await
+    }
+
+    async fn store_appended_message(
+        &self,
+        scoped: &ScopedMailbox,
+        flags: &Flags,
+        internal_date: Option<i64>,
+        content: &[u8],
+        parsed: crate::message_parse::ParsedMessageMetadata,
+    ) -> Result<Message> {
         let uid = self.database.allocate_local_uid(&scoped.mailbox).await?;
         let message = self
             .database
@@ -817,38 +917,64 @@ impl MailboxService {
                 .await;
             return Err(error);
         }
-        if let Some((from, recipients)) = outbox {
-            self.database
-                .enqueue_outbox(scoped.mailbox.account, message.id, &from, &recipients)
-                .await?;
-        } else if !scoped.mailbox.local_only {
-            self.database
-                .mark_message_pending_append(message.id, true)
-                .await?;
-            let data = json!({
-                "uid": uid,
-                "flags": flags,
-                "internal_date": internal_date,
-            });
-            if let Err(error) = self
-                .database
-                .enqueue_mailbox_operation(
-                    scoped.mailbox.account,
-                    scoped.mailbox.id,
-                    Some(message.id),
-                    "append",
-                    &data,
-                )
-                .await
-            {
-                let _ = self
-                    .database
-                    .mark_message_pending_append(message.id, false)
-                    .await;
-                return Err(error);
-            }
-        }
-        self.find_message_by_id(message.id).await
+        Ok(message)
+    }
+
+    pub async fn enqueue_global_outbox(
+        &self,
+        envelope_from: &str,
+        recipients: &[String],
+        content: &[u8],
+    ) -> Result<i64> {
+        self.database
+            .enqueue_global_outbox(envelope_from, recipients, content)
+            .await
+    }
+
+    pub async fn next_due_global_outbox(
+        &self,
+        now: i64,
+    ) -> Result<Option<crate::database::GlobalOutboxMessage>> {
+        self.database.next_due_global_outbox(now).await
+    }
+
+    pub async fn recover_interrupted_global_outbox(&self) -> Result<u64> {
+        self.database.recover_interrupted_global_outbox().await
+    }
+
+    pub async fn mark_global_outbox_submitting(&self, id: i64) -> Result<bool> {
+        self.database.mark_global_outbox_submitting(id).await
+    }
+
+    pub async fn mark_global_outbox_submitted(&self, id: i64) -> Result<()> {
+        self.database.mark_global_outbox_submitted(id).await
+    }
+
+    pub async fn mark_global_outbox_retry(
+        &self,
+        id: i64,
+        attempts: i32,
+        next_attempt_at: i64,
+        error: &str,
+    ) -> Result<()> {
+        self.database
+            .mark_global_outbox_retry(id, attempts, next_attempt_at, error)
+            .await
+    }
+
+    pub async fn mark_global_outbox_failed(
+        &self,
+        id: i64,
+        attempts: i32,
+        error: &str,
+    ) -> Result<()> {
+        self.database
+            .mark_global_outbox_failed(id, attempts, error)
+            .await
+    }
+
+    pub async fn list_global_outbox(&self) -> Result<Vec<crate::database::GlobalOutboxMessage>> {
+        self.database.list_global_outbox().await
     }
 
     pub async fn reconcile_pending_append(

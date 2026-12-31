@@ -905,6 +905,59 @@ marked `failed` with the last error. `--health` includes Outbox status counts.
 Submitted messages stay in the Outbox mailbox with status `submitted`; they are
 not moved to a Sent mailbox automatically.
 
+### SMTP submission multiplexer
+
+An optional inbound SMTP submission listener lets a mail client submit messages
+through the same local credentials used for IMAP. It is disabled unless the
+global block explicitly enables it:
+
+```toml
+[smtp_listener]
+enabled = true
+listen = "127.0.0.1:2525"
+# Exactly one of: "plaintext", "starttls", "tls".
+security = "starttls"
+tls_cert = "/path/to/cert.pem"
+tls_key = "/path/to/key.pem"
+max_message_bytes = 67108864
+max_recipients = 100
+rate_limit_per_minute = 60
+```
+
+The listener binds only to a loopback address and rejects non-loopback
+addresses. It requires SMTP AUTH with `IMAPCACHEPROXY_LOCAL_USER` and
+`IMAPCACHEPROXY_LOCAL_PASSWORD`; loopback binding alone is not authorization.
+TLS modes require `tls_cert` and `tls_key`.
+
+Each account that has `[accounts.smtp]` also contributes its normalized
+`from` address as a routing identity. A message with one `From` mailbox that
+matches one account is queued in that account's `<account>/Outbox` and submitted
+with that account's SMTP profile. `MAIL FROM` must normalize to the same mailbox
+for account routing. Display names are stripped and addresses are
+ASCII-lowercased; aliases, plus-addresses, wildcards, and fuzzy matching are not
+used.
+
+If no account matches, an explicitly enabled global fallback can queue the
+message in a dedicated global Outbox and emits a warning containing only the
+sender address:
+
+```toml
+[smtp_fallback]
+enabled = true
+host = "smtp.example.com"
+port = 587
+security = "starttls"
+username = "fallback@example.com"
+auth_reference = "FALLBACK_PASSWORD"
+from = "fallback@example.com"
+```
+
+The fallback preserves the message `From` header and uses its `from` address as
+the envelope sender. Without a matching account or enabled fallback, the
+listener rejects the message with a permanent SMTP error. The listener enforces
+message size, recipient count, submission rate, and loop limits, and returns
+success only after the message and queue record are stored.
+
 ### Internal synchronization listener
 
 The G99 adapter is a control plane for an external synchronizer. It is disabled
